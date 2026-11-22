@@ -10,6 +10,7 @@ import {
   updateHost,
 } from "@bb/db";
 import {
+  HOST_DAEMON_EVENT_IDS_HEADER,
   HOST_DAEMON_PROTOCOL_VERSION,
   hostDaemonProjectAttachmentContentQuerySchema,
   isCompatibleHostDaemonProtocolVersion,
@@ -326,6 +327,7 @@ export function registerInternalSessionRoutes(
           .idleProviderSessionTimeoutMinutes,
       },
       201,
+      { [HOST_DAEMON_EVENT_IDS_HEADER]: "1" },
     );
   });
 
