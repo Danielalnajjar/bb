@@ -1,3 +1,4 @@
+import { invalidateConversationOutlineGeneration } from "./conversation-outline-generation.js";
 import { hasLocalTurnRequestIndex } from "../local-turn-request-index.js";
 import { markThreadPruningWork } from "./thread-pruning-work.js";
 import { isBeforeLatestThreadEvent } from "./event-pruning-guards.js";
@@ -68,6 +69,7 @@ import {
   environments,
   events,
   promptHistoryEntries,
+  threadConversationOutlines,
   threadDynamicContextFileStates,
   threadSearchSegments,
   threads,
@@ -358,7 +360,7 @@ export function deleteThreadEventSuffixInTransaction(
     )
     .run();
   if (result.changes > 0) {
-    bumpThreadEventRewriteGeneration(db, args.threadId);
+    bumpThreadEventRewriteGeneration(args.threadId);
     bumpThreadTimelineOrderingGeneration(args.threadId);
     rewindResolvedItemPruning(db, {
       threadId: args.threadId,
@@ -523,7 +525,21 @@ function insertStoredEventRow(
       turnId: args.turnId,
       type: args.type,
     };
-    afterCommit(db, () => rememberAppendedEventRow(root, row));
+    afterCommit(db, () => {
+      rememberAppendedEventRow(root, row);
+      if (
+        conversationOutlineLifecycleTypes.some((type) => type === row.type) ||
+        row.type === "client/turn/rejected" ||
+        (row.type === "item/completed" &&
+          (row.itemKind === "agentMessage" || row.itemKind === "plan")) ||
+        (conversationOutlineStructuralLifecycleTypes.some(
+          (type) => type === row.type,
+        ) &&
+          (row.itemKind === "backgroundTask" || row.itemKind === "toolCall")) ||
+        row.type === "system/operation"
+      )
+        invalidateConversationOutlineGeneration(root, row.threadId);
+    });
   }
   if (args.type === "client/turn/requested") {
     acquireProjectAttachmentOwnership(
@@ -586,7 +602,7 @@ export function insertEvents(
           insertedInputIndexes.push(index);
           const highWaterMark = highWaterMarks[input.threadId];
           if (highWaterMark !== undefined && input.sequence <= highWaterMark) {
-            bumpThreadEventRewriteGeneration(tx, input.threadId);
+            bumpThreadEventRewriteGeneration(input.threadId);
             bumpThreadTimelineOrderingGeneration(input.threadId);
             rewindResolvedItemPruning(tx, {
               threadId: input.threadId,
@@ -1185,6 +1201,12 @@ export function copyStoredThreadEventsInTransaction(
   upsertThreadSearchSegmentBatch(db, { segments, updatedAt: now });
   copyRetainedEventOutputs(db, { copiedAt: now, events: copiedIds });
   markThreadPruningWork(db, [args.targetThreadId]);
+  const root = rootConnectionOf(db);
+  if (root !== undefined) {
+    afterCommit(db, () =>
+      invalidateConversationOutlineGeneration(root, args.targetThreadId),
+    );
+  }
   return args.rows.length;
 }
 
@@ -1549,10 +1571,6 @@ export interface ListStoredTurnKeysArgs {
 
 export interface ListStoredConversationOutlineEventRowsArgs {
   sequenceStart: number;
-  threadId: string;
-}
-
-export interface GetLatestStoredConversationOutlineSequenceArgs {
   threadId: string;
 }
 
@@ -3425,50 +3443,6 @@ function storedConversationOutlineStructuralEventRowFields() {
   };
 }
 
-const prepareLatestStoredConversationOutlineSequences = (
-  db: DbQueryConnection,
-) => {
-  const threadId = placeholder("threadId");
-  const lifecycle = db
-    .select({ sequence: max(events.sequence) })
-    .from(events)
-    .where(storedConversationOutlineLifecycleWhere(threadId, 0));
-  const completedConversation = db
-    .select({ sequence: max(events.sequence) })
-    .from(events)
-    .where(storedConversationOutlineCompletedWhere(threadId, 0));
-  const structural = db
-    .select({ sequence: max(events.sequence) })
-    .from(events)
-    .where(storedConversationOutlineStructuralWhere(threadId, 0));
-  const contextClear = db
-    .select({ sequence: max(events.sequence) })
-    .from(events)
-    .where(
-      and(
-        eq(events.threadId, threadId),
-        eq(events.type, "system/operation"),
-        sql`json_extract(${events.data}, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}`,
-        sql`json_extract(${events.data}, '$.status') = 'completed'`,
-      ),
-    );
-  return unionAll(
-    lifecycle,
-    completedConversation,
-    structural,
-    contextClear,
-  ).prepare();
-};
-
-export function getLatestStoredConversationOutlineSequence(
-  db: DbConnection,
-  args: GetLatestStoredConversationOutlineSequenceArgs,
-): number {
-  return prepareCachedQuery(db, prepareLatestStoredConversationOutlineSequences)
-    .all({ threadId: args.threadId })
-    .reduce((latest, row) => Math.max(latest, row.sequence ?? 0), 0);
-}
-
 export function listStoredConversationOutlineEventRows(
   db: DbConnection,
   args: ListStoredConversationOutlineEventRowsArgs,
@@ -3487,65 +3461,71 @@ export function getStoredConversationOutlineProjectionState(
   db: DbConnection,
   args: ListStoredConversationOutlineEventRowsArgs & {
     classificationSequenceStart: number;
+    knownIncludeNestedEvents: boolean;
     summaryCompactionDeltaThreshold: number;
   },
 ) {
-  const crossTurnState = db
-    .select({ sequence: events.sequence })
-    .from(events)
-    .where(
-      and(
-        eq(events.threadId, args.threadId),
-        gte(events.sequence, args.classificationSequenceStart),
-        inArray(events.type, [
-          "item/started",
-          "item/completed",
-          "item/backgroundTask/progress",
-          "item/backgroundTask/completed",
-          "item/delegation/progress",
-          "item/delegation/completed",
-        ]),
-        inArray(events.itemKind, ["backgroundTask", "delegation"]),
-      ),
-    )
-    .limit(1)
-    .get();
-  const acceptedNestedRoot = db
-    .select({ found: sql<number>`1` })
-    .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
-    .where(
-      and(
-        eq(events.threadId, args.threadId),
-        gte(events.sequence, args.classificationSequenceStart),
-        inArray(events.type, ["turn/input/accepted", "turn/started"]),
-        sql`EXISTS (
-          SELECT 1 FROM events AS nested_start
-            INDEXED BY events_thread_turn_type_item_sequence_idx
-          WHERE nested_start.thread_id = ${events.threadId}
-            AND nested_start.turn_id = ${events.turnId}
-            AND nested_start.type = 'turn/started'
-            AND nested_start.parent_tool_call_id IS NOT NULL
-        ) AND EXISTS (
-          SELECT 1 FROM events AS accepted_root
-          WHERE accepted_root.thread_id = ${events.threadId}
-            AND accepted_root.turn_id = ${events.turnId}
-            AND accepted_root.type = 'turn/input/accepted'
-            AND json_extract((
-              SELECT root_request.data
-              FROM events AS root_request
-                INDEXED BY events_thread_type_sequence_idx
-              WHERE root_request.thread_id = accepted_root.thread_id
-                AND root_request.type = 'client/turn/requested'
-                AND root_request.sequence < accepted_root.sequence
-                AND json_extract(root_request.data, '$.requestId') = json_extract(accepted_root.data, '$.clientRequestId')
-              ORDER BY root_request.sequence DESC
-              LIMIT 1
-            ), '$.target.kind') IN ('new-turn', 'thread-start')
-        )`,
-      ),
-    )
-    .limit(1)
-    .get();
+  const crossTurnState = args.knownIncludeNestedEvents
+    ? undefined
+    : db
+        .select({ sequence: events.sequence })
+        .from(events)
+        .where(
+          and(
+            eq(events.threadId, args.threadId),
+            gte(events.sequence, args.classificationSequenceStart),
+            inArray(events.type, [
+              "item/started",
+              "item/completed",
+              "item/backgroundTask/progress",
+              "item/backgroundTask/completed",
+              "item/delegation/progress",
+              "item/delegation/completed",
+            ]),
+            inArray(events.itemKind, ["backgroundTask", "delegation"]),
+          ),
+        )
+        .limit(1)
+        .get();
+  const acceptedNestedRoot =
+    args.knownIncludeNestedEvents || crossTurnState !== undefined
+      ? undefined
+      : db
+          .select({ found: sql<number>`1` })
+          .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
+          .where(
+            and(
+              eq(events.threadId, args.threadId),
+              gte(events.sequence, args.classificationSequenceStart),
+              inArray(events.type, ["turn/input/accepted", "turn/started"]),
+              sql`EXISTS (
+                SELECT 1 FROM events AS nested_start
+                  INDEXED BY events_thread_turn_type_item_sequence_idx
+                WHERE nested_start.thread_id = ${events.threadId}
+                  AND nested_start.turn_id = ${events.turnId}
+                  AND nested_start.type = 'turn/started'
+                  AND nested_start.parent_tool_call_id IS NOT NULL
+              ) AND EXISTS (
+                SELECT 1 FROM events AS accepted_root
+                WHERE accepted_root.thread_id = ${events.threadId}
+                  AND accepted_root.turn_id = ${events.turnId}
+                  AND accepted_root.type = 'turn/input/accepted'
+                  AND json_extract((
+                    SELECT root_request.data
+                    FROM events AS root_request
+                      INDEXED BY events_thread_type_sequence_idx
+                    WHERE root_request.thread_id = accepted_root.thread_id
+                      AND root_request.type = 'client/turn/requested'
+                      AND root_request.sequence < accepted_root.sequence
+                      AND json_extract(root_request.data, '$.requestId') = json_extract(accepted_root.data, '$.clientRequestId')
+                    ORDER BY root_request.sequence DESC
+                    LIMIT 1
+                  ), '$.target.kind') IN ('new-turn', 'thread-start')
+              )`,
+            ),
+          )
+          .limit(1)
+          .get();
   const compactionDelta = db
     .select({ sequence: events.sequence })
     .from(events)
@@ -3561,7 +3541,9 @@ export function getStoredConversationOutlineProjectionState(
     .get();
   return {
     includeNestedEvents:
-      crossTurnState !== undefined || acceptedNestedRoot !== undefined,
+      args.knownIncludeNestedEvents ||
+      crossTurnState !== undefined ||
+      acceptedNestedRoot !== undefined,
     summaryCompactionEnabled: compactionDelta !== undefined,
   };
 }
@@ -6236,4 +6218,8 @@ export function getLatestStoredThreadProvisioningStatus(
     .orderBy(desc(events.sequence))
     .limit(1)
     .get()?.status;
+}
+
+export function clearThreadConversationOutlines(db: DbConnection): void {
+  db.delete(threadConversationOutlines).run();
 }

@@ -3,7 +3,6 @@ import { threadScope, turnScope, type PromptInput } from "@bb/domain";
 import type { DbConnection } from "../../src/connection.js";
 import {
   getLatestModelFallbackRowSinceTurnRequest,
-  getLatestStoredConversationOutlineSequence,
   insertEvents,
   listStoredConversationOutlineEventRows,
   listStoredEventRows,
@@ -83,13 +82,6 @@ const cases: {
       null,
     full: () => 4,
     empty: () => null,
-  },
-  {
-    name: "latest conversation outline sequence",
-    read: (db, { threadId }) =>
-      getLatestStoredConversationOutlineSequence(db, { threadId }),
-    full: () => 5,
-    empty: () => 0,
   },
   {
     name: "conversation outline rows",
