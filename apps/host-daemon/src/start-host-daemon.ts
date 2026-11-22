@@ -142,6 +142,7 @@ export async function startHostDaemon(
     lockDiagnosticsLogger = logger;
     const routes = new ServerRouteResolver({
       anchorUrl: serverUrl,
+      connectOrigin: hostDaemonConfig.BB_CONNECT_ORIGIN,
       anchorHeaders: options.serverHeaders ?? {},
       persisted: await readPersistedServerRoutes(dataDir, logger),
       persist: persistServerRoutes(dataDir),

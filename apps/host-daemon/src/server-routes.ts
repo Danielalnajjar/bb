@@ -1,6 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { validateConnectOrigin } from "@bb/config/public-url";
 import { serverRouteKindSchema } from "@bb/domain";
 import type {
   HostDaemonServerRoutes,
@@ -55,6 +56,7 @@ interface Candidate extends ServerRouteTarget {
 
 export interface ServerRouteResolverOptions {
   anchorUrl: string;
+  connectOrigin?: string;
   anchorHeaders: Record<string, string>;
   persisted: PersistedServerRoutes | null;
   persist?: (routes: PersistedServerRoutes) => Promise<void>;
@@ -80,6 +82,7 @@ export function sameServerRoute(
 
 export class ServerRouteResolver {
   private readonly anchor: Candidate;
+  private readonly connectOrigin: string | undefined;
   private readonly fetchFn: RouteFetch;
   private serverId: string | null;
   private learned: HostDaemonServerRoutes["routes"];
@@ -87,6 +90,10 @@ export class ServerRouteResolver {
   private persistence: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: ServerRouteResolverOptions) {
+    this.connectOrigin =
+      options.connectOrigin === undefined
+        ? undefined
+        : validateConnectOrigin(options.connectOrigin);
     this.anchor = {
       key: routeKey(options.anchorUrl),
       url: options.anchorUrl,
@@ -194,14 +201,25 @@ export class ServerRouteResolver {
   }
 
   connectGate(): ConnectGateTarget | null {
-    for (const route of this.learned) {
-      const credential = route.headers[CONNECT_MACHINE_HEADER]?.trim();
-      if (route.kind === "relay" && credential) {
-        return { serverUrl: route.url, machineCredential: credential };
-      }
-    }
     const anchorCredential =
       this.anchor.headers[CONNECT_MACHINE_HEADER]?.trim();
+    if (this.connectOrigin !== undefined && anchorCredential) {
+      return { serverUrl: this.connectOrigin, machineCredential: anchorCredential };
+    }
+    for (const route of this.learned) {
+      const credential = route.headers[CONNECT_MACHINE_HEADER]?.trim();
+      if (
+        route.kind === "relay" &&
+        credential &&
+        (this.connectOrigin === undefined ||
+          new URL(route.url).origin === this.connectOrigin)
+      ) {
+        return {
+          serverUrl: this.connectOrigin ?? route.url,
+          machineCredential: credential,
+        };
+      }
+    }
     return anchorCredential
       ? { serverUrl: this.anchor.url, machineCredential: anchorCredential }
       : null;

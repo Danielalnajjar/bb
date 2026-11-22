@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { HostDaemonConnectTunnelIdentity } from "@bb/host-daemon-contract";
 import type { HostDaemonLogger } from "../logger.js";
+import { ServerRouteResolver } from "../server-routes.js";
 import {
   buildMachineSharePublicOrigin,
   buildMachineTunnelUrl,
@@ -27,6 +28,16 @@ const logger: HostDaemonLogger = {
   info() {},
   warn() {},
 };
+
+function directRoutes(connectOrigin: string): ServerRouteResolver {
+  return new ServerRouteResolver({
+    anchorUrl: "https://bb-vm.tail.test:444",
+    anchorHeaders: { "x-bb-connect-machine": "test-machine-credential" },
+    connectOrigin,
+    persisted: null,
+    logger,
+  });
+}
 
 const openServers: Server[] = [];
 const openWebSocketServers: WebSocketServer[] = [];
@@ -146,6 +157,94 @@ describe("ConnectTunnelClient", () => {
     expect(() =>
       resolveTrustedConnectGate("https://owner.bb.localhost:42745"),
     ).toThrow("HTTP for a local *.localhost");
+  });
+
+  it("uses the trusted cloud origin for label assignment and share and tunnel domains on direct transport", async () => {
+    const requests: LabelRequest[] = [];
+    const routes = directRoutes("https://owner.getbb.app");
+    const client = new ConnectTunnelClient({
+      gate: () => routes.connectGate(),
+      hostName: "Sawyer Air",
+      fetchFn: labelFetch(requests),
+      logger,
+    });
+    try {
+      const identity = await client.ensureTunnelIdentity();
+      expect.soft(requests).toEqual([
+        {
+          body: { desiredName: "Sawyer Air" },
+          credential: "test-machine-credential",
+          url: "https://owner.getbb.app/api/connect/machine-label",
+        },
+      ]);
+      expect
+        .soft(buildMachineSharePublicOrigin(identity, 4173))
+        .toBe("https://sawyer-air--4173.getbb.app");
+      expect
+        .soft(buildMachineTunnelUrl(identity))
+        .toBe("wss://sawyer-air.getbb.app/__tunnel?v=1");
+    } finally {
+      client.shutdown();
+    }
+  });
+
+  it.each([
+    [
+      "http://owner.bb.localhost:42745",
+      "http://sawyer-air--4173.bb.localhost:42745",
+    ],
+    ["https://owner.next.getbb.app", "https://sawyer-air--4173.next.getbb.app"],
+  ])(
+    "keeps local and Connect Next origin semantics with %s",
+    async (connectOrigin, shareOrigin) => {
+      const requests: LabelRequest[] = [];
+      const routes = directRoutes(connectOrigin);
+      const client = new ConnectTunnelClient({
+        gate: () => routes.connectGate(),
+        hostName: "Sawyer Air",
+        fetchFn: labelFetch(requests),
+        logger,
+      });
+      try {
+        const identity = await client.ensureTunnelIdentity();
+        expect(requests[0]?.url).toBe(
+          `${connectOrigin}/api/connect/machine-label`,
+        );
+        expect(buildMachineSharePublicOrigin(identity, 4173)).toBe(shareOrigin);
+      } finally {
+        client.shutdown();
+      }
+    },
+  );
+
+  it("does not forward its credential to a label endpoint redirect", async () => {
+    const unexpectedRequests: string[] = [];
+    const destination = createServer((request, response) => {
+      unexpectedRequests.push(request.url ?? "");
+      response.end("unexpected destination");
+    });
+    const destinationPort = await listen(destination);
+    const origin = createServer((_request, response) => {
+      response.writeHead(307, {
+        location: `http://127.0.0.1:${destinationPort}/untrusted`,
+      });
+      response.end();
+    });
+    const originPort = await listen(origin);
+    const routes = directRoutes(`http://owner.bb.localhost:${originPort}`);
+    const client = new ConnectTunnelClient({
+      gate: () => routes.connectGate(),
+      hostName: "Sawyer Air",
+      fetchFn: (_input, init) =>
+        fetch(`http://127.0.0.1:${originPort}/api/connect/machine-label`, init),
+      logger,
+    });
+    try {
+      await expect(client.ensureTunnelIdentity()).rejects.toThrow();
+      expect(unexpectedRequests).toEqual([]);
+    } finally {
+      client.shutdown();
+    }
   });
 
   it("assigns its own label at the enrolled gate, dials on first share, and closes on the last", async () => {
