@@ -1127,9 +1127,14 @@ const initializeChildResultSchema = z.object({
   userAgent: z.string().optional(),
 });
 
+interface CodexChildSupport {
+  agentsEnabled: boolean;
+  deferredDynamicTools: boolean;
+}
+
 async function initializeChild(
   connection: CodexAppServerConnection,
-): Promise<boolean> {
+): Promise<CodexChildSupport> {
   const result = await connection.request({
     method: "initialize",
     params: CODEX_INITIALIZE_PARAMS,
@@ -1147,7 +1152,12 @@ async function initializeChild(
   const version = versionFrom(
     result.userAgent?.match(/^[^/\s]+\/(\S+)/)?.[1] ?? null,
   );
-  return version !== null && compareVersions(version, "0.145.0") >= 0;
+  const atLeast = (minimum: string): boolean =>
+    version !== null && compareVersions(version, minimum) >= 0;
+  return {
+    agentsEnabled: atLeast("0.145.0"),
+    deferredDynamicTools: atLeast("0.170.0"),
+  };
 }
 
 const codexThreadIdentityResultSchema = z
@@ -1453,17 +1463,19 @@ async function constructThreadSession(
   session.connection = connection;
 
   try {
-    const supportsAgentsEnabled = await initializeChild(connection);
+    const childSupport = await initializeChild(connection);
 
     const preparedGitRoots = translator.prepareWorkspaceWriteGitRoots({
-      supportsAgentsEnabled,
+      supportsAgentsEnabled: childSupport.agentsEnabled,
       command: {
         threadId: args.threadId,
         cwd: args.cwd,
         options: decoded.sessionOptions,
       },
     });
-    const dynamicTools = toCodexDynamicTools(args.dynamicTools);
+    const dynamicTools = toCodexDynamicTools(args.dynamicTools, {
+      deferRarelyUsedTools: childSupport.deferredDynamicTools,
+    });
     const instructionOverrides = resolveCodexInstructionOverrides({
       instructionMode: args.instructionMode,
       options: decoded.sessionOptions,
