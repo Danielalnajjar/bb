@@ -699,6 +699,55 @@ describe("toCodexDynamicTools", () => {
     ]);
     expect(toCodexDynamicTools(undefined)).toBeUndefined();
   });
+
+  it("defers the simulator, cycle and question tool sets inside namespaces", () => {
+    const inputSchema = { type: "object", properties: {} };
+    const tool = (name: string) => ({ name, description: name, inputSchema });
+    const specs = toCodexDynamicTools([
+      tool("update_environment_directory"),
+      tool("ios_sim_tap"),
+      tool("workflow_cycle_state"),
+      tool("crew_context"),
+      tool("ios_sim_screenshot"),
+      tool("android_sim_tap"),
+      tool("AskUserQuestion"),
+    ]);
+    const deferred = (name: string) => ({
+      type: "function",
+      name,
+      description: name,
+      inputSchema,
+      deferLoading: true,
+    });
+    expect(specs).toEqual([
+      { type: "function", ...tool("update_environment_directory") },
+      { type: "function", ...tool("crew_context") },
+      {
+        type: "namespace",
+        name: "ios_sim",
+        description: expect.any(String),
+        tools: [deferred("ios_sim_tap"), deferred("ios_sim_screenshot")],
+      },
+      {
+        type: "namespace",
+        name: "workflow_cycle",
+        description: expect.any(String),
+        tools: [deferred("workflow_cycle_state")],
+      },
+      {
+        type: "namespace",
+        name: "android_sim",
+        description: expect.any(String),
+        tools: [deferred("android_sim_tap")],
+      },
+      {
+        type: "namespace",
+        name: "ask_user",
+        description: expect.any(String),
+        tools: [deferred("AskUserQuestion")],
+      },
+    ]);
+  });
 });
 
 describe("toCodexUserInput", () => {
