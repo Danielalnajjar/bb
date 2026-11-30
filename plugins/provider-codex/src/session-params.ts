@@ -13,6 +13,7 @@ import path from "node:path";
 import type { ReasoningEffort as CodexReasoningEffort } from "./generated/codex-app-server/schema/ReasoningEffort.js";
 import type { JsonValue } from "./generated/codex-app-server/schema/serde_json/JsonValue.js";
 import type { SandboxPolicy } from "./generated/codex-app-server/schema/v2/SandboxPolicy.js";
+import type { DynamicToolNamespaceTool } from "./generated/codex-app-server/schema/v2/DynamicToolNamespaceTool.js";
 import type { DynamicToolSpec } from "./generated/codex-app-server/schema/v2/DynamicToolSpec.js";
 import type { SandboxMode as CodexSandboxMode } from "./generated/codex-app-server/schema/v2/SandboxMode.js";
 import type { ThreadStartParams } from "./generated/codex-app-server/schema/v2/ThreadStartParams.js";
@@ -25,6 +26,7 @@ export type CodexSessionOptions = {
   model?: string;
   serviceTier?: ServiceTier;
   reasoningLevel?: ReasoningLevel;
+  codexAutoCompactTokenLimit?: number;
   memoryEnabled?: boolean;
   providerSubagentsEnabled?: boolean;
   instructions?: string;
@@ -648,6 +650,10 @@ export function buildCodexConfig(
       args.options.reasoningLevel,
     );
   }
+  if (args.options?.codexAutoCompactTokenLimit !== undefined) {
+    config["model_auto_compact_token_limit"] =
+      args.options.codexAutoCompactTokenLimit;
+  }
   if (args.options?.providerSubagentsEnabled === false) {
     if (args.supportsAgentsEnabled) {
       config["agents.enabled"] = false;
@@ -677,13 +683,74 @@ interface CodexDynamicToolInput {
   inputSchema: unknown;
 }
 
+const CODEX_DEFERRED_TOOL_NAMESPACES: readonly {
+  name: string;
+  description: string;
+  matches: (toolName: string) => boolean;
+}[] = [
+  {
+    name: "ios_sim",
+    description:
+      "iOS Simulator: list, attach, screenshot, inspect and drive a shared simulator, and run simulator QA.",
+    matches: (toolName) => toolName.startsWith("ios_sim_"),
+  },
+  {
+    name: "android_sim",
+    description:
+      "Android emulator: list, attach, screenshot and drive a shared emulator.",
+    matches: (toolName) => toolName.startsWith("android_sim_"),
+  },
+  {
+    name: "workflow_cycle",
+    description:
+      "Workflow cycle: start, page, inspect and record workflow cycles and cycle chains.",
+    matches: (toolName) => toolName.startsWith("workflow_cycle_"),
+  },
+  {
+    name: "ask_user",
+    description:
+      "AskUserQuestion: ask the user a structured question and wait for the answer.",
+    matches: (toolName) => toolName === "AskUserQuestion",
+  },
+];
+
 export function toCodexDynamicTools(
   dynamicTools: readonly CodexDynamicToolInput[] | undefined,
+  options: { deferRarelyUsedTools: boolean },
 ): DynamicToolSpec[] | undefined {
-  return dynamicTools?.map((tool) => ({
-    type: "function",
-    name: tool.name,
-    description: tool.description,
-    inputSchema: jsonValueSchema.parse(tool.inputSchema),
-  }));
+  if (dynamicTools === undefined) return undefined;
+  const loaded: DynamicToolSpec[] = [];
+  const deferred = new Map<
+    (typeof CODEX_DEFERRED_TOOL_NAMESPACES)[number],
+    DynamicToolNamespaceTool[]
+  >();
+  for (const tool of dynamicTools) {
+    const spec = {
+      type: "function" as const,
+      name: tool.name,
+      description: tool.description,
+      inputSchema: jsonValueSchema.parse(tool.inputSchema),
+    };
+    const namespace = options.deferRarelyUsedTools
+      ? CODEX_DEFERRED_TOOL_NAMESPACES.find((candidate) =>
+          candidate.matches(tool.name),
+        )
+      : undefined;
+    if (namespace === undefined) {
+      loaded.push(spec);
+      continue;
+    }
+    const tools = deferred.get(namespace) ?? [];
+    tools.push({ ...spec, deferLoading: true });
+    deferred.set(namespace, tools);
+  }
+  return [
+    ...loaded,
+    ...[...deferred].map(([namespace, tools]) => ({
+      type: "namespace" as const,
+      name: namespace.name,
+      description: namespace.description,
+      tools,
+    })),
+  ];
 }
