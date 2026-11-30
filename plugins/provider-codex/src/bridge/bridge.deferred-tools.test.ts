@@ -24,6 +24,7 @@ it("starts Codex with deferred plugin tools and routes their namespaced calls by
     JSON.stringify({
       requestLogPath,
       responseLogPath,
+      initializeResult: { userAgent: "codex_cli_rs/0.170.0" },
       turns: [
         [
           {

@@ -716,6 +716,7 @@ const CODEX_DEFERRED_TOOL_NAMESPACES: readonly {
 
 export function toCodexDynamicTools(
   dynamicTools: readonly CodexDynamicToolInput[] | undefined,
+  options: { deferRarelyUsedTools: boolean },
 ): DynamicToolSpec[] | undefined {
   if (dynamicTools === undefined) return undefined;
   const loaded: DynamicToolSpec[] = [];
@@ -730,9 +731,11 @@ export function toCodexDynamicTools(
       description: tool.description,
       inputSchema: jsonValueSchema.parse(tool.inputSchema),
     };
-    const namespace = CODEX_DEFERRED_TOOL_NAMESPACES.find((candidate) =>
-      candidate.matches(tool.name),
-    );
+    const namespace = options.deferRarelyUsedTools
+      ? CODEX_DEFERRED_TOOL_NAMESPACES.find((candidate) =>
+          candidate.matches(tool.name),
+        )
+      : undefined;
     if (namespace === undefined) {
       loaded.push(spec);
       continue;

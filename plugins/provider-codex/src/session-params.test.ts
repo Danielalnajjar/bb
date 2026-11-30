@@ -670,19 +670,22 @@ describe("toCodexServiceTier", () => {
 describe("toCodexDynamicTools", () => {
   it("passes dynamic tool specs through with their input schema intact", () => {
     expect(
-      toCodexDynamicTools([
-        {
-          name: "bb_test_ping",
-          description: "Ping the host",
-          inputSchema: {
-            type: "object",
-            properties: {
-              ping: { type: "boolean" },
+      toCodexDynamicTools(
+        [
+          {
+            name: "bb_test_ping",
+            description: "Ping the host",
+            inputSchema: {
+              type: "object",
+              properties: {
+                ping: { type: "boolean" },
+              },
+              required: ["ping"],
             },
-            required: ["ping"],
           },
-        },
-      ]),
+        ],
+        { deferRarelyUsedTools: true },
+      ),
     ).toEqual([
       {
         type: "function",
@@ -697,13 +700,15 @@ describe("toCodexDynamicTools", () => {
         },
       },
     ]);
-    expect(toCodexDynamicTools(undefined)).toBeUndefined();
+    expect(
+      toCodexDynamicTools(undefined, { deferRarelyUsedTools: true }),
+    ).toBeUndefined();
   });
 
-  it("defers the simulator, cycle and question tool sets inside namespaces", () => {
+  it("defers the simulator, cycle and question tool sets inside namespaces only when Codex supports it", () => {
     const inputSchema = { type: "object", properties: {} };
     const tool = (name: string) => ({ name, description: name, inputSchema });
-    const specs = toCodexDynamicTools([
+    const tools = [
       tool("update_environment_directory"),
       tool("ios_sim_tap"),
       tool("workflow_cycle_state"),
@@ -711,7 +716,11 @@ describe("toCodexDynamicTools", () => {
       tool("ios_sim_screenshot"),
       tool("android_sim_tap"),
       tool("AskUserQuestion"),
-    ]);
+    ];
+    expect(toCodexDynamicTools(tools, { deferRarelyUsedTools: false })).toEqual(
+      tools.map((entry) => ({ type: "function", ...entry })),
+    );
+    const specs = toCodexDynamicTools(tools, { deferRarelyUsedTools: true });
     const deferred = (name: string) => ({
       type: "function",
       name,
