@@ -172,6 +172,12 @@ type QueuedMessageTransition =
       recheckAt: number | null;
       waitingOn: QueuedMessageWaitingOn;
     }
+  | {
+      event: "dispatch.requeued";
+      sendAt: number | null;
+      recheckAt: number | null;
+      waitingOn: QueuedMessageWaitingOn | null;
+    }
   | { event: "wait.cleared" }
   | { claimToken: string; event: "dispatch.claimed" }
   | { event: "claim.released" }
@@ -194,10 +200,14 @@ function queuedMessageTransitionPatch(
 ): Partial<QueuedMessageStateColumns> {
   switch (transition.event) {
     case "wait.recorded":
+    case "dispatch.requeued":
       return {
         claimedAt: null,
         claimToken: null,
-        waitingOn: JSON.stringify(transition.waitingOn),
+        waitingOn:
+          transition.waitingOn === null
+            ? null
+            : JSON.stringify(transition.waitingOn),
         waitHolder: waitHolderFor(transition.waitingOn),
         sendAt: transition.sendAt,
         recheckAt: transition.recheckAt,
@@ -1980,7 +1990,7 @@ export interface RequeueClaimedQueuedThreadMessagesArgs {
   claims: readonly ClaimedQueuedThreadMessageMutationArgs[];
   threadId: string;
   waitingOn: QueuedMessageWaitingOn;
-  sendAt: number | null;
+  preserveSchedule: boolean;
   recheckAt: number | null;
   compactFirstDone: boolean;
   onRequeued?: (rows: readonly QueuedThreadMessageRow[]) => void;
@@ -1993,12 +2003,6 @@ export function requeueClaimedQueuedThreadMessages(
 ): QueuedThreadMessageRow[] {
   const lead = args.claims[0];
   if (lead === undefined) return [];
-  const transition: QueuedMessageTransition = {
-    event: "wait.recorded",
-    sendAt: args.sendAt,
-    recheckAt: args.recheckAt,
-    waitingOn: args.waitingOn,
-  };
   const queued = db.transaction(
     (tx) => {
       const now = Date.now();
@@ -2021,7 +2025,26 @@ export function requeueClaimedQueuedThreadMessages(
                 .returning()
                 .get()
             : current;
-        const updated = transitionQueuedMessage(tx, { now, row, transition });
+        const sendAt =
+          args.preserveSchedule &&
+          row.sendAt !== null &&
+          row.sendAt > now &&
+          (!ownsClaim || !hasTimeWait(row))
+            ? row.sendAt
+            : null;
+        const updated = transitionQueuedMessage(tx, {
+          now,
+          row,
+          transition: {
+            event: "dispatch.requeued",
+            sendAt,
+            recheckAt: args.recheckAt,
+            waitingOn:
+              sendAt === null && args.waitingOn.kind === "time"
+                ? null
+                : args.waitingOn,
+          },
+        });
         if (updated !== null) requeued.push(updated);
       }
       return requeued;
@@ -2312,9 +2335,9 @@ export function listQueuedThreadMessageCountsByThreadIds(
  * same value.
  */
 function waitHolderFor(
-  waitingOn: QueuedMessageWaitingOn,
+  waitingOn: QueuedMessageWaitingOn | null,
 ): QueuedMessageWaitHolder | null {
-  return waitingOn.kind === "plugin"
+  return waitingOn?.kind === "plugin"
     ? `${QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX}${waitingOn.pluginId}`
     : null;
 }
