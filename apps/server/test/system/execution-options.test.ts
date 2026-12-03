@@ -41,7 +41,6 @@ const INSTALLED_ONLY_PROVIDER_IDS = [
   "acp-opencode",
   "acp-omp",
   "acp-hermes-agent",
-  "acp-antigravity",
   "acp-fx",
 ] as const;
 
@@ -343,7 +342,7 @@ describe("resolveSystemExecutionOptions", () => {
         responder.requests.filter(
           (request) => request.command.type === "provider.health",
         ),
-      ).toHaveLength(5);
+      ).toHaveLength(INSTALLED_ONLY_PROVIDER_IDS.length);
       const modelRequest = responder.requests.find(
         (request) => request.command.type === "provider.list_models",
       );
@@ -556,7 +555,7 @@ describe("resolveSystemExecutionOptions", () => {
             responder.requests.filter(
               (request) => request.command.type === "provider.health",
             ),
-          ).toHaveLength(failStatusRequest ? 0 : 5);
+          ).toHaveLength(failStatusRequest ? 0 : INSTALLED_ONLY_PROVIDER_IDS.length);
           expect(
             responder.requests.filter(
               (request) => request.command.type === "provider.list_models",
@@ -1025,7 +1024,7 @@ describe("resolveSystemExecutionOptions", () => {
           responder.requests.filter(
             (request) => request.command.type === "provider.health",
           ),
-        ).toHaveLength(5);
+        ).toHaveLength(INSTALLED_ONLY_PROVIDER_IDS.length);
         const modelRequest = responder.requests.find(
           (request) => request.command.type === "provider.list_models",
         );

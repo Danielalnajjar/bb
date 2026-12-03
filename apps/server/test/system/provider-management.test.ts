@@ -3,6 +3,7 @@ import { z } from "zod";
 import { appSettingsUpdateSchema, defaultAppSettings } from "@bb/domain";
 import { getDisabledProviderIds } from "@bb/db";
 import { systemProviderCatalogEntrySchema } from "@bb/server-contract";
+import { readPluginManifest } from "../../src/services/plugins/manifest.js";
 import { requireBridgeLaunchForProviderId } from "../../src/services/system/provider-bridge-launch.js";
 import { listSystemProviderInfos } from "../../src/services/system/execution-options.js";
 import { resolveCreateThreadExecutionDefaults } from "../../src/services/threads/thread-default-policy.js";
@@ -75,9 +76,14 @@ describe("provider management", () => {
     await withTestHarness(
       { seedFirstPartyProviders: false },
       async (harness) => {
-        await harness.pluginService.install("builtin:provider-acp", {
-          kind: "root",
-        });
+        const { rootDir } = await harness.pluginService.install(
+          "builtin:provider-acp",
+          { kind: "root" },
+        );
+        const manifest = await readPluginManifest(rootDir);
+        expect(
+          manifest.providerCatalog.map((provider) => provider.id),
+        ).not.toContain("acp-antigravity");
         const disabled = await readCatalog(
           await setProviderEnabled(harness, "acp-grok", false),
         );
@@ -105,7 +111,14 @@ describe("provider management", () => {
         );
         expect(
           catalog.find((provider) => provider.id === "acp-opencode"),
-        ).toMatchObject({ enabled: false, pluginEnabled: false });
+        ).toMatchObject({
+          pluginId: "provider-acp",
+          enabled: false,
+          pluginEnabled: false,
+        });
+        expect(catalog.map((provider) => provider.id)).not.toContain(
+          "acp-antigravity",
+        );
         const enabled = await readCatalog(
           await setProviderEnabled(harness, "acp-grok", true),
         );
