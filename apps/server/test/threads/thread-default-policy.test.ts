@@ -87,7 +87,6 @@ describe("resolveCreateThreadExecutionDefaults", () => {
       "acp-omp",
       "acp-grok",
       "acp-hermes-agent",
-      "acp-antigravity",
       "acp-fx",
     ]);
     expect(
@@ -131,7 +130,6 @@ describe("resolveCreateThreadExecutionDefaults", () => {
       "acp-omp",
       "acp-grok",
       "acp-hermes-agent",
-      "acp-antigravity",
       "acp-fx",
     ]);
   });
@@ -188,7 +186,6 @@ describe("resolveCreateThreadExecutionDefaults", () => {
         "acp-omp",
         "acp-grok",
         "acp-hermes-agent",
-        "acp-antigravity",
         "acp-fx",
       ],
     });

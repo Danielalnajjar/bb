@@ -207,7 +207,7 @@ describe("GET /api/v1/system/usage-limits", () => {
             ? [request.command.providerId]
             : [],
         ),
-      ).toEqual(["acp-opencode", "acp-antigravity"]);
+      ).toEqual(["acp-opencode"]);
     });
   });
 
