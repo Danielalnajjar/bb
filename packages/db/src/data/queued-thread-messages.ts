@@ -26,6 +26,7 @@ import {
   QUEUED_MESSAGE_AUTOMATICALLY_DRAINABLE_STATES,
   QUEUED_MESSAGE_FAILED_STATES,
   QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX,
+  RESTART_RESUME_RETRY_REASON,
   evaluateQueuedMessageTransition,
   isQueuedMessageFailedState,
   projectAttachmentPaths,
@@ -48,12 +49,13 @@ import type {
   QueuedMessageWaitingOn,
   QueuedMessageWaitingOnKind,
 } from "@bb/domain";
-import type {
-  DbConnection,
-  DbQueryConnection,
-  DbTransaction,
+import {
+  afterCommit,
+  prepareCachedQuery,
+  type DbConnection,
+  type DbQueryConnection,
+  type DbTransaction,
 } from "../connection.js";
-import { prepareCachedQuery } from "../connection.js";
 import type { DbNotifier } from "../notifier.js";
 import {
   environments,
@@ -68,6 +70,7 @@ import {
 import { createOrderKeyAfter, createOrderKeyBetween } from "./order-keys.js";
 import { queryInSqliteVariableBatches } from "./sqlite-variable-batches.js";
 import { liveThread } from "./threads.js";
+import { readRestartResumeFacts } from "./thread-plugin-metadata.js";
 
 export interface CreateQueuedThreadMessageInput {
   threadId: string;
@@ -135,6 +138,14 @@ export interface UpdateQueuedThreadMessageInput {
 
 export type QueuedThreadMessageRow = typeof queuedThreadMessages.$inferSelect;
 
+export function isRestartResumeQueuedMessage(
+  row: Pick<QueuedThreadMessageRow, "payloadKind" | "retryReason">,
+): boolean {
+  return (
+    row.payloadKind === "retry" && row.retryReason === RESTART_RESUME_RETRY_REASON
+  );
+}
+
 export interface ClaimedQueuedThreadMessageRow extends QueuedThreadMessageRow {
   claimedAt: number;
   claimToken: string;
@@ -161,6 +172,12 @@ type QueuedMessageTransition =
       recheckAt: number | null;
       waitingOn: QueuedMessageWaitingOn;
     }
+  | {
+      event: "dispatch.requeued";
+      sendAt: number | null;
+      recheckAt: number | null;
+      waitingOn: QueuedMessageWaitingOn | null;
+    }
   | { event: "wait.cleared" }
   | { claimToken: string; event: "dispatch.claimed" }
   | { event: "claim.released" }
@@ -183,10 +200,14 @@ function queuedMessageTransitionPatch(
 ): Partial<QueuedMessageStateColumns> {
   switch (transition.event) {
     case "wait.recorded":
+    case "dispatch.requeued":
       return {
         claimedAt: null,
         claimToken: null,
-        waitingOn: JSON.stringify(transition.waitingOn),
+        waitingOn:
+          transition.waitingOn === null
+            ? null
+            : JSON.stringify(transition.waitingOn),
         waitHolder: waitHolderFor(transition.waitingOn),
         sendAt: transition.sendAt,
         recheckAt: transition.recheckAt,
@@ -492,22 +513,22 @@ const IDLE_DRAINABLE_WAIT_KINDS = [
   "stopping",
 ] as const;
 
-function hasOrdinaryTurnEndWait(row: QueuedThreadMessageRow): boolean {
-  if (row.waitingOn === null) return true;
-  try {
-    const parsed = JSON.parse(row.waitingOn) as { kind?: unknown };
-    return ORDINARY_TURN_END_WAIT_KINDS.some(
-      (waitKind) => waitKind === parsed.kind,
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function isOrdinaryTurnEndQueuedMessage(
   row: QueuedThreadMessageRow,
+  effectiveWaitKind?: QueuedMessageWaitingOnKind,
 ): boolean {
-  return row.systemNotice === null && hasOrdinaryTurnEndWait(row);
+  if (row.systemNotice !== null) return false;
+  let kind: unknown = effectiveWaitKind;
+  if (kind === undefined) {
+    if (row.waitingOn === null) return true;
+    try {
+      const parsed = JSON.parse(row.waitingOn) as { kind?: unknown };
+      kind = parsed.kind;
+    } catch {
+      return false;
+    }
+  }
+  return ORDINARY_TURN_END_WAIT_KINDS.some((waitKind) => waitKind === kind);
 }
 
 /**
@@ -584,18 +605,27 @@ function requireClaimedQueuedThreadMessage(
   };
 }
 
-const prepareListQueuedThreadMessages = (db: DbQueryConnection) =>
+const prepareQueuedThreadMessages = (
+  db: DbQueryConnection,
+  includeClaims: boolean,
+) =>
   db
     .select()
     .from(queuedThreadMessages)
     .where(
       and(
         eq(queuedThreadMessages.threadId, placeholder("threadId")),
-        liveQueuedThreadMessage(),
+        includeClaims ? undefined : liveQueuedThreadMessage(),
       ),
     )
     .orderBy(asc(queuedThreadMessages.sortKey), asc(queuedThreadMessages.id))
     .prepare();
+
+const prepareListQueuedThreadMessages = (db: DbQueryConnection) =>
+  prepareQueuedThreadMessages(db, false);
+
+const prepareListThreadQueuedMessagesIncludingClaims = (db: DbQueryConnection) =>
+  prepareQueuedThreadMessages(db, true);
 
 export function listQueuedThreadMessages(
   db: DbQueryConnection,
@@ -604,6 +634,26 @@ export function listQueuedThreadMessages(
   return prepareCachedQuery(db, prepareListQueuedThreadMessages).all({
     threadId,
   });
+}
+
+export function getLiveQueuedThreadMessageGroup(
+  db: DbQueryConnection,
+  threadId: string,
+  id: string,
+): QueuedThreadMessageRow[] | null {
+  return (
+    partitionQueuedMessageGroups(listQueuedThreadMessages(db, threadId)).find(
+      (rows) => rows.some((row) => row.id === id),
+    ) ?? null
+  );
+}
+
+export function listThreadQueuedMessagesIncludingClaims(
+  db: DbQueryConnection,
+  threadId: string,
+): QueuedThreadMessageRow[] {
+  return prepareCachedQuery(db, prepareListThreadQueuedMessagesIncludingClaims)
+    .all({ threadId });
 }
 
 export function getQueuedThreadStartMessage(
@@ -1600,17 +1650,23 @@ export type QueuedThreadMessageGroupClaimPolicy =
   | { kind: "explicit-send" };
 
 function isAutomaticQueuedThreadMessageGroupClaimAllowed(
+  tx: DbTransaction,
   rows: readonly QueuedThreadMessageRow[],
   pauseOrdinaryMessages: boolean,
   retryingFailure: boolean,
   now: number,
+  onInvalidRestartResumeMetadata?: (pluginId: string) => void,
 ): boolean {
+  const restart = rows.find(isRestartResumeQueuedMessage);
   return (
     !isQueuedThreadMessageGroupEditHeld(rows, now) &&
     (retryingFailure ||
       rows.every((row) => !isQueuedMessageFailedState(row.state))) &&
     (!pauseOrdinaryMessages ||
-      rows.every((row) => !isOrdinaryTurnEndQueuedMessage(row)))
+      rows.every((row) => !isOrdinaryTurnEndQueuedMessage(row))) &&
+    (restart === undefined ||
+      readRestartResumeFacts(tx, restart.threadId, onInvalidRestartResumeMetadata)
+        .hold === null)
   );
 }
 
@@ -1619,6 +1675,7 @@ export function claimQueuedThreadMessageGroup(
   notifier: DbNotifier,
   id: string,
   policy: QueuedThreadMessageGroupClaimPolicy,
+  onInvalidRestartResumeMetadata?: (pluginId: string) => void,
 ): ClaimedQueuedThreadMessageRow[] | null {
   const claimedQueuedMessages = db.transaction(
     (tx) => {
@@ -1633,21 +1690,19 @@ export function claimQueuedThreadMessageGroup(
       ) {
         return null;
       }
-      const queuedMessages = listQueuedThreadMessages(tx, existing.threadId);
-      const group =
-        partitionQueuedMessageGroups(queuedMessages).find((rows) =>
-          rows.some((row) => row.id === id),
-        ) ?? null;
+      const group = getLiveQueuedThreadMessageGroup(tx, existing.threadId, id);
       if (group === null) {
         return null;
       }
       if (
         (policy.kind === "automatic" &&
           !isAutomaticQueuedThreadMessageGroupClaimAllowed(
+            tx,
             group,
             isThreadQueueAutoSendPaused(tx, existing.threadId),
             policy.retryingFailure,
             Date.now(),
+            onInvalidRestartResumeMetadata,
           )) ||
         (policy.kind === "automatic" && !policy.isGroupEligible(group))
       ) {
@@ -1677,6 +1732,7 @@ export function claimNextQueuedThreadMessageGroup(
   notifier: DbNotifier,
   threadId: string,
   isGroupEligible: QueuedThreadMessageGroupEligibility,
+  onInvalidRestartResumeMetadata?: (pluginId: string) => void,
 ): ClaimedQueuedThreadMessageRow[] | null {
   const claimedQueuedMessages = db.transaction(
     (tx) => {
@@ -1706,10 +1762,12 @@ export function claimNextQueuedThreadMessageGroup(
             (rows) =>
               isGroupEligible(rows) &&
               isAutomaticQueuedThreadMessageGroupClaimAllowed(
+                tx,
                 rows,
                 pauseOrdinaryMessages,
                 false,
                 now,
+                onInvalidRestartResumeMetadata,
               ),
           ) ?? null;
       if (group === null) {
@@ -1932,9 +1990,10 @@ export interface RequeueClaimedQueuedThreadMessagesArgs {
   claims: readonly ClaimedQueuedThreadMessageMutationArgs[];
   threadId: string;
   waitingOn: QueuedMessageWaitingOn;
-  sendAt: number | null;
+  preserveSchedule: boolean;
   recheckAt: number | null;
   compactFirstDone: boolean;
+  onRequeued?: (rows: readonly QueuedThreadMessageRow[]) => void;
 }
 
 export function requeueClaimedQueuedThreadMessages(
@@ -1944,12 +2003,6 @@ export function requeueClaimedQueuedThreadMessages(
 ): QueuedThreadMessageRow[] {
   const lead = args.claims[0];
   if (lead === undefined) return [];
-  const transition: QueuedMessageTransition = {
-    event: "wait.recorded",
-    sendAt: args.sendAt,
-    recheckAt: args.recheckAt,
-    waitingOn: args.waitingOn,
-  };
   const queued = db.transaction(
     (tx) => {
       const now = Date.now();
@@ -1972,16 +2025,35 @@ export function requeueClaimedQueuedThreadMessages(
                 .returning()
                 .get()
             : current;
-        const updated = transitionQueuedMessage(tx, { now, row, transition });
+        const sendAt =
+          args.preserveSchedule &&
+          row.sendAt !== null &&
+          row.sendAt > now &&
+          (!ownsClaim || !hasTimeWait(row))
+            ? row.sendAt
+            : null;
+        const updated = transitionQueuedMessage(tx, {
+          now,
+          row,
+          transition: {
+            event: "dispatch.requeued",
+            sendAt,
+            recheckAt: args.recheckAt,
+            waitingOn:
+              sendAt === null && args.waitingOn.kind === "time"
+                ? null
+                : args.waitingOn,
+          },
+        });
         if (updated !== null) requeued.push(updated);
       }
-      return requeued[0]?.id === lead.id ? requeued : [];
+      return requeued;
     },
     { behavior: "immediate" },
   );
-  if (queued.length > 0) {
-    notifier.notifyThread(args.threadId, ["queue-changed"]);
-  }
+  afterCommit(db, () => args.onRequeued?.(queued));
+  if (queued[0]?.id !== lead.id) return [];
+  notifier.notifyThread(args.threadId, ["queue-changed"]);
   return queued;
 }
 
@@ -2263,9 +2335,9 @@ export function listQueuedThreadMessageCountsByThreadIds(
  * same value.
  */
 function waitHolderFor(
-  waitingOn: QueuedMessageWaitingOn,
+  waitingOn: QueuedMessageWaitingOn | null,
 ): QueuedMessageWaitHolder | null {
-  return waitingOn.kind === "plugin"
+  return waitingOn?.kind === "plugin"
     ? `${QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX}${waitingOn.pluginId}`
     : null;
 }
@@ -2509,6 +2581,7 @@ export function clearQueuedThreadMessageWaitingOn(
 export function listDueScheduledQueuedThreadMessages(
   db: DbQueryConnection,
   now: number,
+  threadId?: string,
 ): QueuedThreadMessageRow[] {
   return db
     .select()
@@ -2525,6 +2598,9 @@ export function listDueScheduledQueuedThreadMessages(
             lte(queuedThreadMessages.recheckAt, now),
           ),
         ),
+        threadId === undefined
+          ? undefined
+          : eq(queuedThreadMessages.threadId, threadId),
         exists(
           db
             .select({ live: sql`1` })
@@ -2697,6 +2773,7 @@ export function hasQueuedRetryOfTurnRequest(
 export function hasLiveQueuedRetry(
   db: DbQueryConnection,
   threadId: string,
+  opts?: { ignoreRestartResume?: boolean },
 ): boolean {
   return (
     db
@@ -2706,6 +2783,9 @@ export function hasLiveQueuedRetry(
         and(
           eq(queuedThreadMessages.threadId, threadId),
           eq(queuedThreadMessages.payloadKind, "retry"),
+          opts?.ignoreRestartResume
+            ? sql`${queuedThreadMessages.retryReason} is not ${RESTART_RESUME_RETRY_REASON}`
+            : undefined,
           ne(queuedThreadMessages.state, "failed_exhausted"),
           notSupersededQueuedThreadMessage(),
         ),
@@ -2713,6 +2793,38 @@ export function hasLiveQueuedRetry(
       .limit(1)
       .get() !== undefined
   );
+}
+
+export function getDueUnscheduledRestartResume(
+  db: DbQueryConnection,
+  threadId: string,
+  now: number,
+): { threadId: string; id: string } | undefined {
+  return db
+    .select({
+      id: queuedThreadMessages.id,
+      threadId: queuedThreadMessages.threadId,
+    })
+    .from(queuedThreadMessages)
+    .innerJoin(threads, eq(threads.id, queuedThreadMessages.threadId))
+    .where(
+      and(
+        eq(queuedThreadMessages.threadId, threadId),
+        liveThread,
+        eq(queuedThreadMessages.payloadKind, "retry"),
+        eq(queuedThreadMessages.retryReason, RESTART_RESUME_RETRY_REASON),
+        inArray(queuedThreadMessages.state, ["waiting", "queued"]),
+        notSupersededQueuedThreadMessage(),
+        isNull(queuedThreadMessages.recheckAt),
+        or(
+          isNull(queuedThreadMessages.sendAt),
+          lte(queuedThreadMessages.sendAt, now),
+        ),
+      ),
+    )
+    .orderBy(asc(queuedThreadMessages.sortKey), asc(queuedThreadMessages.id))
+    .limit(1)
+    .get();
 }
 
 export function moveQueuedThreadMessageToFrontInTransaction(

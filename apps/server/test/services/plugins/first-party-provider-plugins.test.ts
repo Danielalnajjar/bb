@@ -100,19 +100,6 @@ const FIRST_PARTY_PROVIDER_DECLARATIONS = [
   {
     builtinName: "provider-acp",
     pluginId: "provider-acp",
-    providerId: "acp-antigravity",
-    displayName: "Antigravity",
-    supportsThreadArchive: false,
-    supportsThreadRename: false,
-    fork: "none",
-    supportsManualCompaction: true,
-    supportsUsage: false,
-    visibility: "installed",
-    hasLogo: true,
-  },
-  {
-    builtinName: "provider-acp",
-    pluginId: "provider-acp",
     providerId: "acp-fx",
     displayName: "fx",
     supportsThreadArchive: false,
@@ -375,7 +362,6 @@ describe("first-party provider plugins", () => {
           "acp-omp",
           "acp-grok",
           "acp-hermes-agent",
-          "acp-antigravity",
           "acp-fx",
         ]);
         const remainingInfos = await listSystemProviderInfos(harness.deps, {});
