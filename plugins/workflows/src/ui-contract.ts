@@ -77,6 +77,10 @@ export const workflowUiRpcContract = defineRpcContract({
     input: runLookupInputSchema,
     output: z.object({ run: workflowRunViewSchema.nullable() }).strict(),
   },
+  workflowActiveOrigins: {
+    input: z.object({}).strict(),
+    output: z.object({ threadIds: z.array(z.string().min(1)) }).strict(),
+  },
   workflowStopRun: {
     input: z
       .object({

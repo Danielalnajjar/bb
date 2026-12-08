@@ -112,6 +112,9 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(workflowUiRpcContract, {
+    workflowActiveOrigins() {
+      return { threadIds: service.listActiveOriginThreadIds() };
+    },
     workflowActiveRuns({ threadId }) {
       return {
         runs: service

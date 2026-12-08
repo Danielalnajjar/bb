@@ -15,6 +15,7 @@ import {
   getCall,
   getRunRequired,
   incrementRepairAttempts,
+  listActiveOriginThreadIds,
   listCallsForRunPage,
   listExpiredTerminalRuns,
   migrations,
@@ -100,6 +101,46 @@ describe("workflow durable data", () => {
     expect(retiredWorkers(db, 71_000)).toHaveLength(1);
     recordWorkerCleanup(db, "worker", true);
     expect(retiredWorkers(db, 1_000_000)).toEqual([]);
+  });
+
+  it("lists each origin thread with a queued or running run once, in order", () => {
+    const runFor = (originThreadId: string, status: string) => {
+      const run = createRun(db, {
+        projectId: "project-1",
+        originThreadId,
+        environmentId: "environment-1",
+        originProvider: "codex",
+        originModel: "gpt-test",
+        originReasoningLevel: "medium",
+        originPermissionMode: "full",
+        name: "test-workflow",
+        source: "return null",
+        sourceHash: "hash",
+        argsJson: "null",
+        settingsJson: JSON.stringify(DEFAULT_WORKFLOW_SETTINGS),
+        resumedFromRunId: null,
+      });
+      db.prepare("UPDATE workflow_runs SET status = ? WHERE id = ?").run(
+        status,
+        run.id,
+      );
+    };
+    expect(listActiveOriginThreadIds(db)).toEqual([]);
+    runFor("thread-c", "running");
+    runFor("thread-a", "queued");
+    runFor("thread-c", "queued");
+    runFor("thread-b", "running");
+    runFor("thread-a", "running");
+    runFor("thread-succeeded", "succeeded");
+    runFor("thread-failed", "failed");
+    runFor("thread-cancelled", "cancelled");
+    runFor("thread-b", "succeeded");
+
+    expect(listActiveOriginThreadIds(db)).toEqual([
+      "thread-a",
+      "thread-b",
+      "thread-c",
+    ]);
   });
 
   it("monitors active origins but leaves backed-off completed notifications alone", () => {
