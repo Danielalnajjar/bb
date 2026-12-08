@@ -100,6 +100,49 @@ describe("workflows plugin", () => {
     ).toMatchObject({ ok: true });
   });
 
+  it("reports origin threads with queued or running workflows over RPC", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "workflows" });
+    hosts.push(harness);
+    await plugin(bb);
+    const db = bb.storage.database();
+    const runFor = (originThreadId: string, status: string) => {
+      const run = createRun(db, {
+        projectId: "project-test",
+        originThreadId,
+        environmentId: "environment-1",
+        originProvider: "codex",
+        originModel: "gpt-test",
+        originReasoningLevel: "medium",
+        originPermissionMode: "full",
+        name: "active-origins",
+        source: "return null",
+        sourceHash: "hash",
+        argsJson: "null",
+        settingsJson: JSON.stringify(DEFAULT_WORKFLOW_SETTINGS),
+        resumedFromRunId: null,
+      });
+      db.prepare("UPDATE workflow_runs SET status = ? WHERE id = ?").run(
+        status,
+        run.id,
+      );
+    };
+
+    await expect(harness.callRpc("workflowActiveOrigins", {})).resolves.toEqual(
+      { threadIds: [] },
+    );
+
+    runFor("thread-running", "running");
+    runFor("thread-queued", "queued");
+    runFor("thread-running", "running");
+    runFor("thread-succeeded", "succeeded");
+    runFor("thread-failed", "failed");
+    runFor("thread-cancelled", "cancelled");
+
+    await expect(harness.callRpc("workflowActiveOrigins", {})).resolves.toEqual(
+      { threadIds: ["thread-queued", "thread-running"] },
+    );
+  });
+
   it("builds run views without compiling stored or source schemas", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "workflows" });
     hosts.push(harness);

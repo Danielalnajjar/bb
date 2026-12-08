@@ -32,6 +32,7 @@ import {
   listCallsForRun,
   listCallsForRunPage,
   listExpiredTerminalRuns,
+  listActiveOriginThreadIds,
   listActiveRunsForOriginThread,
   listRuns,
   listPendingNotificationRuns,
@@ -358,6 +359,7 @@ export interface WorkflowService {
   inspectLatestForThread(threadId: string): WorkflowRunInspection | null;
   inspectActiveForThread(threadId: string): WorkflowRunInspection[];
   list(projectId: string, limit: number): WorkflowRunRow[];
+  listActiveOriginThreadIds(): string[];
   stop(runId: string): Promise<boolean>;
   updateSettings(settings: WorkflowSettings): void;
   runWorker(signal: AbortSignal): Promise<void>;
@@ -1866,6 +1868,7 @@ export function createWorkflowService(
     inspectLatestForThread,
     inspectActiveForThread,
     list: (projectId, limit) => listRuns(db, { projectId, limit }),
+    listActiveOriginThreadIds: () => listActiveOriginThreadIds(db),
     stop,
     updateSettings(settings) {
       currentSettings = settings;
