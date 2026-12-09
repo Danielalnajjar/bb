@@ -48,6 +48,7 @@ import {
   hosts,
   pendingInteractions,
   projects,
+  queuedThreadMessages,
   terminalSessions,
   threadPurges,
   threadSearchSegments,
@@ -1819,6 +1820,22 @@ export function listArchivedThreadsPendingTeardown(
                     NON_TERMINAL_SESSION_STATUSES,
                   ),
                 ),
+            ),
+          ),
+        ),
+    )
+    .union(
+      db
+        .select(selection)
+        .from(threads)
+        .where(
+          and(
+            archived,
+            inArray(
+              threads.id,
+              db
+                .select({ threadId: queuedThreadMessages.threadId })
+                .from(queuedThreadMessages),
             ),
           ),
         ),
