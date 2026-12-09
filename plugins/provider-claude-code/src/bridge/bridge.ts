@@ -357,7 +357,7 @@ interface SessionConstructionConfig {
 interface ClaudeLiveSessionSettings {
   commandDescriptionsEnabled: boolean;
   fullAccessApprovalsEnabled: boolean;
-  memoryEnabled: boolean;
+  memoryEnabled?: boolean;
   model?: string;
   providerSubagentsEnabled: boolean;
   reasoningLevel?: ReasoningLevel;
@@ -1158,7 +1158,9 @@ function toInitialLiveSessionSettings(
   return {
     commandDescriptionsEnabled: params.commandDescriptionsEnabled ?? false,
     fullAccessApprovalsEnabled: params.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? true,
+    ...(params.memoryEnabled !== undefined
+      ? { memoryEnabled: params.memoryEnabled }
+      : {}),
     ...(params.model !== undefined ? { model: params.model } : {}),
     providerSubagentsEnabled: params.providerSubagentsEnabled ?? true,
     ...(params.reasoningLevel !== undefined
@@ -1173,6 +1175,7 @@ function withTurnLiveSessionSettings(
   current: ClaudeLiveSessionSettings,
   params: TurnStartParams | TurnSteerParams,
 ): ClaudeLiveSessionSettings {
+  const memoryEnabled = params.memoryEnabled ?? current.memoryEnabled;
   const model = params.model ?? current.model;
   const reasoningLevel = params.reasoningLevel ?? current.reasoningLevel;
   return {
@@ -1180,7 +1183,7 @@ function withTurnLiveSessionSettings(
       params.commandDescriptionsEnabled ?? current.commandDescriptionsEnabled,
     fullAccessApprovalsEnabled:
       params.fullAccessApprovalsEnabled ?? current.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? current.memoryEnabled,
+    ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
     ...(model !== undefined ? { model } : {}),
     providerSubagentsEnabled:
       params.providerSubagentsEnabled ?? current.providerSubagentsEnabled,
