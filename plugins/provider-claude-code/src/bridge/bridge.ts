@@ -355,7 +355,7 @@ interface SessionConstructionConfig {
 interface ClaudeLiveSessionSettings {
   commandDescriptionsEnabled: boolean;
   fullAccessApprovalsEnabled: boolean;
-  memoryEnabled: boolean;
+  memoryEnabled?: boolean;
   model?: string;
   providerSubagentsEnabled: boolean;
   reasoningLevel?: ReasoningLevel;
@@ -422,11 +422,12 @@ function nextInteractiveRequestId(): string {
   return `interaction-${interactiveRequestIdCounter}`;
 }
 let configuredSkillRoots: { id: string; path: string }[] | null = null;
-let skillPluginsRoot: string | null = null;
+let bridgeDataDir: string | null = null;
 let bridgeTempDir: string | null = null;
 
 function assembleSkillPlugins(
   roots: readonly { id: string; path: string }[],
+  pluginsRoot: string,
 ): ClaudeCodeSkillRoot[] {
   const takenNames = new Map<string, string>();
   const assembled: ClaudeCodeSkillRoot[] = [];
@@ -435,7 +436,7 @@ function assembleSkillPlugins(
       assembled.push({
         id: root.id,
         localPluginPath: ensureClaudeSkillPlugin({
-          pluginsRoot: requireSkillPluginsRoot(),
+          pluginsRoot,
           root: { id: root.id, path: root.path },
           takenNames,
         }),
@@ -449,13 +450,11 @@ function assembleSkillPlugins(
   return assembled;
 }
 
-function requireSkillPluginsRoot(): string {
-  if (skillPluginsRoot === null) {
-    skillPluginsRoot = createClaudeSkillPluginsRoot(
-      bridgeTempDir === null ? undefined : joinPath(bridgeTempDir, "skills"),
-    );
-  }
-  return skillPluginsRoot;
+function resolveSkillPluginsRoot(claudeDir: string): string {
+  const baseDir =
+    bridgeDataDir ??
+    (bridgeTempDir === null ? undefined : joinPath(bridgeTempDir, "skills"));
+  return createClaudeSkillPluginsRoot(baseDir, claudeDir);
 }
 
 const THREAD_STOP_CLOSE_TIMEOUT_MS = 4_000;
@@ -1150,7 +1149,9 @@ function toInitialLiveSessionSettings(
   return {
     commandDescriptionsEnabled: params.commandDescriptionsEnabled ?? false,
     fullAccessApprovalsEnabled: params.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? true,
+    ...(params.memoryEnabled !== undefined
+      ? { memoryEnabled: params.memoryEnabled }
+      : {}),
     ...(params.model !== undefined ? { model: params.model } : {}),
     providerSubagentsEnabled: params.providerSubagentsEnabled ?? true,
     ...(params.reasoningLevel !== undefined
@@ -1165,6 +1166,7 @@ function withTurnLiveSessionSettings(
   current: ClaudeLiveSessionSettings,
   params: TurnStartParams | TurnSteerParams,
 ): ClaudeLiveSessionSettings {
+  const memoryEnabled = params.memoryEnabled ?? current.memoryEnabled;
   const model = params.model ?? current.model;
   const reasoningLevel = params.reasoningLevel ?? current.reasoningLevel;
   return {
@@ -1172,7 +1174,7 @@ function withTurnLiveSessionSettings(
       params.commandDescriptionsEnabled ?? current.commandDescriptionsEnabled,
     fullAccessApprovalsEnabled:
       params.fullAccessApprovalsEnabled ?? current.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? current.memoryEnabled,
+    ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
     ...(model !== undefined ? { model } : {}),
     providerSubagentsEnabled:
       params.providerSubagentsEnabled ?? current.providerSubagentsEnabled,
@@ -2986,19 +2988,20 @@ async function handleThreadFork(
 async function toClaudeSessionParams(
   params: z.infer<typeof canonicalThreadStartParamsSchema>,
 ): Promise<Record<string, unknown>> {
-  const roots =
-    configuredSkillRoots === null
-      ? undefined
-      : assembleSkillPlugins(
-          await filterClaudeSkillRoots({
-            roots: configuredSkillRoots,
-            cwd: params.cwd,
-            pluginsRoot: requireSkillPluginsRoot(),
-            claudeDir: claudeSkillsConfigDirectory(
-              buildSessionEnv(params.options.envVars ?? {}),
-            ),
-          }),
-        );
+  let roots: ClaudeCodeSkillRoot[] | undefined;
+  if (configuredSkillRoots !== null) {
+    const claudeDir = claudeSkillsConfigDirectory(
+      buildSessionEnv(params.options.envVars ?? {}),
+    );
+    const pluginsRoot = resolveSkillPluginsRoot(claudeDir);
+    const filtered = await filterClaudeSkillRoots({
+      roots: configuredSkillRoots,
+      cwd: params.cwd,
+      pluginsRoot,
+      claudeDir,
+    });
+    roots = assembleSkillPlugins(filtered, pluginsRoot);
+  }
   return buildClaudeSessionParams({
     threadId: params.threadId,
     cwd: params.cwd,
@@ -3385,7 +3388,8 @@ function shutdownGracefully(message: string): void {
 export const experimental_providerBridge = experimental_defineProviderBridge({
   handleLine,
   start: (context) => {
-    bridgeTempDir = context.tempDir;
+    bridgeDataDir = context.dataDir || null;
+    bridgeTempDir = context.tempDir || null;
   },
   onSigterm: () => {
     shutdownGracefully(
