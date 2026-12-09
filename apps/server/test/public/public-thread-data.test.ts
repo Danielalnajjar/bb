@@ -839,15 +839,23 @@ describe("public thread data routes", () => {
             sql.includes("union all"),
         ).length;
 
-      const firstResponse = await harness.app.request(
-        `/api/v1/threads/${thread.id}/conversation-outline`,
-      );
+      const serializeSpy = vi.spyOn(harness.db.$client, "serialize");
+      const [firstResponse, concurrentResponse] = await Promise.all([
+        harness.app.request(
+          `/api/v1/threads/${thread.id}/conversation-outline`,
+        ),
+        harness.app.request(
+          `/api/v1/threads/${thread.id}/conversation-outline`,
+        ),
+      ]);
       expect(firstResponse.status).toBe(200);
       const first = threadConversationOutlineResponseSchema.parse(
         await readJson(firstResponse),
       );
+      expect(concurrentResponse.status).toBe(200);
+      expect(await readJson(concurrentResponse)).toEqual(first);
       expect(first.maxSeq).toBe(1);
-      expect(countFullOutlineQueries()).toBe(1);
+      expect(serializeSpy.mock.calls.length).toBe(1);
 
       seedEvent(harness.deps, {
         threadId: thread.id,
@@ -878,7 +886,7 @@ describe("public thread data routes", () => {
         await readJson(cachedResponse),
       );
       expect(cached).toEqual({ items: first.items, maxSeq: 2 });
-      expect(countFullOutlineQueries()).toBe(1);
+      expect(serializeSpy.mock.calls.length).toBe(1);
 
       seedEvent(harness.deps, {
         threadId: thread.id,
@@ -901,7 +909,7 @@ describe("public thread data routes", () => {
         "Visible response",
         "New visible response",
       ]);
-      expect(countFullOutlineQueries()).toBe(2);
+      expect(serializeSpy.mock.calls.length).toBe(2);
       harness.db.transaction((tx) =>
         deleteThreadEventSuffixInTransaction(tx, {
           threadId: thread.id,
@@ -929,7 +937,8 @@ describe("public thread data routes", () => {
         "Visible response",
         "Replacement response",
       ]);
-      expect(countFullOutlineQueries()).toBe(3);
+      expect(serializeSpy.mock.calls.length).toBe(3);
+      expect(countFullOutlineQueries()).toBe(0);
     });
   });
 
@@ -959,6 +968,8 @@ describe("public thread data routes", () => {
         expect(outline.items.at(-1)?.preview).toBe(`Message ${sequence}`);
       }
 
+      const serializeSpy = vi.spyOn(harness.db.$client, "serialize");
+      onTestFinished(() => serializeSpy.mockRestore());
       const executions = await recordStatementExecutionsAsync(
         harness.db.$client,
         async () => {
@@ -975,6 +986,7 @@ describe("public thread data routes", () => {
         sql.startsWith('select "items_json", "projection_key"'),
       );
       expect(storedOutlineReads).toHaveLength(0);
+      expect(serializeSpy).not.toHaveBeenCalled();
     });
   });
 

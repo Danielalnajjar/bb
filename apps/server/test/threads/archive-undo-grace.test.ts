@@ -1,12 +1,16 @@
 import {
+  createQueuedThreadMessage,
   createTerminalSession,
+  getQueuedThreadMessage,
   getTerminalSession,
   getThread,
+  listQueuedThreadMessages,
   threads,
 } from "@bb/db";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { runThreadLifecycleSweep } from "../../src/services/system/periodic-sweeps.js";
+import { runQueuedMessageDispatch } from "../../src/services/threads/queued-message-dispatch.js";
 import {
   listQueuedThreadCommands,
   waitForQueuedCommand,
@@ -206,6 +210,48 @@ describe("archive undo grace", () => {
           terminalId: terminal.id,
         }),
       ).toMatchObject({ closeReason: "thread-archived", status: "exited" });
+    });
+  });
+
+  it("keeps queued messages for the undo grace without fail-marking them, then deletes them on teardown", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedThreadFixture(harness, {
+        environment: { path: "/tmp/archive-undo-grace-queue", status: "ready" },
+        thread: { status: "idle" },
+      });
+      const queued = createQueuedThreadMessage(harness.db, harness.hub, {
+        content: [
+          { type: "text", text: "queued before archive", mentions: [] },
+        ],
+        model: "gpt-5.4",
+        payload: { kind: "inline" },
+        permissionMode: "auto",
+        reasoningLevel: "medium",
+        sendAt: null,
+        serviceTier: "default",
+        systemNotice: null,
+        threadId: thread.id,
+        waitingOn: {
+          kind: "plugin",
+          pluginId: "concurrency-limit",
+          reason: "2 of 2 running",
+        },
+      });
+
+      await archiveThread(harness, thread.id);
+      await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
+      await runThreadLifecycleSweep(harness.deps);
+
+      expect(getQueuedThreadMessage(harness.db, queued.id)).toMatchObject({
+        failureReason: null,
+        id: queued.id,
+        state: "waiting",
+      });
+
+      expireArchiveUndoGrace(harness.deps, thread.id);
+      await runThreadLifecycleSweep(harness.deps);
+
+      expect(listQueuedThreadMessages(harness.db, thread.id)).toEqual([]);
     });
   });
 });

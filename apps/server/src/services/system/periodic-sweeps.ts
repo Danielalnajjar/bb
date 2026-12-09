@@ -29,6 +29,7 @@ import {
   DATABASE_INCREMENTAL_VACUUM_MIN_FREELIST_PAGES,
   DEFAULT_CLOSED_SESSION_PRUNE_BATCH_SIZE,
   deleteExpiredRetainedEventOutputs,
+  deleteQueuedThreadMessagesForThread,
   EXITED_TERMINAL_SESSION_ROW_RETENTION_MS,
   dropDeferredLegacyTables,
   getDatabaseAutoVacuumMode,
@@ -430,6 +431,7 @@ function archivedThreadTeardownSweep(
         deps.terminalSessions.closeArchivedThreadTerminals({
           threadId: thread.id,
         });
+        deleteQueuedThreadMessagesForThread(deps.db, deps.hub, thread.id);
       }
       if (archiveUndoGraceKeepsTurnRunning(thread, now)) return;
       requestThreadStopForCurrentState(deps, thread);

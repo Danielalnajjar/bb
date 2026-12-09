@@ -50,7 +50,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: vi.fn((_name, _desc, _schema, handler) => handler),
 }));
 
-import { handleLine } from "../bridge.js";
+import { experimental_providerBridge, handleLine } from "../bridge.js";
 import { buildSessionOptions } from "../session-options.js";
 import {
   type ClaudePermissionMode,
@@ -1885,7 +1885,6 @@ describe("bridge", () => {
 
     expect(options.effort).toBe("xhigh");
     expect(options.settings).toEqual({
-      autoMemoryEnabled: true,
       enableWorkflows: true,
       ultracode: true,
       fastMode: false,
@@ -1913,7 +1912,6 @@ describe("bridge", () => {
 
     expect(options.effort).toBe("high");
     expect(options.settings).toEqual({
-      autoMemoryEnabled: true,
       enableWorkflows: true,
       ultracode: false,
       fastMode: false,
@@ -1941,7 +1939,7 @@ describe("bridge", () => {
     expect(options.settings).toMatchObject({ fastMode: true });
   });
 
-  it("passes the memory setting when workflows are not enabled", () => {
+  it("passes an explicit memory setting when workflows are not enabled", () => {
     const options = buildSessionOptions(
       {
         chromeEnabled: false,
@@ -1950,6 +1948,7 @@ describe("bridge", () => {
         sandboxEnabled: true,
         serviceTier: "default",
         workflowsEnabled: false,
+        memoryEnabled: true,
         baseInstructions: "You are a coder.",
         cwd: "/tmp/worktree",
         instructionMode: "append",
@@ -1966,6 +1965,48 @@ describe("bridge", () => {
       ultracode: false,
       fastMode: false,
     });
+  });
+
+  it("omits autoMemoryEnabled when memoryEnabled is unset and pins ENABLE_TOOL_SEARCH", () => {
+    const options = buildSessionOptions(
+      {
+        chromeEnabled: false,
+        disable1MContext: false,
+        artifactsEnabled: false,
+        sandboxEnabled: true,
+        serviceTier: "default",
+        workflowsEnabled: false,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        permissionMode: "default",
+        permissionScope: "workspace",
+      },
+      {},
+    );
+
+    expect(options.settings).not.toHaveProperty("autoMemoryEnabled");
+    expect(options.env?.ENABLE_TOOL_SEARCH).toBe("true");
+  });
+
+  it("enables Claude auto-memory when memoryEnabled is explicitly true", () => {
+    const options = buildSessionOptions(
+      {
+        chromeEnabled: false,
+        disable1MContext: false,
+        artifactsEnabled: false,
+        sandboxEnabled: true,
+        serviceTier: "default",
+        workflowsEnabled: false,
+        memoryEnabled: true,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        permissionMode: "default",
+        permissionScope: "workspace",
+      },
+      {},
+    );
+
+    expect(options.settings).toMatchObject({ autoMemoryEnabled: true });
   });
 
   it("disables Claude auto-memory reads and writes", () => {
@@ -4670,12 +4711,32 @@ describe("bridge", () => {
           },
         }),
       });
-      await bridge.waitForResponse(1);
+      const providerThreadId = getProviderThreadIdFromResult(
+        await bridge.waitForResponse(1),
+      );
       expect(queries).toHaveLength(1);
+
+      bridge.sendRequest(2, "turn/start", {
+        ...canonicalTurnParams({
+          threadId,
+          providerThreadId,
+          input: [{ type: "text", text: "Use both writable folders" }],
+        }),
+        options: canonicalOptions({
+          providerOptions: {
+            additionalWorkspaceWriteRoots: [extraFolder, threadStorage],
+          },
+        }),
+      });
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+      queries[0]?.emit(createSuccessfulResultMessage(providerThreadId));
+      await bridge.flushWork();
 
       bridge.sendRequest(10, "turn/start", {
         ...canonicalTurnParams({
           threadId,
+          providerThreadId,
           input: [{ type: "text", text: "Continue without the api folder" }],
         }),
         options: canonicalOptions({
@@ -4686,7 +4747,7 @@ describe("bridge", () => {
 
       expect(queries).toHaveLength(2);
       expect(getLatestQueryOptions()).toMatchObject({
-        resume: expect.any(String),
+        resume: providerThreadId,
         additionalDirectories: [threadStorage],
         sandbox: expect.objectContaining({
           filesystem: { allowWrite: [threadStorage] },
@@ -4772,8 +4833,10 @@ describe("bridge", () => {
 
     try {
       const threadId = "thread-resume-reconfigure-permissions";
-      bridge.sendRequest(1, "thread/start", {
+      const providerThreadId = "provider-thread-reconfigure-permissions";
+      bridge.sendRequest(1, "thread/resume", {
         threadId,
+        providerThreadId,
         cwd: "/tmp/worktree",
         instructionMode: "append",
         options: {
@@ -4787,8 +4850,7 @@ describe("bridge", () => {
           },
         },
       });
-      const startResponse = await bridge.waitForResponse(1);
-      const providerThreadId = getProviderThreadIdFromResult(startResponse);
+      await bridge.waitForResponse(1);
 
       expect(queries).toHaveLength(1);
       expect(getLatestQueryOptions()).not.toHaveProperty("sandbox");
@@ -5531,6 +5593,91 @@ describe("bridge", () => {
     }
   });
 
+  it("omits autoMemoryEnabled on start and live updates when memoryEnabled is unset", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-unset-memory";
+
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          model: "claude-haiku-4-5",
+          reasoningLevel: "low",
+          providerOptions: {
+            workflowsEnabled: false,
+            providerSubagentsEnabled: true,
+          },
+        },
+      });
+      await bridge.waitForResponse(1);
+
+      const query = queries[0];
+      const call = getLatestQueryCall();
+      if (!query) {
+        throw new Error("Expected live Claude query");
+      }
+      expect(call.options.settings).not.toHaveProperty("autoMemoryEnabled");
+
+      bridge.sendRequest(2, "turn/start", {
+        threadId,
+        providerThreadId: threadId,
+        input: [{ type: "text", text: "Raise effort without setting memory" }],
+        clientRequestId: "creq_abcdefghjk",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          model: "claude-haiku-4-5",
+          reasoningLevel: "high",
+          serviceTier: "default",
+          providerOptions: {
+            workflowsEnabled: false,
+            providerSubagentsEnabled: true,
+          },
+        },
+      });
+      await readNextPrompt(call);
+      await bridge.waitForResponse(2);
+
+      expect(query.applyFlagSettings).toHaveBeenCalledTimes(1);
+      const appliedSettings = query.applyFlagSettings.mock.calls[0]?.[0] as
+        | Record<string, unknown>
+        | undefined;
+      expect(appliedSettings).toBeDefined();
+      expect(appliedSettings).not.toHaveProperty("autoMemoryEnabled");
+      expect(appliedSettings).toMatchObject({
+        effortLevel: "high",
+        enableWorkflows: false,
+      });
+
+      bridge.sendRequest(3, "thread/stop", {
+        threadId,
+        providerThreadId: threadId,
+        intent: "interrupt",
+        activeTurnId: null,
+      });
+      await bridge.flushWork();
+      query.finish();
+      await bridge.waitForResponse(3);
+    } finally {
+      queries.forEach((query) => query.finish());
+      bridge.restore();
+    }
+  });
+
   it.each([false, true])(
     "updates subagent tools across turns while preserving the conversation (initially enabled: %s)",
     async (initiallyEnabled) => {
@@ -6082,6 +6229,19 @@ describe("bridge", () => {
       });
       const startResponse = await bridge.waitForResponse(1);
       const providerThreadId = getProviderThreadIdFromResult(startResponse);
+
+      bridge.sendRequest(4, "turn/start", {
+        ...canonicalTurnParams({
+          threadId,
+          input: [
+            { type: "text", text: "Start the original task", mentions: [] },
+          ],
+        }),
+        providerThreadId,
+        clientRequestId: "creq_abcdefghjm",
+      });
+      await readNextPromptText(getLatestQueryCall());
+      await bridge.waitForResponse(4);
 
       queries[0]?.fail(new Error("Claude SDK exploded"));
       await bridge.flushWork();
@@ -6684,6 +6844,92 @@ describe("bridge", () => {
       queries[1]?.finish();
       await bridge.waitForResponse(14);
     } finally {
+      bridge.restore();
+    }
+  });
+
+  it("leaves no resumable identity when a new Claude launch is refused", async () => {
+    const threadId = "thread-launch-refusal";
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const failedLaunch = createControlledClaudeQuery();
+    const replacement = createControlledClaudeQuery();
+    const refusal = new Error("account admission is missing (exit 78)");
+    let rejectInitialization = (_error: Error): void => {};
+    const initialization = new Promise<void>((_resolve, reject) => {
+      rejectInitialization = reject;
+    });
+    void initialization.catch(() => {});
+    failedLaunch.initializationResult.mockReturnValue(initialization);
+    replacement.initializationResult.mockResolvedValue({});
+    queryMock
+      .mockReturnValueOnce(failedLaunch)
+      .mockReturnValueOnce(replacement);
+    const threadParams = {
+      cwd: "/tmp/worktree",
+      instructionMode: "append",
+      options: canonicalOptions({}),
+      threadId,
+    };
+
+    try {
+      bridge.sendRequest(1, "thread/start", threadParams);
+      await bridge.flushWork();
+      expect(bridge.hasResponse(1)).toBe(false);
+      failedLaunch.fail(refusal);
+      rejectInitialization(refusal);
+      await expect(bridge.waitForResponse(1)).resolves.toMatchObject({
+        error: {
+          message: expect.stringContaining("account admission is missing"),
+        },
+      });
+      expect(
+        assembleCapturedThreadEvents(bridge.messages, "claude-code").filter(
+          (event) =>
+            event.type === "thread/identity" ||
+            event.type === "turn/input/accepted",
+        ),
+      ).toEqual([]);
+
+      bridge.sendRequest(2, "thread/start", threadParams);
+      const providerThreadId = getProviderThreadIdFromResult(
+        await bridge.waitForResponse(2),
+      );
+      const promptText = "Reply with the original task marker";
+      bridge.sendRequest(3, "turn/start", {
+        ...canonicalTurnParams({
+          threadId,
+          input: [{ type: "text", text: promptText, mentions: [] }],
+        }),
+        providerThreadId,
+        clientRequestId: "creq_abcdefghjm",
+      });
+      expect(getLatestQueryOptions()).toMatchObject({
+        sessionId: providerThreadId,
+      });
+      expect(getLatestQueryOptions().resume).toBeUndefined();
+      await expect(readNextPromptText(getLatestQueryCall())).resolves.toBe(
+        promptText,
+      );
+      await expect(bridge.waitForResponse(3)).resolves.toMatchObject({
+        result: { threadId },
+      });
+
+      replacement.fail(new Error("Claude exited without producing output"));
+      await bridge.flushWork();
+      const events = assembleCapturedThreadEvents(
+        bridge.messages,
+        "claude-code",
+      );
+      expect(
+        events.filter((event) => event.type === "turn/input/accepted"),
+      ).toEqual([
+        expect.objectContaining({ clientRequestId: "creq_abcdefghjm" }),
+      ]);
+      expect(getFailedTurns(bridge.messages)).toHaveLength(1);
+    } finally {
+      rejectInitialization(refusal);
+      failedLaunch.finish();
+      replacement.finish();
       bridge.restore();
     }
   });
@@ -7327,6 +7573,25 @@ describe("canonical skills/configure", () => {
     approvalReviewer: null,
     permissionEscalation: null,
   };
+  let suiteRoot: string;
+
+  beforeEach(() => {
+    suiteRoot = mkdtempSync(join(tmpdir(), "bb-claude-bridge-skills-suite-"));
+    experimental_providerBridge.start?.({
+      pluginId: "provider-claude-code",
+      dataDir: join(suiteRoot, "bridge-data"),
+      tempDir: join(suiteRoot, "temp"),
+    });
+  });
+
+  afterEach(() => {
+    experimental_providerBridge.start?.({
+      pluginId: "provider-claude-code",
+      dataDir: "",
+      tempDir: "",
+    });
+    rmSync(suiteRoot, { recursive: true, force: true });
+  });
 
   it("assembles a local plugin per generic skill root and loads them on canonical sessions", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
@@ -7413,6 +7678,137 @@ describe("canonical skills/configure", () => {
       rmSync(stagedRoot, { recursive: true, force: true });
     }
   });
+
+  it("reuses the same global-skills plugin path across two consecutive sessions and bridge tempDir changes", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bb-claude-stable-skills-"));
+    const dataDir = join(fixtureRoot, "bridge-data");
+    const tempDirA = join(fixtureRoot, "temp-a");
+    const tempDirB = join(fixtureRoot, "temp-b");
+    const hashA = "1".repeat(64);
+    const hashB = "2".repeat(64);
+    const skillsA = join(
+      fixtureRoot,
+      "runtime",
+      "global-skills",
+      hashA,
+      "skills",
+    );
+    const skillsB = join(
+      fixtureRoot,
+      "runtime",
+      "global-skills",
+      hashB,
+      "skills",
+    );
+    for (const [dir, body] of [
+      [skillsA, "v1"],
+      [skillsB, "v2"],
+    ] as const) {
+      mkdirSync(join(dir, "demo"), { recursive: true });
+      writeFileSync(
+        join(dir, "demo", "SKILL.md"),
+        `---\nname: demo\n---\n${body}\n`,
+      );
+    }
+
+    try {
+      experimental_providerBridge.start?.({
+        pluginId: "provider-claude-code",
+        dataDir,
+        tempDir: tempDirA,
+      });
+      bridge.sendRequest(1, "skills/configure", {
+        roots: [
+          {
+            id: `global-skills:${hashA}`,
+            path: skillsA,
+            skills: [{ name: "demo", description: "" }],
+          },
+        ],
+      });
+      await bridge.waitForResponse(1);
+
+      bridge.sendRequest(2, "thread/start", {
+        threadId: "thread-stable-1",
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: canonicalOptions,
+      });
+      await bridge.waitForResponse(2);
+      const firstOptions = getLatestQueryOptions() as {
+        plugins?: { type: string; path: string }[];
+        settings?: Record<string, unknown>;
+      };
+      expect(firstOptions.settings).not.toHaveProperty("autoMemoryEnabled");
+      const firstPath = firstOptions.plugins?.[0]?.path;
+      expect(firstPath).toBeTruthy();
+
+      bridge.sendRequest(3, "thread/stop", {
+        threadId: "thread-stable-1",
+        providerThreadId: "thread-stable-1",
+        intent: "interrupt",
+        activeTurnId: null,
+      });
+      await bridge.flushWork();
+      queries[0]?.finish();
+      await bridge.waitForResponse(3);
+
+      experimental_providerBridge.start?.({
+        pluginId: "provider-claude-code",
+        dataDir,
+        tempDir: tempDirB,
+      });
+      bridge.sendRequest(4, "skills/configure", {
+        roots: [
+          {
+            id: `global-skills:${hashB}`,
+            path: skillsB,
+            skills: [{ name: "demo", description: "" }],
+          },
+        ],
+      });
+      await bridge.waitForResponse(4);
+
+      bridge.sendRequest(5, "thread/start", {
+        threadId: "thread-stable-2",
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: canonicalOptions,
+      });
+      await bridge.waitForResponse(5);
+      const secondOptions = getLatestQueryOptions() as {
+        plugins?: { type: string; path: string }[];
+      };
+      const secondPath = secondOptions.plugins?.[0]?.path;
+      expect(secondPath).toBe(firstPath);
+      expect(secondPath?.startsWith(dataDir)).toBe(true);
+      expect(
+        readFileSync(join(secondPath!, "skills", "demo", "SKILL.md"), "utf8"),
+      ).toContain("v2");
+
+      bridge.sendRequest(6, "thread/stop", {
+        threadId: "thread-stable-2",
+        providerThreadId: "thread-stable-2",
+        intent: "interrupt",
+        activeTurnId: null,
+      });
+      await bridge.flushWork();
+      queries[1]?.finish();
+      await bridge.waitForResponse(6);
+    } finally {
+      bridge.sendRequest(99, "skills/configure", { roots: [] });
+      for (const q of queries) q.finish();
+      bridge.restore();
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("canonical model context-window hint", () => {
@@ -7423,7 +7819,7 @@ describe("canonical model context-window hint", () => {
     permissionEscalation: null,
   };
 
-  it("rebuilds with the same provider session when the turn environment changes", async () => {
+  it("keeps the first turn fresh when its environment changes", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const queries: ControlledClaudeQuery[] = [];
     queryMock.mockImplementation(() => {
@@ -7467,8 +7863,9 @@ describe("canonical model context-window hint", () => {
           CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
           CLAUDE_CODE_ARTIFACT: "1",
         },
-        resume: providerThreadId,
+        sessionId: providerThreadId,
       });
+      expect(getLatestQueryOptions().resume).toBeUndefined();
       await expect(readNextPromptText(getLatestQueryCall())).resolves.toBe(
         "continue",
       );

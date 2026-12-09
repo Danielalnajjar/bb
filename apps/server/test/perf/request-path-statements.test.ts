@@ -419,10 +419,6 @@ const VARYING_SHAPE_QUERIES: Readonly<Record<string, string>> = {
     "Placeholder count follows the size of each batch",
   "packages/db/src/data/retained-event-outputs.ts#queryBatch":
     "Placeholder count follows the size of each batch",
-  "packages/db/src/data/threads.ts#listThreadSearchMatchRows":
-    "Adds one token clause per search term",
-  "packages/db/src/data/threads.ts#hydrateThreadSearchGroup":
-    "Placeholder count follows the number of matched threads",
 };
 
 const REQUEST_PATHS: readonly RequestPath[] = [

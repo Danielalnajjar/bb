@@ -85,6 +85,7 @@ describe("the ACP plugin's registrations", () => {
 
     expect(registeredIds(host)).toContain("acp-grok");
     expect(registeredIds(host)).toContain("acp-amp");
+    expect(registeredIds(host)).not.toContain("acp-antigravity");
   });
 
   it("removes a configured agent the setting no longer lists", async () => {

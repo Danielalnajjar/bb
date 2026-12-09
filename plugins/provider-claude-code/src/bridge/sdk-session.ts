@@ -58,7 +58,7 @@ export type ClaudeSdkReasoningEffort =
   | "max";
 
 export type ClaudeMutableFlagSettings = {
-  autoMemoryEnabled: boolean;
+  autoMemoryEnabled?: boolean;
   enableWorkflows: boolean;
   effortLevel?: ClaudeSdkReasoningEffort;
   ultracode: boolean;
@@ -192,6 +192,20 @@ export class SdkSession {
 
   canPushInput(): boolean {
     return !this.inputDone;
+  }
+
+  async waitForInitialization(): Promise<void> {
+    const query = this.query;
+    if (!query) {
+      throw new Error("Claude SDK input stream is closed");
+    }
+    try {
+      await query.initializationResult();
+    } catch (error) {
+      throw new Error(
+        buildSdkDoneErrorMessage({ error, stderrTail: this.stderrTail }),
+      );
+    }
   }
 
   async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {

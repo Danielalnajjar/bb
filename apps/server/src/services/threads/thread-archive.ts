@@ -10,6 +10,7 @@ import {
   listLiveThreadsInEnvironment,
   listLifecycleThreadDependents,
   archiveThread,
+  deleteQueuedThreadMessagesForThread,
   deleteThreadScopedPruningCursors,
   getEnvironment,
   listNonDeletedChildThreads,
@@ -66,6 +67,7 @@ function archiveThreadWithLifecycleEffects(
     deps.terminalSessions.closeArchivedThreadTerminals({
       threadId: archivedThread.id,
     });
+    deleteQueuedThreadMessagesForThread(deps.db, deps.hub, archivedThread.id);
   }
   if (!archiveUndoGraceKeepsTurnRunning(archivedThread, now)) {
     requestThreadStopForCurrentState(deps, archivedThread);

@@ -7,9 +7,9 @@ description: "Configure or troubleshoot ACP agent discovery, custom models, skil
 
 Grok Build (`acp-grok`, the `grok` CLI) is always listed. Other known agents
 are discovered automatically when their CLI is installed on the host: `opencode`,
-`omp`, `hermes`, `agy`, and `fx` appear as `acp-opencode`, `acp-omp`,
-`acp-hermes-agent`, `acp-antigravity`, and `acp-fx`. Inspect the target host's catalog with
-`bb provider list` and `bb provider models <provider-id>` using its environment
+`omp`, `hermes`, and `fx` appear as `acp-opencode`, `acp-omp`,
+`acp-hermes-agent`, and `acp-fx`, respectively. Inspect the target host's catalog
+with `bb provider list` and `bb provider models <provider-id>` using its environment
 or machine selector.
 
 Agents in the official ACP registry can be added without writing JSON.
@@ -131,7 +131,7 @@ servers only when the agent advertises that MCP transport. A server named
 parse, shows as a provider warning in the thread. Edits apply when the next ACP
 session starts.
 
-OpenCode, Grok Build, and Antigravity ACP support the core `bb thread compact`
+OpenCode and Grok Build support the core `bb thread compact`
 command; fx ACP does not expose compatible compaction (fx answers `/compact` with a summary but keeps the context). Check the actual agent's capabilities
 before attempting provider-specific recovery.
 
@@ -217,8 +217,7 @@ restart is needed.
 
 - Required: `id` (lowercase letters, digits, and dashes; permanent),
   `displayName`, and `command`. The provider id is `acp-<id>`. `grok` is
-  reserved; an entry with id `opencode`, `omp`, `hermes-agent`,
-  `antigravity`, or `fx` replaces the shipped agent.
+  reserved; an entry with id `opencode`, `omp`, `hermes-agent`, or `fx` replaces the shipped agent.
 - Launch: `args`, `env`, and `cwd`.
 - `modelCli` for CLI model listing and selection, `reasoningCli` for
   launch-time reasoning flags, `nativeReasoning` for ACP

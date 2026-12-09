@@ -300,6 +300,7 @@ interface ThreadSession {
 }
 
 interface ThreadAttachment {
+  canResumeProviderSession: boolean;
   envSignature: string;
   sessionConstructionConfig: SessionConstructionConfig;
   sessionOptions: SdkSessionOptions;
@@ -318,6 +319,7 @@ interface ThreadAttachment {
 }
 
 interface CreateThreadAttachmentArgs {
+  canResumeProviderSession: boolean;
   permissionEscalation: PermissionEscalation | null;
   permissionMode: ClaudePermissionMode;
   liveSettings: ClaudeLiveSessionSettings;
@@ -353,7 +355,7 @@ interface SessionConstructionConfig {
 interface ClaudeLiveSessionSettings {
   commandDescriptionsEnabled: boolean;
   fullAccessApprovalsEnabled: boolean;
-  memoryEnabled: boolean;
+  memoryEnabled?: boolean;
   model?: string;
   providerSubagentsEnabled: boolean;
   reasoningLevel?: ReasoningLevel;
@@ -420,11 +422,12 @@ function nextInteractiveRequestId(): string {
   return `interaction-${interactiveRequestIdCounter}`;
 }
 let configuredSkillRoots: { id: string; path: string }[] | null = null;
-let skillPluginsRoot: string | null = null;
+let bridgeDataDir: string | null = null;
 let bridgeTempDir: string | null = null;
 
 function assembleSkillPlugins(
   roots: readonly { id: string; path: string }[],
+  pluginsRoot: string,
 ): ClaudeCodeSkillRoot[] {
   const takenNames = new Map<string, string>();
   const assembled: ClaudeCodeSkillRoot[] = [];
@@ -433,7 +436,7 @@ function assembleSkillPlugins(
       assembled.push({
         id: root.id,
         localPluginPath: ensureClaudeSkillPlugin({
-          pluginsRoot: requireSkillPluginsRoot(),
+          pluginsRoot,
           root: { id: root.id, path: root.path },
           takenNames,
         }),
@@ -447,13 +450,11 @@ function assembleSkillPlugins(
   return assembled;
 }
 
-function requireSkillPluginsRoot(): string {
-  if (skillPluginsRoot === null) {
-    skillPluginsRoot = createClaudeSkillPluginsRoot(
-      bridgeTempDir === null ? undefined : joinPath(bridgeTempDir, "skills"),
-    );
-  }
-  return skillPluginsRoot;
+function resolveSkillPluginsRoot(claudeDir: string): string {
+  const baseDir =
+    bridgeDataDir ??
+    (bridgeTempDir === null ? undefined : joinPath(bridgeTempDir, "skills"));
+  return createClaudeSkillPluginsRoot(baseDir, claudeDir);
 }
 
 const THREAD_STOP_CLOSE_TIMEOUT_MS = 4_000;
@@ -1094,6 +1095,7 @@ function emitCanonicalTurnInputAccepted(
   threadId: string,
   promptId: string,
 ): void {
+  threadSession.attachment.canResumeProviderSession = true;
   threadSession.contextUsageCollector.invalidate();
   threadSession.translator.trackPushedPrompt(threadId, promptId);
   sendThreadDeltas(
@@ -1147,7 +1149,9 @@ function toInitialLiveSessionSettings(
   return {
     commandDescriptionsEnabled: params.commandDescriptionsEnabled ?? false,
     fullAccessApprovalsEnabled: params.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? true,
+    ...(params.memoryEnabled !== undefined
+      ? { memoryEnabled: params.memoryEnabled }
+      : {}),
     ...(params.model !== undefined ? { model: params.model } : {}),
     providerSubagentsEnabled: params.providerSubagentsEnabled ?? true,
     ...(params.reasoningLevel !== undefined
@@ -1162,6 +1166,7 @@ function withTurnLiveSessionSettings(
   current: ClaudeLiveSessionSettings,
   params: TurnStartParams | TurnSteerParams,
 ): ClaudeLiveSessionSettings {
+  const memoryEnabled = params.memoryEnabled ?? current.memoryEnabled;
   const model = params.model ?? current.model;
   const reasoningLevel = params.reasoningLevel ?? current.reasoningLevel;
   return {
@@ -1169,7 +1174,7 @@ function withTurnLiveSessionSettings(
       params.commandDescriptionsEnabled ?? current.commandDescriptionsEnabled,
     fullAccessApprovalsEnabled:
       params.fullAccessApprovalsEnabled ?? current.fullAccessApprovalsEnabled,
-    memoryEnabled: params.memoryEnabled ?? current.memoryEnabled,
+    ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
     ...(model !== undefined ? { model } : {}),
     providerSubagentsEnabled:
       params.providerSubagentsEnabled ?? current.providerSubagentsEnabled,
@@ -1194,6 +1199,7 @@ function createThreadAttachment(
   args: CreateThreadAttachmentArgs,
 ): ThreadAttachment {
   const attachment: ThreadAttachment = {
+    canResumeProviderSession: args.canResumeProviderSession,
     envSignature: environmentSignature(
       readConfigEnvOverrides(args.sessionConstructionConfig.config),
     ),
@@ -1547,7 +1553,12 @@ function replaceThreadSession(args: ReplaceThreadSessionArgs): ThreadSession {
 
   const replacementSession = createThreadSession(args.attachment);
   args.attachment.residentSession = replacementSession;
-  startResidentThreadSession(args.attachment, args.providerThreadId);
+  startResidentThreadSession(
+    args.attachment,
+    args.attachment.canResumeProviderSession
+      ? args.providerThreadId
+      : undefined,
+  );
   sendThreadIdentity(args.threadId, args.providerThreadId);
   sendSessionReset(args.threadId, "kept");
   return replacementSession;
@@ -2762,20 +2773,21 @@ async function handleRequest(request: ClaudeCodeJsonRpcRequest): Promise<void> {
   }
 }
 
-function attachThreadSession(
+async function attachThreadSession(
   id: string | number,
   params: SessionConstructionParams,
   providerThreadId: string,
   origin: "start" | "resume" | "fork",
   forkBoundary: string | null,
-): void {
+  resumeProviderSession = origin !== "start",
+): Promise<void> {
   const threadIdRef = { current: params.threadId };
   const env = {
     ...buildSessionEnv(readConfigEnvOverrides(params.config)),
     ...forkBoundaryEnv(forkBoundary),
   };
   const sessionOptions = buildTrackedSessionOptions(params, env, threadIdRef);
-  if (origin === "start") {
+  if (!resumeProviderSession) {
     sessionOptions.sessionId = providerThreadId;
   }
   sessionOptions.canUseTool = createCanUseTool(threadIdRef);
@@ -2790,6 +2802,7 @@ function attachThreadSession(
   }
 
   const attachment = createThreadAttachment({
+    canResumeProviderSession: resumeProviderSession,
     liveSettings: toInitialLiveSessionSettings(params),
     permissionEscalation: params.permissionEscalation,
     permissionMode: params.permissionMode,
@@ -2801,10 +2814,22 @@ function attachThreadSession(
     threadIdRef,
   });
   threadAttachments.set(params.threadId, attachment);
-  startResidentThreadSession(
-    attachment,
-    origin === "start" ? undefined : providerThreadId,
-  );
+  try {
+    const threadSession = startResidentThreadSession(
+      attachment,
+      resumeProviderSession ? providerThreadId : undefined,
+    );
+    if (!resumeProviderSession) {
+      await threadSession.session.waitForInitialization();
+    }
+  } catch (error) {
+    await closeThreadSession({
+      graceful: false,
+      message: "Claude session failed to initialize",
+      threadId: params.threadId,
+    });
+    throw error;
+  }
 
   sendThreadIdentity(params.threadId, providerThreadId);
   sendSessionReset(params.threadId, origin === "resume" ? "kept" : "replaced");
@@ -2824,7 +2849,7 @@ async function handleThreadStart(
     });
   }
 
-  attachThreadSession(id, params, randomUUID(), "start", null);
+  await attachThreadSession(id, params, randomUUID(), "start", null);
 }
 
 async function handleThreadResume(
@@ -2895,12 +2920,16 @@ async function handleThreadResume(
     });
   }
 
-  attachThreadSession(
+  const resumeProviderSession =
+    existing?.providerThreadId !== requestedProviderThreadId ||
+    existing.canResumeProviderSession;
+  await attachThreadSession(
     id,
     params,
     requestedProviderThreadId,
     "resume",
     forkBoundary,
+    resumeProviderSession,
   );
 }
 
@@ -2953,25 +2982,26 @@ async function handleThreadFork(
     return;
   }
 
-  attachThreadSession(id, params, forkedProviderThreadId, "fork", forkBoundary);
+  await attachThreadSession(id, params, forkedProviderThreadId, "fork", forkBoundary);
 }
 
 async function toClaudeSessionParams(
   params: z.infer<typeof canonicalThreadStartParamsSchema>,
 ): Promise<Record<string, unknown>> {
-  const roots =
-    configuredSkillRoots === null
-      ? undefined
-      : assembleSkillPlugins(
-          await filterClaudeSkillRoots({
-            roots: configuredSkillRoots,
-            cwd: params.cwd,
-            pluginsRoot: requireSkillPluginsRoot(),
-            claudeDir: claudeSkillsConfigDirectory(
-              buildSessionEnv(params.options.envVars ?? {}),
-            ),
-          }),
-        );
+  let roots: ClaudeCodeSkillRoot[] | undefined;
+  if (configuredSkillRoots !== null) {
+    const claudeDir = claudeSkillsConfigDirectory(
+      buildSessionEnv(params.options.envVars ?? {}),
+    );
+    const pluginsRoot = resolveSkillPluginsRoot(claudeDir);
+    const filtered = await filterClaudeSkillRoots({
+      roots: configuredSkillRoots,
+      cwd: params.cwd,
+      pluginsRoot,
+      claudeDir,
+    });
+    roots = assembleSkillPlugins(filtered, pluginsRoot);
+  }
   return buildClaudeSessionParams({
     threadId: params.threadId,
     cwd: params.cwd,
@@ -3048,6 +3078,7 @@ async function runTurnInput(
   }
 
   try {
+    await threadSession.session.waitForInitialization();
     const promptId = await pushPromptInput(
       threadSession,
       promptText,
@@ -3357,7 +3388,8 @@ function shutdownGracefully(message: string): void {
 export const experimental_providerBridge = experimental_defineProviderBridge({
   handleLine,
   start: (context) => {
-    bridgeTempDir = context.tempDir;
+    bridgeDataDir = context.dataDir || null;
+    bridgeTempDir = context.tempDir || null;
   },
   onSigterm: () => {
     shutdownGracefully(

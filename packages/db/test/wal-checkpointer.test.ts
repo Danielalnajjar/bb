@@ -1,14 +1,17 @@
 import Database from "better-sqlite3";
+import { execFileSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   rmSync,
   statSync,
   unlinkSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -70,6 +73,54 @@ function walRestartCount(path: string): number {
   }
   return header.readUInt32BE(12);
 }
+
+const SQLITE_SHM_DMS_OFFSET = 128n;
+
+function linuxDeviceNumbers(dev: bigint): { major: bigint; minor: bigint } {
+  return {
+    major: ((dev >> 8n) & 0xfffn) | ((dev >> 32n) & ~0xfffn),
+    minor: (dev & 0xffn) | ((dev >> 12n) & ~0xffn),
+  };
+}
+
+// SQLite holds a shared POSIX lock on byte 128 of *-shm (the DMS lock) for as
+// long as any connection in the process maps it. Losing it lets another
+// process truncate *-shm under this process's live mapping.
+function holdsShmDmsLock(path: string): boolean {
+  const shm = statSync(`${path}-shm`, { bigint: true });
+  const { major, minor } = linuxDeviceNumbers(shm.dev);
+  for (const line of readFileSync("/proc/locks", "utf8").split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[1] === "->") continue;
+    const [, kind, , access, pid, device, start, end] = fields;
+    if (kind !== "POSIX" || access !== "READ") continue;
+    if (Number(pid) !== process.pid) continue;
+    const [lockMajor, lockMinor, lockInode] = device?.split(":") ?? [];
+    if (
+      lockMajor === undefined ||
+      lockMinor === undefined ||
+      lockInode === undefined
+    ) {
+      continue;
+    }
+    if (
+      BigInt(`0x${lockMajor}`) === major &&
+      BigInt(`0x${lockMinor}`) === minor &&
+      BigInt(lockInode) === shm.ino &&
+      start !== undefined &&
+      end !== undefined &&
+      BigInt(start) === SQLITE_SHM_DMS_OFFSET &&
+      BigInt(end) === SQLITE_SHM_DMS_OFFSET
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const betterSqlitePath = createRequire(import.meta.url).resolve(
+  "better-sqlite3",
+);
 
 describe("startWalCheckpointer", () => {
   it("keeps the WAL bounded under back-to-back writes that never checkpoint inline", async () => {
@@ -274,6 +325,105 @@ describe("startWalCheckpointer", () => {
           await checkpointer.stop();
         }
       });
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "preserves POSIX WAL_DMS_LOCK on detach while the database remains open",
+    async () => {
+      await withDatabase(async (db, path) => {
+        const checkpointer = startWalCheckpointer({
+          logger: new CapturingLogger(),
+        });
+        try {
+          db.$client
+            .prepare("INSERT INTO blobs (body) VALUES (randomblob(400))")
+            .run();
+          expect(holdsShmDmsLock(path)).toBe(true);
+          checkpointer.attach(db.$client);
+          await checkpointer.checkpoint(db.$client);
+          // Give the worker's idle poll a chance to touch *-shm.
+          await new Promise<void>((resolve) => setTimeout(resolve, 250));
+
+          await checkpointer.detach(db.$client);
+
+          expect(db.$client.open).toBe(true);
+          expect(holdsShmDmsLock(path)).toBe(true);
+        } finally {
+          await checkpointer.stop();
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "keeps POSIX WAL_DMS_LOCK and -shm intact across blue-green reload and external read-only open",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "bb-wal-checkpointer-"));
+      const path = join(dir, "bb.db");
+      const setup = new Database(path);
+      setup.pragma("page_size = 4096");
+      setup.pragma("journal_mode = WAL");
+      setup.exec(
+        "CREATE TABLE blobs (id INTEGER PRIMARY KEY, body BLOB NOT NULL)",
+      );
+      setup.close();
+      const checkpointer = startWalCheckpointer({
+        logger: new CapturingLogger(),
+      });
+      const oldDb = createConnection(path);
+      let newDb: ReturnType<typeof createConnection> | null = null;
+      try {
+        checkpointer.attach(oldDb.$client);
+        await checkpointer.checkpoint(oldDb.$client);
+        // One transaction of more than 4,096 frames grows *-shm past its
+        // first 32 KiB region.
+        const insert = oldDb.$client.prepare(
+          "INSERT INTO blobs (body) VALUES (randomblob(3000))",
+        );
+        oldDb.$client.transaction(() => {
+          for (let row = 0; row < 4_500; row += 1) insert.run();
+        })();
+        expect(statSync(`${path}-shm`).size).toBeGreaterThanOrEqual(65_536);
+
+        newDb = createConnection(path);
+        checkpointer.attach(newDb.$client);
+        await checkpointer.detach(oldDb.$client);
+        oldDb.$client.close();
+
+        expect(holdsShmDmsLock(path)).toBe(true);
+        expect(statSync(`${path}-shm`).size).toBeGreaterThanOrEqual(65_536);
+
+        const externalCount = execFileSync(
+          process.execPath,
+          [
+            "-e",
+            `const Database = require(process.argv[1]);
+             const db = new Database(process.argv[2], { readonly: true });
+             process.stdout.write(String(db.prepare("SELECT count(*) AS n FROM blobs").get().n));
+             db.close();`,
+            betterSqlitePath,
+            path,
+          ],
+          { encoding: "utf8" },
+        );
+        expect(Number(externalCount)).toBe(4_500);
+        expect(statSync(`${path}-shm`).size).toBeGreaterThanOrEqual(65_536);
+
+        const newInsert = newDb.$client.prepare(
+          "INSERT INTO blobs (body) VALUES (randomblob(3000))",
+        );
+        for (let row = 0; row < 100; row += 1) newInsert.run();
+        expect(
+          newDb.$client.prepare("SELECT count(*) AS n FROM blobs").get(),
+        ).toEqual({ n: 4_600 });
+        expect(holdsShmDmsLock(path)).toBe(true);
+      } finally {
+        await checkpointer.stop();
+        if (oldDb.$client.open) oldDb.$client.close();
+        if (newDb?.$client.open) newDb.$client.close();
+        rmSync(dir, { force: true, recursive: true });
+      }
     },
   );
 });

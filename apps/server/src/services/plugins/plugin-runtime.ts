@@ -1849,17 +1849,23 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       );
     }
     await runDisposeHooks(candidate);
-    const detached = candidate.handle.databaseHandles
-      .splice(0)
-      .map((database) => {
+    const databases = candidate.handle.databaseHandles.splice(0);
+    // Let the checkpoint worker release its handle before this one closes, so
+    // a concurrent attach for the same path waits behind it.
+    await Promise.all(
+      databases.map(async (database) => {
         try {
-          database.close();
+          await deps.walCheckpointer?.detach(database);
         } catch {}
-        return deps.walCheckpointer?.detach(database) ?? Promise.resolve();
-      });
+      }),
+    );
+    for (const database of databases) {
+      try {
+        database.close();
+      } catch {}
+    }
     candidate.released.abort();
     candidate.handle.invalidate();
-    await Promise.all(detached);
   }
 
   function setLoadHold(hold: PluginLoadHold | null): void {
@@ -2437,6 +2443,9 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       await drainInvocations(plugin);
       for (const database of plugin.handle.databaseHandles.splice(0)) {
         try {
+          await deps.walCheckpointer?.detach(database);
+        } catch {}
+        try {
           database.close();
         } catch (error) {
           pluginLog.warn(
@@ -2444,7 +2453,6 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
             `database close failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        await deps.walCheckpointer?.detach(database);
       }
     } finally {
       plugin.released.abort();

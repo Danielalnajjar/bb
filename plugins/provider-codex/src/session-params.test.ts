@@ -545,6 +545,20 @@ describe("buildCodexConfig", () => {
     expect(JSON.stringify(config)).not.toContain("tools.web_search");
   });
 
+  it("omits Codex memory overrides when memoryEnabled is unset", () => {
+    const config = configFor(FULL_OPTIONS);
+
+    expect(config).not.toHaveProperty("memories.generate_memories");
+    expect(config).not.toHaveProperty("memories.use_memories");
+  });
+
+  it("enables Codex memory recall and generation when explicitly enabled", () => {
+    expect(configFor({ ...FULL_OPTIONS, memoryEnabled: true })).toMatchObject({
+      "memories.generate_memories": true,
+      "memories.use_memories": true,
+    });
+  });
+
   it("disables Codex memory recall and generation", () => {
     expect(configFor({ ...FULL_OPTIONS, memoryEnabled: false })).toMatchObject({
       "memories.generate_memories": false,
@@ -690,19 +704,22 @@ describe("toCodexServiceTier", () => {
 describe("toCodexDynamicTools", () => {
   it("passes dynamic tool specs through with their input schema intact", () => {
     expect(
-      toCodexDynamicTools([
-        {
-          name: "bb_test_ping",
-          description: "Ping the host",
-          inputSchema: {
-            type: "object",
-            properties: {
-              ping: { type: "boolean" },
+      toCodexDynamicTools(
+        [
+          {
+            name: "bb_test_ping",
+            description: "Ping the host",
+            inputSchema: {
+              type: "object",
+              properties: {
+                ping: { type: "boolean" },
+              },
+              required: ["ping"],
             },
-            required: ["ping"],
           },
-        },
-      ]),
+        ],
+        { deferRarelyUsedTools: true },
+      ),
     ).toEqual([
       {
         type: "function",
@@ -717,7 +734,62 @@ describe("toCodexDynamicTools", () => {
         },
       },
     ]);
-    expect(toCodexDynamicTools(undefined)).toBeUndefined();
+    expect(
+      toCodexDynamicTools(undefined, { deferRarelyUsedTools: true }),
+    ).toBeUndefined();
+  });
+
+  it("defers the simulator, cycle and question tool sets inside namespaces only when Codex supports it", () => {
+    const inputSchema = { type: "object", properties: {} };
+    const tool = (name: string) => ({ name, description: name, inputSchema });
+    const tools = [
+      tool("update_environment_directory"),
+      tool("ios_sim_tap"),
+      tool("workflow_cycle_state"),
+      tool("crew_context"),
+      tool("ios_sim_screenshot"),
+      tool("android_sim_tap"),
+      tool("AskUserQuestion"),
+    ];
+    expect(toCodexDynamicTools(tools, { deferRarelyUsedTools: false })).toEqual(
+      tools.map((entry) => ({ type: "function", ...entry })),
+    );
+    const specs = toCodexDynamicTools(tools, { deferRarelyUsedTools: true });
+    const deferred = (name: string) => ({
+      type: "function",
+      name,
+      description: name,
+      inputSchema,
+      deferLoading: true,
+    });
+    expect(specs).toEqual([
+      { type: "function", ...tool("update_environment_directory") },
+      { type: "function", ...tool("crew_context") },
+      {
+        type: "namespace",
+        name: "ios_sim",
+        description: expect.any(String),
+        tools: [deferred("ios_sim_tap"), deferred("ios_sim_screenshot")],
+      },
+      {
+        type: "namespace",
+        name: "workflow_cycle",
+        description: expect.any(String),
+        tools: [deferred("workflow_cycle_state")],
+      },
+      {
+        type: "namespace",
+        name: "android_sim",
+        description: expect.any(String),
+        tools: [deferred("android_sim_tap")],
+      },
+      {
+        type: "namespace",
+        name: "ask_user",
+        description: expect.any(String),
+        tools: [deferred("AskUserQuestion")],
+      },
+    ]);
   });
 });
 

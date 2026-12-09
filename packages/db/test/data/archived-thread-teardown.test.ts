@@ -3,6 +3,11 @@ import { eq } from "drizzle-orm";
 import { createEnvironment } from "../../src/data/environments.js";
 import { upsertHost } from "../../src/data/hosts.js";
 import { createProject } from "../../src/data/projects.js";
+import {
+  createQueuedThreadMessage,
+  deleteQueuedThreadMessagesForThread,
+  listQueuedThreadMessages,
+} from "../../src/data/queued-thread-messages.js";
 import { createTerminalSession } from "../../src/data/terminal-sessions.js";
 import {
   archiveThread,
@@ -139,6 +144,33 @@ describe("listArchivedThreadsPendingTeardown", () => {
       .where(eq(threads.id, thread.id))
       .run();
 
+    expect(listArchivedThreadsPendingTeardown(db)).toEqual([]);
+  });
+
+  it("returns an archived idle thread while it still has queued messages", () => {
+    const { db, thread } = setup("idle");
+    createQueuedThreadMessage(db, noopNotifier, {
+      content: [{ type: "text", text: "queued", mentions: [] }],
+      model: "gpt-5.4",
+      payload: { kind: "inline" },
+      permissionMode: "auto",
+      reasoningLevel: "medium",
+      sendAt: null,
+      serviceTier: "default",
+      systemNotice: null,
+      threadId: thread.id,
+      waitingOn: null,
+    });
+    archiveThread(db, noopNotifier, thread.id);
+
+    expect(listArchivedThreadsPendingTeardown(db)).toMatchObject([
+      { id: thread.id, status: "idle" },
+    ]);
+
+    expect(deleteQueuedThreadMessagesForThread(db, noopNotifier, thread.id)).toBe(
+      1,
+    );
+    expect(listQueuedThreadMessages(db, thread.id)).toEqual([]);
     expect(listArchivedThreadsPendingTeardown(db)).toEqual([]);
   });
 });

@@ -330,6 +330,19 @@ export function listActiveRunsForOriginThread(
     .map(runRow);
 }
 
+export function listActiveOriginThreadIds(db: Db): string[] {
+  return statement(
+    db,
+    `SELECT DISTINCT origin_thread_id AS threadId
+       FROM workflow_runs
+      WHERE status IN ('queued', 'running')
+      ORDER BY origin_thread_id`,
+  )
+    .all()
+    .map((row) => (row as { threadId: string }).threadId)
+    .filter((threadId) => threadId.length > 0);
+}
+
 export function listRuns(
   db: Db,
   args: { projectId: string; limit: number },

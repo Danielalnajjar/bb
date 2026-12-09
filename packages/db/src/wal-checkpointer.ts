@@ -16,10 +16,8 @@ const walCheckpointWorkerSource = String.raw`
 "use strict";
 const { parentPort, workerData } = require("node:worker_threads");
 const { performance } = require("node:perf_hooks");
-const { closeSync, openSync, readSync } = require("node:fs");
+const { statSync } = require("node:fs");
 const Database = require(workerData.driverPath);
-const WAL_INDEX_VERSION = 3007000;
-const WAL_INDEX_BYTES_THROUGH_BACKFILL = 100;
 const targets = new Map();
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -29,28 +27,41 @@ function close(id) {
   if (target === undefined) return;
   clearTimeout(target.timer);
   targets.delete(id);
-  if (target.walIndex !== null) closeSync(target.walIndex);
   target.database.close();
 }
-function pendingFrames(target) {
+// Never open *-shm directly: closing any descriptor on it drops every POSIX
+// lock this process holds there, including SQLite's DMS lock, and lets another
+// process truncate *-shm under live mappings (SIGBUS). The WAL file's size and
+// mtime tell when writers have added frames since the last checkpoint.
+function statWal(target) {
   try {
-    target.walIndex ??= openSync(target.walIndexPath, "r");
-    const header = new Uint32Array(WAL_INDEX_BYTES_THROUGH_BACKFILL / 4);
-    if (
-      readSync(target.walIndex, header, 0, WAL_INDEX_BYTES_THROUGH_BACKFILL, 0) <
-      WAL_INDEX_BYTES_THROUGH_BACKFILL
-    ) {
-      return null;
-    }
-    if (header[0] !== WAL_INDEX_VERSION) return null;
-    return header[4] - header[24];
+    return statSync(target.walPath, { bigint: true });
   } catch {
     return null;
   }
 }
+function shouldCheckpoint(target) {
+  const stat = statWal(target);
+  if (stat === null) {
+    target.lastWalSize = 0n;
+    target.lastWalMtimeNs = 0n;
+    target.lastPending = 0;
+    return false;
+  }
+  const walFramesOnDisk =
+    stat.size > 32n ? Number((stat.size - 32n) / BigInt(target.frameBytes)) : 0;
+  if (walFramesOnDisk < workerData.pendingFrames) return false;
+  if (
+    stat.size === target.lastWalSize &&
+    stat.mtimeNs === target.lastWalMtimeNs &&
+    target.lastPending === 0
+  ) {
+    return false;
+  }
+  return true;
+}
 function poll(id, target) {
-  const pending = pendingFrames(target);
-  if (pending !== null && pending < workerData.pendingFrames) {
+  if (!shouldCheckpoint(target)) {
     clearTimeout(target.timer);
     target.timer = setTimeout(() => poll(id, target), workerData.intervalMs);
     return;
@@ -59,12 +70,16 @@ function poll(id, target) {
 }
 function checkpoint(id, target) {
   const startedAt = performance.now();
+  const stat = statWal(target);
   const row = target.database.pragma("wal_checkpoint(PASSIVE)")[0];
   const result = {
     walFrames: row.log,
     checkpointedFrames: row.checkpointed,
     durationMs: performance.now() - startedAt,
   };
+  target.lastWalSize = stat?.size ?? 0n;
+  target.lastWalMtimeNs = stat?.mtimeNs ?? 0n;
+  target.lastPending = Math.max(0, result.walFrames - result.checkpointedFrames);
   if (result.durationMs >= workerData.slowCheckpointMs) {
     parentPort.postMessage({ type: "slow", id, ...result });
   }
@@ -108,17 +123,25 @@ parentPort.on("message", (message) => {
   switch (message.type) {
     case "attach": {
       let database;
+      let pageSize;
       try {
         database = new Database(message.path, { fileMustExist: true });
         database.pragma("synchronous = NORMAL");
+        pageSize = Number(database.pragma("page_size", { simple: true }));
       } catch (error) {
+        try {
+          database?.close();
+        } catch {}
         parentPort.postMessage({ type: "failed", id: message.id, message: errorMessage(error) });
         return;
       }
       const target = {
         database,
-        walIndex: null,
-        walIndexPath: message.path + "-shm",
+        walPath: message.path + "-wal",
+        frameBytes: (Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 4096) + 24,
+        lastWalSize: -1n,
+        lastWalMtimeNs: -1n,
+        lastPending: 0,
         timer: null,
         paused: false,
         previousWalFrames: 0,
@@ -191,7 +214,9 @@ type WalCheckpointWorkerMessage =
 interface WalCheckpointTarget {
   id: number;
   database: Database.Database;
+  path: string;
   automaticCheckpointPages: number;
+  awaitingDetaches: boolean;
 }
 
 function hasNumber<TKey extends string>(
@@ -263,6 +288,10 @@ export function startWalCheckpointer(args: {
   const targetsById = new Map<number, WalCheckpointTarget>();
   const pendingCheckpoints = new Map<number, () => void>();
   const pendingDetaches = new Map<number, () => void>();
+  // Detaches still in flight per database path. A new attach for the same
+  // path waits for them so the worker never holds two handles on one file
+  // across a plugin reload.
+  const pendingPathDetaches = new Map<string, Set<Promise<void>>>();
   let nextId = 0;
   let worker: Worker | null = null;
   let restartTimer: NodeJS.Timeout | null = null;
@@ -282,8 +311,29 @@ export function startWalCheckpointer(args: {
     current.postMessage({
       type: "attach",
       id: target.id,
-      path: resolve(target.database.name),
+      path: target.path,
     });
+  };
+
+  const startWorkerFor = (target: WalCheckpointTarget) => {
+    if (worker === null && restartTimer === null) spawn();
+    if (worker !== null) postAttach(worker, target);
+  };
+
+  const attachAfterPathDetaches = async (target: WalCheckpointTarget) => {
+    for (;;) {
+      const inFlight = pendingPathDetaches.get(target.path);
+      if (inFlight === undefined || inFlight.size === 0) break;
+      await Promise.all([...inFlight]);
+    }
+    if (targets.get(target.database) !== target) return;
+    target.awaitingDetaches = false;
+    if (stopping !== null) {
+      targets.delete(target.database);
+      targetsById.delete(target.id);
+      return;
+    }
+    startWorkerFor(target);
   };
 
   const settlePending = () => {
@@ -408,7 +458,9 @@ export function startWalCheckpointer(args: {
         restartTimer = null;
         if (stopping !== null) return;
         const restarted = spawn();
-        for (const target of targets.values()) postAttach(restarted, target);
+        for (const target of targets.values()) {
+          if (!target.awaitingDetaches) postAttach(restarted, target);
+        }
       }, WAL_CHECKPOINT_WORKER_RESTART_DELAY_MS);
       restartTimer.unref();
     });
@@ -430,15 +482,21 @@ export function startWalCheckpointer(args: {
       const target: WalCheckpointTarget = {
         id: nextId++,
         database,
+        path: resolve(database.name),
         automaticCheckpointPages:
           typeof automaticCheckpointPages === "number"
             ? automaticCheckpointPages
             : 1_000,
+        awaitingDetaches: false,
       };
       targets.set(database, target);
       targetsById.set(target.id, target);
-      if (worker === null && restartTimer === null) spawn();
-      if (worker !== null) postAttach(worker, target);
+      if ((pendingPathDetaches.get(target.path)?.size ?? 0) === 0) {
+        startWorkerFor(target);
+        return;
+      }
+      target.awaitingDetaches = true;
+      void attachAfterPathDetaches(target);
     },
     checkpoint(database) {
       const target = targets.get(database);
@@ -457,13 +515,32 @@ export function startWalCheckpointer(args: {
       if (target === undefined) return Promise.resolve();
       targets.delete(database);
       targetsById.delete(target.id);
+      // An attach still waiting on earlier detaches never reached the worker.
+      if (target.awaitingDetaches) return Promise.resolve();
       setAutomaticCheckpoints(target, true);
       const current = worker;
       if (current === null) return Promise.resolve();
-      return new Promise<void>((settle) => {
+      const detached = new Promise<void>((settle) => {
         pendingDetaches.set(target.id, settle);
         current.postMessage({ type: "detach", id: target.id });
       });
+      let inFlight = pendingPathDetaches.get(target.path);
+      if (inFlight === undefined) {
+        inFlight = new Set();
+        pendingPathDetaches.set(target.path, inFlight);
+      }
+      const pathDetaches = inFlight;
+      pathDetaches.add(detached);
+      void detached.then(() => {
+        pathDetaches.delete(detached);
+        if (
+          pathDetaches.size === 0 &&
+          pendingPathDetaches.get(target.path) === pathDetaches
+        ) {
+          pendingPathDetaches.delete(target.path);
+        }
+      });
+      return detached;
     },
     stop() {
       stopping ??= (async () => {
