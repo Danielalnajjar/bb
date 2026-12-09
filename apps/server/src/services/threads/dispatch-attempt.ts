@@ -523,6 +523,7 @@ async function runDispatchAttempt(
           : futureSendAt(payload.sendAt, sendNow),
       recheckAt,
       claimed,
+      preserveSchedule: !sendNow,
     });
     if (entry === null) {
       // The row vanished under a re-queue (the user deleted it). Nothing is
@@ -655,6 +656,7 @@ async function runDispatchAttempt(
     ) {
       const outcome = queueInputForStartingTurn(deps, {
         claimed,
+        preserveSchedule: !sendNow,
         input: queuedMessage,
         threadId: thread.id,
       });
