@@ -1,5 +1,6 @@
 import {
   hostToolchain,
+  isValidProcessGroupPid,
   sanitizeInheritedChildProcessEnv,
 } from "@bb/process-utils";
 import {
@@ -96,6 +97,9 @@ export function createDefaultPendingServerLauncher(
 }
 
 function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  if (!isValidProcessGroupPid(pid)) {
+    return false;
+  }
   for (const target of [-pid, pid]) {
     try {
       process.kill(target, signal);

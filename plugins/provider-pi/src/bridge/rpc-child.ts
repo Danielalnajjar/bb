@@ -3,10 +3,10 @@ import { PassThrough, Writable } from "node:stream";
 import {
   BRIDGE_JSON_RPC_ERRORS,
   experimental_isProviderBridgeRecording,
-  experimental_killPortableProcess,
   experimental_readBoundedLines,
   experimental_recordProviderChildIo,
-  experimental_spawnPortableProcess,
+  experimental_spawnManagedProcess,
+  type ExperimentalManagedProcess,
 } from "@get-bb/plugin-sdk/provider-bridge";
 
 import { PiBridgeChannel } from "./bridge-channel.js";
@@ -97,6 +97,7 @@ export function resolvePiLaunch(env: NodeJS.ProcessEnv): {
 }
 
 export class PiRpcChild {
+  private readonly managed: ExperimentalManagedProcess;
   readonly child: ChildProcess;
   private readonly pending = new Map<string, PendingRequest>();
   private nextRequestId = 0;
@@ -105,7 +106,10 @@ export class PiRpcChild {
   private readonly settledExit: Promise<PiRpcChildExitInfo>;
   private readonly channel: PiBridgeChannel;
   private readonly channelRecorder: ChannelRecorder | null;
-  private killEscalation: ReturnType<typeof setTimeout> | null = null;
+  private gracefulCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private closingGracefully = false;
+  private killing = false;
   private readonly stdoutLines: string[] = [];
   private stdoutDraining = false;
 
@@ -129,13 +133,13 @@ export class PiRpcChild {
     });
     const launch = resolvePiLaunch(args.env);
     try {
-      this.child = experimental_spawnPortableProcess({
+      this.managed = experimental_spawnManagedProcess({
         command: launch.command,
         args: [...launch.args, ...args.args],
         cwd: args.cwd,
         env: { ...args.env, ...this.channel.env },
-        stdio: ["pipe", "pipe", "pipe"],
       });
+      this.child = this.managed.child;
     } catch (error) {
       this.channel.close();
       throw error;
@@ -169,9 +173,9 @@ export class PiRpcChild {
       if (this.exitInfo !== null) {
         return;
       }
-      if (this.killEscalation !== null) {
-        clearTimeout(this.killEscalation);
-        this.killEscalation = null;
+      if (this.gracefulCloseTimer !== null) {
+        clearTimeout(this.gracefulCloseTimer);
+        this.gracefulCloseTimer = null;
       }
       const info: PiRpcChildExitInfo = {
         code,
@@ -180,7 +184,13 @@ export class PiRpcChild {
       };
       this.exitInfo = info;
       this.channel.close();
-      resolveSettledExit(info);
+      const groupStop =
+        this.killing || this.closingGracefully
+          ? this.startGroupStop()
+          : Promise.resolve();
+      void groupStop.finally(() => {
+        resolveSettledExit(info);
+      });
       for (const [, pending] of this.pending) {
         if (pending.timer !== null) clearTimeout(pending.timer);
         pending.reject(new PiRpcChildExitedError(info));
@@ -251,33 +261,36 @@ export class PiRpcChild {
   }
 
   closeGracefully(): void {
-    if (this.exitInfo !== null) {
+    if (this.exitInfo !== null || this.closingGracefully || this.killing) {
       return;
     }
+    this.closingGracefully = true;
     this.endWriters();
-    const timer = setTimeout(() => {
+    this.gracefulCloseTimer = setTimeout(() => {
+      this.gracefulCloseTimer = null;
       if (this.exitInfo === null) {
         this.kill();
       }
     }, SIGTERM_GRACE_MS);
-    timer.unref?.();
+    this.gracefulCloseTimer.unref?.();
   }
 
   kill(): void {
-    if (this.exitInfo !== null) {
-      return;
+    this.killing = true;
+    if (this.gracefulCloseTimer !== null) {
+      clearTimeout(this.gracefulCloseTimer);
+      this.gracefulCloseTimer = null;
     }
     this.endWriters();
-    if (this.killEscalation === null) {
-      this.killEscalation = setTimeout(() => {
-        this.killEscalation = null;
-        if (this.exitInfo === null) {
-          experimental_killPortableProcess(this.child, "SIGKILL");
-        }
-      }, SIGKILL_ESCALATION_MS);
-      this.killEscalation.unref?.();
-    }
-    experimental_killPortableProcess(this.child, "SIGTERM");
+    void this.startGroupStop();
+  }
+
+  private startGroupStop(): Promise<void> {
+    this.stopPromise ??= this.managed
+      .stop({ gracePeriodMs: SIGKILL_ESCALATION_MS })
+      .then(() => undefined)
+      .catch(() => undefined);
+    return this.stopPromise;
   }
 
   respondToExtensionUi(

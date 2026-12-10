@@ -277,10 +277,25 @@ export { sanitizeInheritedChildProcessEnv } from "@bb/process-utils";
 export { spawnPortableProcess as experimental_spawnPortableProcess } from "@bb/process-utils";
 
 /**
+ * Spawns a piped provider child process inside a detached POSIX process group
+ * (and non-detached on Windows so `.cmd` shims keep working) and returns a
+ * `stop()` helper that tears down the full POSIX process group leader-first or
+ * the Windows process tree via `taskkill /T /F`.
+ */
+export { spawnManagedProcess as experimental_spawnManagedProcess } from "@bb/process-utils";
+export type {
+  ManagedProcess as ExperimentalManagedProcess,
+  ManagedProcessRequest as ExperimentalManagedProcessRequest,
+  ProcessStopResult as ExperimentalProcessStopResult,
+} from "@bb/process-utils";
+
+/**
  * Ends a child started with `experimental_spawnPortableProcess`. On Windows it
  * terminates the child's whole process tree, because an npm `.cmd` shim makes
- * the child a `cmd.exe` wrapper and Windows delivers no signals; elsewhere it
- * sends `signal` to the child. Use it in place of `child.kill(signal)`.
+ * the child a `cmd.exe` wrapper and Windows delivers no signals; on POSIX it
+ * signals only the direct child because `experimental_spawnPortableProcess`
+ * does not guarantee a detached process group leader. For full POSIX
+ * process-group teardown, use `experimental_spawnManagedProcess`.
  */
 export { killPortableProcess as experimental_killPortableProcess } from "@bb/process-utils";
 

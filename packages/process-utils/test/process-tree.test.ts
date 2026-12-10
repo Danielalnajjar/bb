@@ -287,4 +287,23 @@ posixOnly("process tree helpers", () => {
     await member?.exited;
     await waitFor(() => !isProcessGroupAlive(child));
   });
+
+  it.each([0, 1, -5, Number.NaN, 1.5, Number.POSITIVE_INFINITY])(
+    "rejects invalid process group pid %s without calling process.kill",
+    (invalidPid) => {
+      const killSpy = vi.spyOn(process, "kill");
+      const childKill = vi.fn();
+      try {
+        killProcessGroup({
+          child: { pid: invalidPid, kill: childKill },
+          signal: "SIGTERM",
+        });
+        expect(isProcessGroupAlive({ pid: invalidPid })).toBe(false);
+        expect(killSpy).not.toHaveBeenCalled();
+        expect(childKill).not.toHaveBeenCalled();
+      } finally {
+        killSpy.mockRestore();
+      }
+    },
+  );
 });

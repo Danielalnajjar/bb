@@ -23,10 +23,18 @@ export function supportsProcessGroups(): boolean {
   return process.platform !== "win32";
 }
 
+export function isValidProcessGroupPid(pid: number | undefined): pid is number {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 1;
+}
+
 export function killProcessGroup(args: KillProcessGroupArgs): void {
-  if (supportsProcessGroups() && args.child.pid !== undefined) {
+  const { pid } = args.child;
+  if (pid !== undefined && !isValidProcessGroupPid(pid)) {
+    return;
+  }
+  if (supportsProcessGroups() && isValidProcessGroupPid(pid)) {
     try {
-      process.kill(-args.child.pid, args.signal);
+      process.kill(-pid, args.signal);
       return;
     } catch {}
   }
@@ -47,7 +55,7 @@ export function killPortableProcess(
 export function isProcessGroupAlive(child: {
   pid?: number | undefined;
 }): boolean {
-  if (!supportsProcessGroups() || child.pid === undefined) {
+  if (!supportsProcessGroups() || !isValidProcessGroupPid(child.pid)) {
     return false;
   }
   try {

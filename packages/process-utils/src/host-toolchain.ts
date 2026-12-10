@@ -21,6 +21,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { whichCommandSync } from "which-command";
 import { prepareNodeNetworkCommand } from "./node-network.js";
+import { killProcessGroup } from "./process-group.js";
 import { resolveUserShell } from "./user-shell.js";
 
 const NETWORK_KEYS = [
@@ -120,7 +121,11 @@ function startProbe(
       let settled = false;
       let timer: NodeJS.Timeout | undefined;
       let child: ReturnType<typeof spawn> | undefined;
-      const kill = () => child?.kill("SIGKILL");
+      const kill = () => {
+        if (child !== undefined) {
+          killProcessGroup({ child, signal: "SIGKILL" });
+        }
+      };
       const finish = (status: number | null) => {
         if (settled) return;
         settled = true;
