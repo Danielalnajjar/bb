@@ -10,6 +10,17 @@
  * Env knobs (passed by tests through thread/start envVars):
  * - FAKE_ACP_LOAD_SESSION=1  → advertise + accept session/load
  * - FAKE_ACP_FAIL_LOAD=1     → advertise session/load, then fail it
+ * - FAKE_ACP_STALL_LOAD=1    → advertise session/load and never reply to it
+ * - FAKE_ACP_LOAD_REPLAY_TEXT
+ *                            → emit an agent_message_chunk during session/load
+ * - FAKE_ACP_LOAD_REPLAY_CONFIG=1
+ *                            → emit config_option_update during session/load
+ * - FAKE_ACP_LOAD_REPLAY_SENT_FILE
+ *                            → write this file once session/load replay updates are sent
+ * - FAKE_ACP_LOAD_REPLY_DELAY_MS=<ms>
+ *                            → delay the session/load reply by <ms>
+ * - FAKE_ACP_LOAD_REPLY_TRIGGER_FILE
+ *                            → hold the session/load reply until this file exists
  * - FAKE_ACP_FORK_SESSION=1  → advertise + accept session/fork
  * - FAKE_ACP_FORK_LOG        → write the session/fork params as JSON
  * - FAKE_ACP_FORK_REUSE_SOURCE_ID=1
@@ -177,7 +188,16 @@ import {
 } from "node:fs";
 
 const failLoad = process.env.FAKE_ACP_FAIL_LOAD === "1";
-const loadSession = process.env.FAKE_ACP_LOAD_SESSION === "1" || failLoad;
+const stallLoad = process.env.FAKE_ACP_STALL_LOAD === "1";
+const loadReplayText = process.env.FAKE_ACP_LOAD_REPLAY_TEXT;
+const loadReplayConfig = process.env.FAKE_ACP_LOAD_REPLAY_CONFIG === "1";
+const loadReplaySentFile = process.env.FAKE_ACP_LOAD_REPLAY_SENT_FILE;
+const loadReplyDelayMs = Number(
+  process.env.FAKE_ACP_LOAD_REPLY_DELAY_MS ?? "0",
+);
+const loadReplyTriggerFile = process.env.FAKE_ACP_LOAD_REPLY_TRIGGER_FILE;
+const loadSession =
+  process.env.FAKE_ACP_LOAD_SESSION === "1" || failLoad || stallLoad;
 const forkSession = process.env.FAKE_ACP_FORK_SESSION === "1";
 const closeSession = process.env.FAKE_ACP_CLOSE_SESSION === "1";
 const deleteSession = process.env.FAKE_ACP_DELETE_SESSION === "1";
@@ -1479,21 +1499,64 @@ async function handleMessage(message) {
       }
       if (loadSession) {
         captureMcpServers(message);
+        const loadSessionId = message.params?.sessionId;
+        if (loadReplayText) {
+          notifyUpdate(
+            {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: loadReplayText },
+            },
+            loadSessionId,
+          );
+        }
+        if (loadReplayConfig) {
+          const state = configState();
+          if (state.configOptions) {
+            notifyUpdate(
+              {
+                sessionUpdate: "config_option_update",
+                configOptions: state.configOptions,
+              },
+              loadSessionId,
+            );
+          }
+        }
         if (usageOnLoad) {
           notifyUpdate(
             { sessionUpdate: "usage_update", used: 24_000, size: 128_000 },
-            usageSessionId ?? message.params?.sessionId,
+            usageSessionId ?? loadSessionId,
           );
         }
-        if (failLoad) {
-          send({
-            jsonrpc: "2.0",
-            id: message.id,
-            error: { code: -32000, message: "session/load failed" },
-          });
+        if (loadReplaySentFile) {
+          writeFileSync(loadReplaySentFile, "sent");
+        }
+        const replyLoad = () => {
+          if (failLoad) {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32000, message: "session/load failed" },
+            });
+          } else {
+            activeSessionId = loadSessionId;
+            send({ jsonrpc: "2.0", id: message.id, result: configState() });
+          }
+        };
+        if (stallLoad) {
+          activeSessionId = loadSessionId;
+        } else if (loadReplyTriggerFile) {
+          activeSessionId = loadSessionId;
+          const poll = setInterval(() => {
+            if (existsSync(loadReplyTriggerFile)) {
+              clearInterval(poll);
+              replyLoad();
+            }
+          }, 20);
+        } else if (loadReplyDelayMs > 0) {
+          activeSessionId = loadSessionId;
+          setTimeout(replyLoad, loadReplyDelayMs);
         } else {
-          activeSessionId = message.params?.sessionId;
-          send({ jsonrpc: "2.0", id: message.id, result: configState() });
+          replyLoad();
         }
       } else {
         send({
