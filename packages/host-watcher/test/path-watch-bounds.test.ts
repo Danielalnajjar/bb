@@ -144,7 +144,7 @@ describe.skipIf(process.platform !== "linux")(
 
           expect(heavyDirectoryCount).toBeGreaterThan(300);
           expect(countInotifyWatches() - baselineWatches).toBeLessThanOrEqual(
-            VISIBLE_DIRECTORIES.length + 1,
+            VISIBLE_DIRECTORIES.length + 2,
           );
           expect(watch.changedPaths.has(heavyFile)).toBe(false);
         } finally {

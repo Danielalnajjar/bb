@@ -34,7 +34,7 @@ function trimOutput(value: string): string {
 async function resolveGitDirectory(cwd: string): Promise<string | undefined> {
   const dotGitPath = path.join(cwd, ".git");
   try {
-    const dotGitStat = await fs.lstat(dotGitPath);
+    const dotGitStat = await fs.stat(dotGitPath);
     if (dotGitStat.isDirectory()) {
       return await canonicalizePath(dotGitPath);
     }

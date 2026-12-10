@@ -279,44 +279,71 @@ describe("watchPathChanges", () => {
     }
   });
 
-  it("does not retry or unsubscribe after Parcel inotify poll interruptions", async () => {
-    const threadStorageRoot = path.join(os.tmpdir(), "bb-watch-path-poll");
+  it("unsubscribes, warns once, rescans, and retries after Parcel inotify poll interruptions", async () => {
+    const dataDir = await makeTempDir("bb-watch-path-poll-");
+    const threadStorageRoot = path.join(dataDir, "thread-storage");
+    await fs.mkdir(path.join(threadStorageRoot, "thread-1"), {
+      recursive: true,
+    });
+    const onChange = vi.fn();
     const onWatchError = vi.fn();
     const { callbacks, subscribeCallCount, unsubscribe, watchPathChanges } =
-      await importWatchPathWithMockedWatcher({
-        pathExistsImplementation: async () => true,
-      });
+      await importWatchPathWithMockedWatcher();
 
     const stopWatching = watchPathChanges(threadStorageRoot, {
-      onChange: () => undefined,
+      onChange,
       onWatchError,
     });
 
     try {
-      const [callback] = await waitFor(
+      const [firstCallback] = await waitFor(
         () => callbacks,
         (currentCallbacks) => currentCallbacks.length === 1,
       );
 
-      callback(new Error("Unable to poll: Interrupted system call"), []);
+      firstCallback(new Error("Unable to poll: Interrupted system call"), []);
 
       await waitFor(
         () => onWatchError.mock.calls.length,
         (callCount) => callCount === 1,
       );
-      await sleep(600);
+      await waitFor(subscribeCallCount, (count) => count === 2);
+      await waitFor(
+        () => onChange.mock.calls.length,
+        (callCount) => callCount >= 1,
+      );
 
+      expect(onWatchError).toHaveBeenCalledTimes(1);
       expect(onWatchError).toHaveBeenCalledWith({
         message: "Unable to poll: Interrupted system call",
         rootPath: threadStorageRoot,
       });
-      expect(subscribeCallCount()).toBe(1);
-      expect(unsubscribe).not.toHaveBeenCalled();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+      const secondCallback = callbacks[1];
+      if (!secondCallback) {
+        throw new Error("Expected recovered callback");
+      }
+      secondCallback(
+        null,
+        createEventBatch([
+          path.join(threadStorageRoot, "thread-1", "recovered.md"),
+        ]),
+      );
+      await waitFor(
+        () =>
+          onChange.mock.calls.some((call) =>
+            (call[0] as { changedPaths: string[] }).changedPaths.includes(
+              path.join(threadStorageRoot, "thread-1", "recovered.md"),
+            ),
+          ),
+        (found) => found,
+      );
     } finally {
       await stopWatching();
     }
 
-    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   it("settles disposal and cleans up a late startup subscription", async () => {

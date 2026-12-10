@@ -565,19 +565,23 @@ describe("watchWorkspaceStatus", () => {
     }
   });
 
-  it("does not retry workspace subscriptions after Parcel inotify poll interruptions", async () => {
+  it("retries workspace subscriptions and rescans after Parcel inotify poll interruptions", async () => {
     const repoPath = await initRepo(
       await fs.realpath(await makeTempDir("bb-workspace-repo-")),
     );
     const {
       emitWorkspaceRootError,
+      emitWorkspaceRootEvents,
       getWorkspaceRootSubscriptionCount,
       ready,
       watchWorkspaceStatus,
     } = await importWatchWorkspaceStatusWithManualWorkspaceEvents(repoPath);
+    const calls: WorkspaceStatusChangeEvent[] = [];
     const watchErrors: string[] = [];
     const stopWatching = watchWorkspaceStatus(repoPath, {
-      onChange: () => undefined,
+      onChange: (event) => {
+        calls.push(event);
+      },
       onWatchError: (error) => {
         watchErrors.push(`${error.rootPath}:${error.message}`);
       },
@@ -596,11 +600,28 @@ describe("watchWorkspaceStatus", () => {
         1,
         WATCH_TEST_TIMEOUT_MS,
       );
-      await ensureCallCountStays(getWorkspaceRootSubscriptionCount, 1, 600);
+      await waitForCallCount(
+        getWorkspaceRootSubscriptionCount,
+        2,
+        WATCH_TEST_TIMEOUT_MS,
+      );
+      await waitForCallCount(() => calls.length, 2, WATCH_TEST_TIMEOUT_MS);
 
       expect(watchErrors).toEqual([
         `${normalizeWatchPath(repoPath)}:Unable to poll: Interrupted system call`,
       ]);
+
+      emitWorkspaceRootEvents([
+        {
+          path: path.join(repoPath, "README.md"),
+          type: "update",
+        },
+      ]);
+      await waitForCallCount(() => calls.length, 3, WATCH_TEST_TIMEOUT_MS);
+      expect(calls.at(-1)).toEqual({
+        changedPaths: [path.join(repoPath, "README.md")],
+        changeKinds: ["workspace-content-changed"],
+      });
     } finally {
       await stopWatching();
     }
