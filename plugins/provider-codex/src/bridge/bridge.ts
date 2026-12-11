@@ -57,6 +57,10 @@ import {
 import { z } from "zod";
 import { resumeWithProviderMigration } from "./provider-migration.js";
 import {
+  readAutoCompactLimit,
+  writeAutoCompactLimit,
+} from "./auto-compact-limits.js";
+import {
   CODEX_GOAL_EXTENSION_KIND,
   CODEX_MACOS_PERMISSION_EXTENSION_KIND,
   codexGoalStateSchema,
@@ -520,6 +524,7 @@ interface CodexBridgeSession {
 
 const sessionsByBbThreadId = new Map<string, CodexBridgeSession>();
 const autoCompactLimitsByBbThreadId = new Map<string, number | null>();
+let bridgeDataDir: string | null = null;
 const maintenanceConnections = new Set<CodexAppServerConnection>();
 let sessionSerialCounter = 0;
 let configuredSkillExtraRoots: string[] | null = null;
@@ -609,11 +614,41 @@ function applyAutoCompactTokenLimit(
     options.sessionOptions?.[CODEX_AUTO_COMPACT_OPTION_ID],
   );
   if (requested !== undefined) {
-    autoCompactLimitsByBbThreadId.set(bbThreadId, requested);
+    saveAutoCompactLimit(bbThreadId, requested);
   }
-  const limit = autoCompactLimitsByBbThreadId.get(bbThreadId) ?? null;
+  const limit = autoCompactLimitFor(bbThreadId);
   if (limit !== null) {
     decoded.sessionOptions.autoCompactTokenLimit = limit;
+  }
+}
+
+function autoCompactLimitFor(bbThreadId: string): number | null {
+  const known = autoCompactLimitsByBbThreadId.get(bbThreadId);
+  if (known !== undefined) {
+    return known;
+  }
+  const saved =
+    bridgeDataDir === null
+      ? null
+      : readAutoCompactLimit(bridgeDataDir, bbThreadId);
+  autoCompactLimitsByBbThreadId.set(bbThreadId, saved);
+  return saved;
+}
+
+function saveAutoCompactLimit(bbThreadId: string, limit: number | null): void {
+  if (autoCompactLimitFor(bbThreadId) === limit) {
+    return;
+  }
+  autoCompactLimitsByBbThreadId.set(bbThreadId, limit);
+  if (bridgeDataDir === null) {
+    return;
+  }
+  try {
+    writeAutoCompactLimit(bridgeDataDir, bbThreadId, limit);
+  } catch (error) {
+    process.stderr.write(
+      `codex bridge: could not save the auto-compact limit for ${bbThreadId}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
   }
 }
 
@@ -1254,19 +1289,14 @@ function publishSessionOptionsState(
   session: CodexBridgeSession,
   catalog: CodexModelCatalog | null,
 ): void {
+  if (session.closing) {
+    return;
+  }
   const options: CodexSessionOption[] = [];
   if (catalog !== null && catalog.daybreakAvailable) {
     options.push(codexDaybreakOption(session.daybreakEnabled ?? false));
   }
-  const autoCompactLimit = autoCompactLimitsByBbThreadId.get(
-    session.bbThreadId,
-  );
-  if (autoCompactLimit !== undefined) {
-    options.push(codexAutoCompactOption(autoCompactLimit));
-  }
-  if (session.closing || options.length === 0) {
-    return;
-  }
+  options.push(codexAutoCompactOption(autoCompactLimitFor(session.bbThreadId)));
   const payload = { options };
   const serialized = JSON.stringify(payload);
   if (session.publishedSessionOptions === serialized) {
@@ -3037,6 +3067,7 @@ async function handleRequest(
       await handleThreadStop(request.id, request.params);
       break;
     case "thread/discard":
+      saveAutoCompactLimit(request.params.threadId, null);
       await handleThreadMaintenance(
         request.id,
         request.params,
@@ -3147,6 +3178,9 @@ export const experimental_killAllChildrenForTests = killAllChildren;
 
 export const experimental_providerBridge = experimental_defineProviderBridge({
   handleLine,
+  start: (context) => {
+    bridgeDataDir = context.dataDir || null;
+  },
   onClose: () => {
     killAllChildren();
     process.exit(0);

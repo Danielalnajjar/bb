@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { experimental_createBridgeJsonRpcTestHarness as createBridgeJsonRpcTestHarness } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import { z } from "zod";
-import { experimental_killAllChildrenForTests, handleLine } from "./bridge.js";
+import {
+  experimental_killAllChildrenForTests,
+  experimental_providerBridge,
+  handleLine,
+} from "./bridge.js";
 import {
   FULL_ACCESS_SESSION_OPTIONS,
   stubFakeCodexAppServer,
@@ -219,11 +223,66 @@ it("rebuilds the session when a turn changes the limit, and the default clears i
   ]);
 }, 30_000);
 
-it("leaves a thread with no choice on Codex's default and reports no option", async () => {
+it("leaves a thread with no choice on Codex's default and reports the default", async () => {
   const threadId = "thr_compact_none";
   const providerThreadId = await startThread(threadId);
   await startTurn(threadId, providerThreadId);
+  await waitForPublished(threadId, 1);
 
   expect(constructionLimits()).toEqual([["thread/start", undefined]]);
-  expect(publishedOptionValues(threadId)).toEqual([]);
+  expect(publishedOptionValues(threadId)).toEqual([
+    { autoCompactTokenLimit: "default" },
+  ]);
+}, 30_000);
+
+it("keeps a thread's limit across a bridge restart", async () => {
+  const dataDir = join(workspaceDir, "bridge-data");
+  experimental_providerBridge.start?.({
+    pluginId: "provider-codex",
+    dataDir,
+    tempDir: join(workspaceDir, "bridge-temp"),
+  });
+  const threadId = "thr_compact_restart";
+  const providerThreadId = await startThread(threadId, {
+    autoCompactTokenLimit: "200000",
+  });
+  await waitForPublished(threadId, 1);
+  await release(threadId, providerThreadId);
+  experimental_killAllChildrenForTests();
+  harness.restore();
+
+  vi.resetModules();
+  const restarted = await import("./bridge.js");
+  harness = createBridgeJsonRpcTestHarness(restarted.handleLine);
+  restarted.experimental_providerBridge.start?.({
+    pluginId: "provider-codex",
+    dataDir,
+    tempDir: join(workspaceDir, "bridge-temp"),
+  });
+  try {
+    await request("thread/resume", {
+      threadId,
+      providerThreadId,
+      cwd: workspaceDir,
+      instructionMode: "append",
+      options: options(),
+    });
+    await waitForPublished(threadId, 1);
+
+    expect(constructionLimits()).toEqual([
+      ["thread/start", 200_000],
+      ["thread/resume", 200_000],
+    ]);
+    expect(publishedOptionValues(threadId)).toEqual([
+      { autoCompactTokenLimit: "200000" },
+    ]);
+  } finally {
+    await release(threadId, providerThreadId);
+    restarted.experimental_killAllChildrenForTests();
+    experimental_providerBridge.start?.({
+      pluginId: "provider-codex",
+      dataDir: "",
+      tempDir: "",
+    });
+  }
 }, 30_000);
