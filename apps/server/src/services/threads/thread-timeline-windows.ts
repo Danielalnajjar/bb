@@ -59,6 +59,7 @@ export interface ThreadTimelineWindows {
     thread: Thread,
     request: ThreadTimelineWindowRequest,
     afterTag: string | undefined,
+    signal?: AbortSignal,
   ): Promise<string>;
 }
 
@@ -322,14 +323,17 @@ export function createThreadTimelineWindows(
   });
 
   return {
-    read(thread, request, afterTag) {
+    read(thread, request, afterTag, signal) {
       const task: ThreadTimelineReadTask = {
         afterTag,
         context: resolveThreadTimelineWindowContext(deps, thread),
         request,
         threadId: thread.id,
       };
-      return runThreadRead(deps, "timeline.read", task, thread.id);
+      return runThreadRead(deps, "timeline.read", task, {
+        affinityKey: thread.id,
+        signal,
+      });
     },
   };
 }

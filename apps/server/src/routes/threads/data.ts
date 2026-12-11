@@ -246,6 +246,7 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
         page: parseThreadTimelinePage(query),
       },
       query.afterTag,
+      context.req.raw.signal,
     );
     return context.body(json, 200, { "content-type": "application/json" });
   });
@@ -257,12 +258,10 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
       role: query.role,
       threadId: thread.id,
     };
-    const json = await runThreadRead(
-      deps,
-      "conversation-outline.read",
-      task,
-      thread.id,
-    );
+    const json = await runThreadRead(deps, "conversation-outline.read", task, {
+      affinityKey: thread.id,
+      signal: context.req.raw.signal,
+    });
     return context.body(json, 200, { "content-type": "application/json" });
   });
 
@@ -286,7 +285,10 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
       seq: messageSeq,
       threadId: thread.id,
     };
-    const json = await runThreadRead(deps, "message.read", task, thread.id);
+    const json = await runThreadRead(deps, "message.read", task, {
+      affinityKey: thread.id,
+      signal: context.req.raw.signal,
+    });
     return context.body(json, 200, { "content-type": "application/json" });
   });
 
