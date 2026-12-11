@@ -218,4 +218,113 @@ describe("thread timeline pushes", () => {
       });
     },
   );
+
+  it(
+    "still pushes a change to a legacy watcher that came back before the scheduled push ran",
+    { timeout: 30_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const hub = new NotificationHub();
+          const pool = stubReadPool();
+          createThreadTimelineWindows({
+            ...harness.deps,
+            db: testThread.db,
+            hub,
+            readPool: pool.readPool,
+          });
+          const target = {
+            kind: "thread-timeline",
+            threadId: testThread.thread.id,
+            segmentLimit: null,
+            deferContent: false,
+          } as const;
+          const first = createMockHubSocket();
+          hub.subscribe(first, target);
+          hub.notifyThread(testThread.thread.id, ["events-appended"]);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(pool.pushes).toHaveLength(1);
+
+          hub.notifyThread(testThread.thread.id, ["events-appended"]);
+          hub.unsubscribe(first, target);
+          hub.subscribe(createMockHubSocket(), target);
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(pool.pushes).toHaveLength(2);
+          expect(pool.pushes[1]?.targets[0]?.baselines).toEqual([
+            { kind: "legacy" },
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    },
+  );
+
+  it(
+    "forgets a legacy push baseline when its legacy subscriber left while the push was built",
+    { timeout: 30_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        const hub = new NotificationHub();
+        const posts: Array<{ args: unknown; task: string }> = [];
+        const pushes: ThreadTimelinePushTask[] = [];
+        const legacy = createMockHubSocket();
+        const tagged = createMockHubSocket();
+        const target = {
+          kind: "thread-timeline",
+          threadId: testThread.thread.id,
+          segmentLimit: null,
+          deferContent: false,
+        } as const;
+        createThreadTimelineWindows({
+          ...harness.deps,
+          db: testThread.db,
+          hub,
+          readPool: {
+            async run(_task, args) {
+              const push = args as ThreadTimelinePushTask;
+              pushes.push(push);
+              hub.unsubscribe(legacy, target);
+              return JSON.stringify({
+                targets: push.targets.map(({ baselines }) => ({
+                  groups: [
+                    {
+                      maxSeq: 1,
+                      payload: '{"type":"thread-timeline"}',
+                      subscriberIndexes: baselines.flatMap((baseline, index) =>
+                        baseline.kind === "legacy" ? [index] : [],
+                      ),
+                      tag: "tag-2",
+                      withDelta: true,
+                    },
+                  ],
+                })),
+              });
+            },
+            post(task, args) {
+              posts.push({ args, task });
+            },
+            async close() {},
+          },
+        });
+
+        hub.subscribe(legacy, target);
+        hub.subscribe(tagged, target, "tag-1");
+        await waitUntil(() =>
+          posts.some(({ task }) => task === "timeline.unwatch"),
+        );
+
+        const watchId = pushes[0]?.targets[0]?.watchId;
+        expect(watchId).toBeDefined();
+        expect(legacy.messages).toEqual([]);
+        expect(posts.filter(({ task }) => task === "timeline.unwatch")).toEqual([
+          {
+            args: { watchId } satisfies ThreadTimelineUnwatchTask,
+            task: "timeline.unwatch",
+          },
+        ]);
+      });
+    },
+  );
 });

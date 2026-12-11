@@ -214,6 +214,7 @@ export function createThreadTimelineWindows(
           }),
           { payload: group.payload, tag: group.tag, target: pushed.target },
         );
+        resetUndeliveredLegacyBaseline(pushed, group.subscriberIndexes);
         observeTimelinePushTrace(deps, {
           builtAt,
           bytes,
@@ -225,6 +226,33 @@ export function createThreadTimelineWindows(
         });
       }
     });
+  }
+
+  function resetUndeliveredLegacyBaseline(
+    pushed: ResolvedPushTarget,
+    subscriberIndexes: readonly number[],
+  ): void {
+    const legacy = new Set(
+      deps.hub
+        .listThreadTimelineSubscribers(pushed.target)
+        .flatMap(({ baseline, socket }) =>
+          baseline.kind === "legacy" ? [socket] : [],
+        ),
+    );
+    const skipped = subscriberIndexes.some((index) => {
+      const subscriber = pushed.subscribers[index];
+      return (
+        subscriber?.baseline.kind === "legacy" &&
+        !legacy.has(subscriber.socket)
+      );
+    });
+    if (skipped) {
+      deps.readPool.post(
+        "timeline.unwatch",
+        { watchId: pushed.watchId } satisfies ThreadTimelineUnwatchTask,
+        { affinityKey: pushed.target.threadId },
+      );
+    }
   }
 
   async function runScheduledPush(
@@ -262,7 +290,9 @@ export function createThreadTimelineWindows(
     if (schedule.rerun && pushSchedulesByThreadId.get(threadId) === schedule) {
       schedule.rerun = false;
       armPush(threadId, schedule);
+      return;
     }
+    dropIdlePushSchedule(threadId);
   }
 
   function schedulePush(threadId: string): void {
@@ -300,11 +330,21 @@ export function createThreadTimelineWindows(
     pushSchedulesByThreadId.delete(threadId);
   }
 
+  function dropIdlePushSchedule(threadId: string): void {
+    const schedule = pushSchedulesByThreadId.get(threadId);
+    if (
+      schedule !== undefined &&
+      schedule.timer === null &&
+      !schedule.inFlight &&
+      !isThreadWatched(threadId)
+    ) {
+      pushSchedulesByThreadId.delete(threadId);
+    }
+  }
+
   deps.hub.onWatchedTargets(["thread-timeline"], ({ stopped }) => {
     for (const target of stopped) {
-      if (!isThreadWatched(target.threadId)) {
-        dropPushSchedule(target.threadId);
-      }
+      dropIdlePushSchedule(target.threadId);
       const watchId = watchIds.get(target);
       if (watchId === undefined) {
         continue;
