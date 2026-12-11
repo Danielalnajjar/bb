@@ -38,6 +38,7 @@ import {
   getLastStoredTurnRequestEvent,
   getLatestStoredInputAcceptedProviderThreadId,
   getLatestCompletedThreadContextClearSequence,
+  getLatestProviderSwitchSequence,
   getLatestModelFallbackRowSinceTurnRequest,
   getLatestStoredConversationOutlineSequence,
   getLatestStoredRateLimitsEvent,
@@ -1409,6 +1410,10 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
         threadId: fixture.threadId,
         turnId: lastTurn(fixture).turnId,
       }),
+  },
+  {
+    name: `${EVENTS}#getLatestProviderSwitchSequence`,
+    run: (db, fixture) => getLatestProviderSwitchSequence(db, fixture.threadId),
   },
   {
     name: `${EVENTS}#getLatestCompletedThreadContextClearSequence`,

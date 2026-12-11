@@ -1807,7 +1807,13 @@ interface LatestThreadStateScan {
   threadId: string;
 }
 
+const providerSwitchPredicate = sql`boundary.type = 'system/operation'
+  AND json_extract(boundary.data, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}
+  AND json_extract(boundary.data, '$.status') = 'completed'
+  AND json_extract(boundary.data, '$.metadata.previousProviderId') IS NOT NULL`;
+
 interface LatestThreadStateScanRow {
+  switchedAt: number | null;
   matchedSequence: number | null;
   threadId: string;
   throughSequence: number | null;
@@ -1856,11 +1862,20 @@ function scanLatestThreadStateSequences(
 ): LatestThreadStateScanRow[] {
   return queryInSqliteVariableBatches({
     dedupeKey: (scan) => scan.threadId,
-    fixedVariableCount: 1,
+    fixedVariableCount: 2,
     queryBatch: (batch) =>
       db.all<LatestThreadStateScanRow>(sql`
         SELECT
           requested.column1 AS threadId,
+          (
+            SELECT boundary.sequence
+            FROM ${events} AS boundary INDEXED BY events_thread_type_sequence_idx
+            WHERE boundary.thread_id = requested.column1
+              AND boundary.sequence > requested.column2
+              AND ${providerSwitchPredicate}
+            ORDER BY boundary.sequence DESC
+            LIMIT 1
+          ) AS switchedAt,
           (
             SELECT candidate.sequence
             FROM ${events} AS candidate INDEXED BY events_thread_state_thread_sequence_idx
@@ -1872,9 +1887,8 @@ function scanLatestThreadStateSequences(
           ) AS matchedSequence,
           (
             SELECT candidate.sequence
-            FROM ${events} AS candidate INDEXED BY events_thread_state_thread_sequence_idx
+            FROM ${events} AS candidate INDEXED BY events_thread_sequence_idx
             WHERE candidate.thread_id = requested.column1
-              AND candidate.type ${THREAD_STATE_TYPES_PREDICATE}
             ORDER BY candidate.sequence DESC
             LIMIT 1
           ) AS throughSequence
@@ -1950,8 +1964,10 @@ function readLatestThreadStates(
       rescanThreadIds.push(scan.threadId);
       continue;
     }
+    const latest = scan.matchedSequence ?? entry?.latestSequence ?? null;
     states.set(scan.threadId, {
-      latestSequence: scan.matchedSequence ?? entry?.latestSequence ?? null,
+      latestSequence:
+        latest !== null && latest > (scan.switchedAt ?? -1) ? latest : null,
       scannedThroughSequence,
     });
   }
@@ -4969,6 +4985,30 @@ export function getLatestCompletedThreadContextClearSequence(
   return row?.sequence ?? null;
 }
 
+export function getLatestProviderSwitchSequence(
+  db: DbQueryConnection,
+  threadId: string,
+  afterSequence = 0,
+): number {
+  return (
+    db.get<{ sequence: number }>(sql`
+    SELECT boundary.sequence FROM events AS boundary INDEXED BY events_thread_type_sequence_idx
+    WHERE boundary.thread_id = ${threadId} AND boundary.sequence > ${afterSequence} AND ${providerSwitchPredicate}
+    ORDER BY boundary.sequence DESC LIMIT 1
+  `)?.sequence ?? 0
+  );
+}
+
+function identityProviderId(identity: SQL, currentProvider: SQL): SQL {
+  return sql`coalesce((
+    SELECT json_extract(boundary.data, '$.metadata.previousProviderId')
+    FROM events AS boundary INDEXED BY events_thread_type_sequence_idx
+    WHERE boundary.thread_id = ${identity}.thread_id AND boundary.sequence > ${identity}.sequence
+      AND ${providerSwitchPredicate}
+    ORDER BY boundary.sequence LIMIT 1
+  ), ${currentProvider})`;
+}
+
 interface StoredProviderThreadIdentityScope {
   hostId: string | null;
   providerId: string;
@@ -5043,7 +5083,10 @@ function readStoredProviderThreadClaim(
       and(
         eq(events.type, "thread/identity"),
         eq(events.providerThreadId, providerThreadId),
-        eq(threads.providerId, scope.providerId),
+        eq(
+          identityProviderId(sql`events`, sql`${threads.providerId}`),
+          scope.providerId,
+        ),
         scope.hostId === null
           ? undefined
           : or(
@@ -5059,7 +5102,7 @@ function readStoredProviderThreadClaim(
             ON earliest_environment.id = earliest_thread.environment_id
           WHERE earliest.type = 'thread/identity'
             AND earliest.provider_thread_id = ${providerThreadId}
-            AND earliest_thread.provider_id = ${scope.providerId}
+            AND ${identityProviderId(sql`earliest`, sql`earliest_thread.provider_id`)} = ${scope.providerId}
             AND ${earliestHostCondition}
           ORDER BY earliest.created_at
           LIMIT 1
@@ -5280,6 +5323,10 @@ export function wouldRemoveSharedProviderSessionClaim(
           eq(events.threadId, args.threadId),
           eq(events.type, "thread/identity"),
           eq(events.providerThreadId, removed.providerThreadId),
+          eq(
+            identityProviderId(sql`events`, sql`${scope.providerId}`),
+            scope.providerId,
+          ),
           lte(events.createdAt, removed.createdAt),
           or(
             lt(events.sequence, args.cutoffSequence),
@@ -5300,7 +5347,10 @@ export function wouldRemoveSharedProviderSessionClaim(
           eq(events.type, "thread/identity"),
           eq(events.providerThreadId, removed.providerThreadId),
           sql`${events.threadId} != ${args.threadId}`,
-          eq(threads.providerId, scope.providerId),
+          eq(
+            identityProviderId(sql`events`, sql`${threads.providerId}`),
+            scope.providerId,
+          ),
           scope.hostId === null
             ? undefined
             : or(

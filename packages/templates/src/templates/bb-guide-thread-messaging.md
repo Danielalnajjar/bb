@@ -65,6 +65,7 @@ Ownership:
     --clear-parent-thread                  Remove parent assignment
     --section <id>                         Move into a section
     --clear-section                        Remove section assignment
+    --provider <providerId>                Switch an idle thread to a fresh provider session
     --model <model>                        Set the sticky model for the next and later turns
     --reasoning-level <level>              Set the sticky reasoning level (provider-dependent)
     --visibility <visibility>              Set visible or hidden
@@ -74,9 +75,11 @@ Ownership:
   --clear-section is also supplied. Children released by environment archiving
   also inherit their former parent's section.
 
-  Model and reasoning updates stay within the thread's current provider. BB
-  validates them against that provider's current model catalog, applies them on
-  the next turn, and keeps using them on later turns until changed.
+  Changing provider clears context, not history, and resets provider-specific
+  options. Resolve pending interactions and wait for the thread to be idle.
+  Model and reasoning updates are checked against the selected provider and
+  apply from the next turn. Without --provider the current provider stays set.
+  Example: bb thread update <id> --provider codex --model gpt-6.3-astra --reasoning-level high
 
   bb thread regenerate-title [id]          Replace the title with a generated one
     --self                                 Target current thread

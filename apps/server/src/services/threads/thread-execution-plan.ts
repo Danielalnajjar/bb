@@ -7,7 +7,6 @@ import {
   type CallerExecutionInputSource,
   type PermissionMode,
   type ReasoningLevel,
-  type RecordedThreadExecutionOptions,
   type ResolvedThreadExecutionOptions,
   type ServiceTier,
   type ThreadExecutionSource,
@@ -26,7 +25,10 @@ import {
   normalizeRecordedPermissionMode,
   type ThreadExecutionDefaults,
 } from "./thread-default-policy.js";
-import { getLastExecutionOptions } from "./thread-events.js";
+import {
+  getLastExecutionOptions,
+  type InheritedThreadExecution,
+} from "./thread-events.js";
 import { toThreadQueuedMessage } from "./thread-queued-messages.js";
 import { getSupportedReasoningLevelsForProvider } from "./thread-reasoning-policy.js";
 
@@ -68,7 +70,7 @@ interface ResolveExistingThreadExecutionPlanArgs {
 interface ResolveThreadPermissionModeArgs {
   defaults: ThreadExecutionDefaults;
   hostId: string | null;
-  lastExecution: RecordedThreadExecutionOptions | null;
+  lastExecution: InheritedThreadExecution | null;
   requested?: PermissionMode;
   thread: Thread;
 }
@@ -80,7 +82,7 @@ interface ExistingThreadExecutionPlan {
 function getStoredThreadExecutionOptions(
   deps: Pick<AppDeps, "db">,
   thread: Thread,
-): RecordedThreadExecutionOptions | null {
+): InheritedThreadExecution | null {
   const lastExecution = getLastExecutionOptions(deps, thread.id);
   if (lastExecution !== null || thread.status !== "pending") {
     return lastExecution;

@@ -8,6 +8,7 @@ import {
   findStoredEventRow,
   getActivePendingInteractionForThread,
   getHighWaterMarks,
+  getLatestProviderSwitchSequence,
   getThread,
   hasClaimedQueuedThreadMessages,
   hasRootStoredTurnStarted,
@@ -200,6 +201,9 @@ function resolveEditableTurnCandidate(
   thread: Thread,
   requestRow: Parameters<typeof parseStoredTurnRequestEvent>[0],
 ): EditableTurn {
+  const switchedAt = getLatestProviderSwitchSequence(db, thread.id);
+  if (requestRow.sequence <= switchedAt)
+    conflict("Cannot edit a message from a previous provider session");
   const request = parseStoredTurnRequestEvent(requestRow);
   if (
     request.initiator !== "user" ||
@@ -235,7 +239,10 @@ function resolveEditableTurnCandidate(
     atOrBeforeSequence: requestRow.sequence - 1,
     threadId: thread.id,
   });
-  const precedingTurnId = precedingTurn?.turnId ?? null;
+  const precedingTurnId =
+    precedingTurn && precedingTurn.sequence > switchedAt
+      ? precedingTurn.turnId
+      : null;
   const precedingCompletion =
     precedingTurnId === null
       ? null

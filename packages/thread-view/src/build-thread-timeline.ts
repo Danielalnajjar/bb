@@ -117,6 +117,7 @@ function threadTimelineProjectionOptions(
   return {
     acceptedClientRequestContext,
     includeDiagnosticOperations: options.includeDiagnosticOperations,
+    providerId: options.providerId,
     providerDisplayName: options.providerDisplayName,
     threadStatus: options.threadStatus,
     threadName: options.threadName,
@@ -160,6 +161,7 @@ interface BuildThreadTimelineTurnDetailsFromEventsOptions {
   sourceSeqStart: number;
   summarizeShellCommands: boolean;
   turnId: string;
+  providerId?: string;
   providerDisplayName?: string;
   threadStatus: Thread["status"];
   threadName: string;
@@ -1371,6 +1373,7 @@ export function buildThreadTimelineTurnDetailsFromEvents(
 ): ThreadTimelineTurnDetailsFromEventsResult {
   const projection = buildEventProjectionEntries(args.events, {
     includeDiagnosticOperations: args.options.includeDiagnosticOperations,
+    providerId: args.options.providerId,
     providerDisplayName: args.options.providerDisplayName,
     threadStatus: args.options.threadStatus,
     threadName: args.options.threadName,

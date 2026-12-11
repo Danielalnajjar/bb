@@ -1,5 +1,6 @@
 import {
   getLatestThreadSequence,
+  getLatestProviderSwitchSequence,
   copyStoredThreadEventsInTransaction,
   findLastCompletedRootStoredTurn,
   findLastRootStoredTurnStarted,
@@ -102,7 +103,11 @@ function resolveAnchoredForkPoint(
     atOrBeforeSequence: args.sourceSeqEnd,
     threadId: args.sourceThread.id,
   });
-  if (anchor === null) {
+  if (
+    anchor === null ||
+    anchor.sequence <=
+      getLatestProviderSwitchSequence(deps.db, args.sourceThread.id)
+  ) {
     forkPointUnavailable(
       `Cannot fork at sequence ${args.sourceSeqEnd}: no turn has started at or before it`,
     );
@@ -202,9 +207,15 @@ export function resolveThreadForkPoint(
     );
   }
   const sourceProviderThreadId = sourceSession.providerThreadId;
-  const lastCompletedTurn = findLastCompletedRootStoredTurn(deps.db, {
+  const completed = findLastCompletedRootStoredTurn(deps.db, {
     threadId: args.sourceThread.id,
   });
+  const lastCompletedTurn =
+    completed &&
+    completed.completedSequence >
+      getLatestProviderSwitchSequence(deps.db, args.sourceThread.id)
+      ? completed
+      : null;
   const tip: ThreadForkPoint = {
     descriptor: { sourceProviderThreadId },
     historyEndSequence: lastCompletedTurn?.completedSequence ?? null,

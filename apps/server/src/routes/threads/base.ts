@@ -79,6 +79,8 @@ import {
 } from "../../services/threads/thread-read-tasks.js";
 import { assertValidParentThread } from "../../services/threads/thread-parent.js";
 import { handleThreadOwnershipChange } from "../../services/threads/thread-ownership.js";
+import { switchThreadProvider } from "../../services/threads/thread-context-clear.js";
+import { withThreadSendGuard } from "../../services/threads/thread-context-mutation-guard.js";
 import { applyThreadExecutionOverride } from "../../services/threads/thread-execution-override.js";
 import { applyThreadSessionOptionPatch } from "../../services/threads/thread-session-options.js";
 import { emitPluginThreadDeleted } from "../../services/plugins/plugin-thread-events.js";
@@ -442,25 +444,6 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
       });
     }
 
-    if ("model" in payload || "reasoningLevel" in payload) {
-      await applyThreadExecutionOverride(deps, {
-        thread,
-        patch: {
-          ...("model" in payload ? { model: payload.model } : {}),
-          ...("reasoningLevel" in payload
-            ? { reasoningLevel: payload.reasoningLevel }
-            : {}),
-        },
-      });
-    }
-
-    if (payload.sessionOptions !== undefined) {
-      applyThreadSessionOptionPatch(deps, {
-        thread,
-        patch: payload.sessionOptions,
-      });
-    }
-
     const metadataUpdate: UpdateThreadInput = {};
     if ("title" in payload) {
       metadataUpdate.title = payload.title;
@@ -487,10 +470,34 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     if ("parentNotifications" in payload) {
       metadataUpdate.parentNotifications = payload.parentNotifications;
     }
-    const updated =
-      Object.keys(metadataUpdate).length > 0
-        ? updateThread(deps.db, deps.hub, thread.id, metadataUpdate)
-        : requirePublicThread(deps.db, thread.id);
+    let updated;
+    if (
+      payload.providerId !== undefined &&
+      payload.providerId !== thread.providerId
+    ) {
+      updated = await switchThreadProvider(
+        deps,
+        thread,
+        { ...payload, providerId: payload.providerId },
+        metadataUpdate,
+      );
+    } else {
+      if ("model" in payload || "reasoningLevel" in payload) {
+        await withThreadSendGuard(thread.id, () =>
+          applyThreadExecutionOverride(deps, { thread, patch: payload }),
+        );
+      }
+      if (payload.sessionOptions !== undefined) {
+        applyThreadSessionOptionPatch(deps, {
+          thread,
+          patch: payload.sessionOptions,
+        });
+      }
+      updated =
+        Object.keys(metadataUpdate).length > 0
+          ? updateThread(deps.db, deps.hub, thread.id, metadataUpdate)
+          : requirePublicThread(deps.db, thread.id);
+    }
     if (!updated) {
       throw new ApiError(404, "thread_not_found", "Thread not found");
     }

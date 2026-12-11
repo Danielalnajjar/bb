@@ -530,5 +530,6 @@ export interface BuildEventProjectionMessagesOptions {
   includeDiagnosticOperations?: boolean;
   threadStatus?: Thread["status"];
   threadName: string;
+  providerId?: string;
   providerDisplayName?: string;
 }

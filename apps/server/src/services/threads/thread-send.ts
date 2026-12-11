@@ -543,6 +543,13 @@ async function sendThreadMessageWithoutContextClear(
 ): Promise<number> {
   const { environment, payload, thread } = args;
   ensureThreadIsWritable(thread);
+  if (getThread(deps.db, thread.id)?.providerId !== thread.providerId) {
+    throw new ApiError(
+      409,
+      "invalid_request",
+      "Thread provider changed; retry the message",
+    );
+  }
   if (args.trigger === "user") {
     ensureThreadIsNotAwaitingUserInteraction(deps, thread.id);
   }

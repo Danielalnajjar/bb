@@ -764,7 +764,12 @@ function foldProjectionEvent(
 
   const operation = parseOperationMessage(decoded, meta, {
     includeDiagnosticOperations: options?.includeDiagnosticOperations,
-    providerDisplayName: options?.providerDisplayName,
+    providerDisplayName:
+      decoded.type === "provider/unhandled" &&
+      options?.providerId !== undefined &&
+      options.providerId !== decoded.providerId
+        ? undefined
+        : options?.providerDisplayName,
     threadName: options?.threadName ?? "",
   });
   if (operation) {
