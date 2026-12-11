@@ -299,10 +299,10 @@ const plural = (count: number, noun: string) =>
   `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;
 class StorageUntracked extends Error {}
 class StorageLocationUnavailable extends Error {
-  constructor() {
-    super(
-      "Scan the machine to identify a unique storage location for this thread",
-    );
+  constructor(
+    message = "Scan the machine to identify a unique storage location for this thread",
+  ) {
+    super(message);
   }
 }
 
@@ -1609,7 +1609,7 @@ export function createStorage(
         await bb.sdk.threads.storageLocation({ threadId }).catch((error) => {
           throw error instanceof experimental_BbHttpError &&
             error.code === "host_unavailable"
-            ? new StorageUntracked(error.message)
+            ? new StorageLocationUnavailable(error.message)
             : error;
         })
       ).hostId;
@@ -1805,9 +1805,29 @@ export function createStorage(
         .all()
         .map((row) => row.name)
         .filter((name) => /^thr_[a-zA-Z0-9]+$/.test(name));
-      const threads = await readThreadsById(bb, names, lifecycle.signal);
+      const settled = db
+        .prepare<[], { thread_id: string }>(
+          "SELECT thread_id FROM archive_cleanup WHERE outcome IS NOT NULL",
+        )
+        .all()
+        .map((row) => row.thread_id);
+      const threads = await readThreadsById(
+        bb,
+        [...new Set([...names, ...settled])],
+        lifecycle.signal,
+      );
+      const forgetSettled = db.prepare(
+        "DELETE FROM archive_cleanup WHERE thread_id = ? AND outcome IS NOT NULL",
+      );
+      for (const threadId of settled) {
+        const thread = threads.get(threadId);
+        if (thread === undefined || thread.deletedAt !== null)
+          forgetSettled.run(threadId);
+      }
+      const scanned = new Set(names);
       for (const thread of threads.values())
         if (
+          scanned.has(thread.id) &&
           thread.archivedAt !== null &&
           thread.pinnedAt === null &&
           thread.deletedAt === null

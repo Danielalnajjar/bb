@@ -2530,20 +2530,10 @@ it("waits for storage inventory for detached archives and persists backoff for f
   }
 });
 
-it("clears an archived thread's storage once and does not retry storage that no persistent machine tracks", async () => {
-  const threads = new Map(
-    ["thr_cleared", "thr_ephemeral", "thr_unknown"].map((id) => [
-      id,
-      makeThreadResponse({
-        id,
-        status: "idle",
-        environmentId: "env_test",
-        archivedAt: 1,
-      }),
-    ]),
-  );
-  let now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+function archivedStorageHost(
+  threads: Map<string, ReturnType<typeof makeThreadResponse>>,
+  storageLocation: (threadId: string) => { hostId: string },
+) {
   const discard = vi.fn((names: string[]) => ({ removed: names }));
   const host = createFakePluginHost({
     pluginId: "storage-retention",
@@ -2551,7 +2541,7 @@ it("clears an archived thread's storage once and does not retry storage that no 
     experimental_callHostRpc: async (call) => {
       if (call.method === "measure")
         return {
-          targets: [{ outcome: "missing", path: "/storage/thr_cleared" }],
+          targets: [{ outcome: "missing", path: "/storage/thr_missing" }],
           largeFiles: [],
         };
       if (call.method === "discard")
@@ -2567,20 +2557,10 @@ it("clears an archived thread's storage once and does not retry storage that no 
           [...threads.values()].filter(
             (thread) => threadIds?.includes(thread.id) ?? true,
           ),
-        storageLocation: async ({ threadId }) => {
-          if (threadId === "thr_unknown")
-            throw new experimental_BbHttpError({
-              status: 502,
-              code: "host_unavailable",
-              message: "The host has no known storage location",
-              body: null,
-            });
-          return {
-            hostId:
-              threadId === "thr_ephemeral" ? "host_ephemeral" : "host_test",
-            storageRootPath: `/storage/${threadId}`,
-          };
-        },
+        storageLocation: async ({ threadId }) => ({
+          ...storageLocation(threadId),
+          storageRootPath: `/storage/${threadId}`,
+        }),
       },
       environments: { list: async () => [] },
       hosts: {
@@ -2595,7 +2575,7 @@ it("clears an archived thread's storage once and does not retry storage that no 
       },
     },
   });
-  try {
+  const start = async () => {
     await host.bb.storage.kv.set("policy", {
       archiveAfterDays: null,
       deleteAfterDays: null,
@@ -2609,11 +2589,37 @@ it("clears an archived thread's storage once and does not retry storage that no 
       .run(
         "host_other",
         JSON.stringify({
-          scannedAt: now,
+          scannedAt: Date.now(),
           entries: [...threads.keys()].map((name) => ({ name, sizeBytes: 1 })),
           worktrees: [],
         }),
       );
+  };
+  return { host, discard, start };
+}
+
+const archivedThreads = (ids: string[]) =>
+  new Map(
+    ids.map((id) => [
+      id,
+      makeThreadResponse({
+        id,
+        status: "idle",
+        environmentId: "env_test",
+        archivedAt: 1,
+      }),
+    ]),
+  );
+
+it("clears an archived thread's storage once, does not retry a machine that is not persistent, and forgets deleted threads", async () => {
+  const threads = archivedThreads(["thr_cleared", "thr_ephemeral"]);
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { host, discard, start } = archivedStorageHost(threads, (threadId) => ({
+    hostId: threadId === "thr_ephemeral" ? "host_ephemeral" : "host_test",
+  }));
+  try {
+    await start();
     for (let hour = 0; hour < 3; hour++) {
       now += 3_600_000;
       await host.harness.behavior.runSchedule("archived-storage-backfill");
@@ -2624,7 +2630,7 @@ it("clears an archived thread's storage once and does not retry storage that no 
         .callsTo("threads.storageLocation")
         .map(([args]) => (args as { threadId: string }).threadId)
         .sort(),
-    ).toEqual(["thr_cleared", "thr_ephemeral", "thr_unknown"]);
+    ).toEqual(["thr_cleared", "thr_ephemeral"]);
     expect(
       host.harness.inspection.logEntries
         .map((entry) => entry.message)
@@ -2635,8 +2641,17 @@ it("clears an archived thread's storage once and does not retry storage that no 
         /^Cleared archived storage for thread thr_cleared /,
       ),
       "Could not clear archived storage for thr_ephemeral: Storage is only tracked for persistent machines",
-      "Could not clear archived storage for thr_unknown: HTTP 502: The host has no known storage location",
     ]);
+
+    threads.delete("thr_ephemeral");
+    now += 3_600_000;
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT thread_id, outcome FROM archive_cleanup")
+        .all(),
+    ).toEqual([{ thread_id: "thr_cleared", outcome: "cleared" }]);
 
     const rearchived = threads.get("thr_cleared")!;
     rearchived.archivedAt = now - 60_000;
@@ -2644,6 +2659,47 @@ it("clears an archived thread's storage once and does not retry storage that no 
       thread: rearchived,
     });
     expect(discard).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("retries a persistent machine with no known storage location hourly and clears the thread once it is back", async () => {
+  const threads = archivedThreads(["thr_away"]);
+  let now = Date.now();
+  let away = true;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { host, discard, start } = archivedStorageHost(threads, () => {
+    if (away)
+      throw new experimental_BbHttpError({
+        status: 502,
+        code: "host_unavailable",
+        message: "The host has no known storage location",
+        body: null,
+      });
+    return { hostId: "host_test" };
+  });
+  try {
+    await start();
+    for (let hour = 0; hour < 3; hour++) {
+      now += 3_600_000;
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+    }
+    expect(
+      host.harness.inspection.sdk.callsTo("threads.storageLocation"),
+    ).toHaveLength(3);
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      host.harness.inspection.logEntries.filter((entry) =>
+        entry.message.includes("archived storage"),
+      ),
+    ).toEqual([]);
+
+    away = false;
+    now += 3_600_000;
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard.mock.calls).toEqual([[["thr_away"]]]);
   } finally {
     clock.mockRestore();
     await host.harness.lifecycle.dispose();
