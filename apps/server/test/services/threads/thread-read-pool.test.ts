@@ -186,6 +186,7 @@ describe("thread read worker pool", () => {
             targets: [
               {
                 baselines: [{ kind: "legacy" }],
+                legacyPushed: false,
                 segmentLimit: 20,
                 target: {
                   deferContent: true,

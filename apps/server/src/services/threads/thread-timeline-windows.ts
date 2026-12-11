@@ -49,7 +49,10 @@ interface ThreadPushSchedule {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-interface ResolvedPushTarget extends ThreadTimelinePushTarget {
+interface ResolvedPushTarget extends Omit<
+  ThreadTimelinePushTarget,
+  "legacyPushed"
+> {
   subscribers: ThreadTimelineSubscriber[];
 }
 
@@ -115,6 +118,7 @@ export function createThreadTimelineWindows(
 ): ThreadTimelineWindows {
   const pushSchedulesByThreadId = new Map<string, ThreadPushSchedule>();
   const watchIds = new WeakMap<ThreadTimelineSubscriptionTarget, string>();
+  const legacyPushedWatchIds = new Set<string>();
   let nextWatchId = 0;
 
   function watchIdOf(target: ThreadTimelineSubscriptionTarget): string {
@@ -172,12 +176,18 @@ export function createThreadTimelineWindows(
       context: resolveThreadTimelineWindowContext(deps, thread),
       targets: targets.map(({ baselines, segmentLimit, target, watchId }) => ({
         baselines,
+        legacyPushed: legacyPushedWatchIds.has(watchId),
         segmentLimit,
         target,
         watchId,
       })),
       threadId,
     };
+    for (const { baselines, watchId } of targets) {
+      if (baselines.some((baseline) => baseline.kind === "legacy")) {
+        legacyPushedWatchIds.add(watchId);
+      }
+    }
     const result: ThreadTimelinePushResult = JSON.parse(
       await deps.readPool.run("timeline.push", task, { affinityKey: threadId }),
     );
@@ -319,9 +329,7 @@ export function createThreadTimelineWindows(
     }
     if (
       message.changes.includes("events-appended") &&
-      deps.hub
-        .listWatchedTargets("thread-timeline")
-        .some((target) => target.threadId === message.id)
+      isThreadWatched(message.id)
     ) {
       schedulePush(message.id);
     }

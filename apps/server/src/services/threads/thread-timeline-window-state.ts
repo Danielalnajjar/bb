@@ -95,6 +95,7 @@ export interface ThreadTimelineReadTask {
 
 export interface ThreadTimelinePushTarget {
   baselines: ThreadTimelineSubscriberBaseline[];
+  legacyPushed: boolean;
   segmentLimit: number;
   target: ThreadTimelineSubscriptionTarget;
   watchId: string;
@@ -318,7 +319,9 @@ export function createThreadTimelineWindowState(options: {
     );
     const legacyBaseline = hasLegacySubscribers
       ? (lastPushedByWatchId.get(pushed.watchId)?.response ??
-        servedWindows.latest(thread.id, windowKey))
+        (pushed.legacyPushed
+          ? undefined
+          : servedWindows.latest(thread.id, windowKey)))
       : undefined;
     if (hasLegacySubscribers) {
       lastPushedByWatchId.set(pushed.watchId, {
