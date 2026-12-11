@@ -49,6 +49,7 @@ export function selectCandidates(
   }
   for (const thread of live) {
     link(deleteEdges, thread.lifecycleOwnerThreadId, thread);
+    link(deleteEdges, thread.parentThreadId, thread);
     link(archiveEdges, thread.lifecycleOwnerThreadId, thread);
     link(archiveEdges, thread.parentThreadId, thread);
     if (thread.visibility === "hidden")
