@@ -2,17 +2,27 @@ import {
   childThreadOutcomeSchema,
   threadEventTurnStatusSchema,
   type PromptInput,
+  type ResolvedThreadExecutionOptions,
   type SystemMessageSubject,
   type ThreadEventTurnStatus,
   type ChildThreadOutcome,
 } from "@bb/domain";
-import { getThread, listActiveBackgroundTaskCountsByThreadIds } from "@bb/db";
+import {
+  getThread,
+  listActiveBackgroundTaskCountsByThreadIds,
+  type DbQueryConnection,
+  type DbTransaction,
+} from "@bb/db";
 import { renderTemplate } from "@bb/templates";
 import { z } from "zod";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { requestQueuedMessageDispatchAt } from "./queued-message-dispatch.js";
 import { buildExecutionOptions } from "./thread-commands.js";
-import { postCoalescedSystemNotice } from "./coalesced-system-notices.js";
+import {
+  announceCoalescedSystemNoticeWrite,
+  writeCoalescedSystemNoticeInTransaction,
+  type CoalescedNoticeWrite,
+} from "./coalesced-system-notices.js";
 import {
   buildParentSystemInputFromTemplateSlot,
   buildParentSystemThreadMention,
@@ -77,7 +87,7 @@ interface BuildChildThreadNeedsAttentionInputArgs {
   childThread: ChildThreadNotificationSource;
 }
 
-interface QueueChildThreadTurnNotificationArgs {
+export interface QueueChildThreadTurnNotificationArgs {
   childThread: ChildThreadNotificationSource;
   parentThreadId: string;
   turnStatus: ThreadEventTurnStatus;
@@ -276,29 +286,26 @@ function buildChildThreadBatchStatusLineSegments(
 }
 
 function getChildThreadCompletionOutput(
-  deps: LoggedPendingInteractionWorkSessionDeps,
+  db: DbQueryConnection,
   args: QueueChildThreadTurnNotificationArgs,
 ): string | null {
   if (args.turnStatus !== "completed" || args.turnId === null) {
     return null;
   }
-  return getTurnFinalOutput(deps.db, {
+  return getTurnFinalOutput(db, {
     threadId: args.childThread.id,
     turnId: args.turnId,
   });
 }
 
 function getChildThreadFailureReason(
-  deps: LoggedPendingInteractionWorkSessionDeps,
+  db: DbQueryConnection,
   args: QueueChildThreadTurnNotificationArgs,
 ): string | null {
   if (args.turnStatus !== "failed" || args.failureContext !== undefined) {
     return null;
   }
-  const message = getLastThreadErrorMessage(
-    deps.db,
-    args.childThread.id,
-  )?.trim();
+  const message = getLastThreadErrorMessage(db, args.childThread.id)?.trim();
   if (!message) {
     return null;
   }
@@ -308,10 +315,10 @@ function getChildThreadFailureReason(
 }
 
 function getChildThreadActiveWorkflowCount(
-  deps: LoggedPendingInteractionWorkSessionDeps,
+  db: DbQueryConnection,
   args: QueueChildThreadTurnNotificationArgs,
 ): number {
-  const [activity] = listActiveBackgroundTaskCountsByThreadIds(deps.db, {
+  const [activity] = listActiveBackgroundTaskCountsByThreadIds(db, {
     threadIds: [args.childThread.id],
   });
   return activity?.activeWorkflowCount ?? 0;
@@ -470,6 +477,64 @@ function mergeChildThreadTurnNotificationItem(
   );
 }
 
+export function writeChildThreadTurnNotificationInTransaction(
+  tx: DbTransaction,
+  args: QueueChildThreadTurnNotificationArgs,
+  execution: ResolvedThreadExecutionOptions,
+): CoalescedNoticeWrite {
+  const parentThread = getThread(tx, args.parentThreadId);
+  if (
+    !parentThread ||
+    parentThread.archivedAt !== null ||
+    parentThread.deletedAt !== null
+  ) {
+    return { kind: "none" };
+  }
+  const failureReason = getChildThreadFailureReason(tx, args);
+  const item: ChildThreadTurnNotificationBatchItem = {
+    activeWorkflowCount: getChildThreadActiveWorkflowCount(tx, args),
+    childThread: args.childThread,
+    terminalOutput: getChildThreadCompletionOutput(tx, args),
+    turnStatus: args.turnStatus,
+    ...(args.failureContext ? { failureContext: args.failureContext } : {}),
+    ...(failureReason === null ? {} : { failureReason }),
+    ...(args.interruption ? { interruption: args.interruption } : {}),
+  };
+  return writeCoalescedSystemNoticeInTransaction<
+    ChildThreadTurnNotificationBatchItem[]
+  >(tx, {
+    coalesceKey: CHILD_THREAD_TURN_NOTIFICATION_COALESCE_KEY,
+    execution,
+    merge: (previous) => {
+      const items = mergeChildThreadTurnNotificationItem(previous ?? [], item);
+      const taxonomy = childThreadTurnStatusBatchTaxonomy(items);
+      return {
+        input: buildChildThreadTurnStatusBatchInput({ items }),
+        notice: {
+          kind: taxonomy.systemMessageKind,
+          subject: taxonomy.systemMessageSubject,
+        },
+        state: items,
+      };
+    },
+    parseState: (stored) =>
+      childThreadTurnNotificationBatchSchema.parse(JSON.parse(stored)),
+    threadId: parentThread.id,
+    windowMs: CHILD_THREAD_TURN_NOTIFICATION_BATCH_DELAY_MS,
+  });
+}
+
+export function announceChildThreadTurnNotificationWrite(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+  parentThreadId: string,
+  write: CoalescedNoticeWrite,
+): void {
+  const row = announceCoalescedSystemNoticeWrite(deps, parentThreadId, write);
+  if (row !== null && row.state === "scheduled" && row.sendAt !== null) {
+    requestQueuedMessageDispatchAt(deps, row.sendAt);
+  }
+}
+
 async function queueChildThreadTurnNotificationBatchItem(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: QueueChildThreadTurnNotificationArgs,
@@ -482,50 +547,16 @@ async function queueChildThreadTurnNotificationBatchItem(
   ) {
     return;
   }
-  const failureReason = getChildThreadFailureReason(deps, args);
-  const item: ChildThreadTurnNotificationBatchItem = {
-    activeWorkflowCount: getChildThreadActiveWorkflowCount(deps, args),
-    childThread: args.childThread,
-    terminalOutput: getChildThreadCompletionOutput(deps, args),
-    turnStatus: args.turnStatus,
-    ...(args.failureContext ? { failureContext: args.failureContext } : {}),
-    ...(failureReason === null ? {} : { failureReason }),
-    ...(args.interruption ? { interruption: args.interruption } : {}),
-  };
   const execution = await buildExecutionOptions(
     deps,
     {},
     { threadId: parentThread.id },
   );
-  const row = postCoalescedSystemNotice<ChildThreadTurnNotificationBatchItem[]>(
-    deps,
-    {
-      coalesceKey: CHILD_THREAD_TURN_NOTIFICATION_COALESCE_KEY,
-      execution,
-      merge: (previous) => {
-        const items = mergeChildThreadTurnNotificationItem(
-          previous ?? [],
-          item,
-        );
-        const taxonomy = childThreadTurnStatusBatchTaxonomy(items);
-        return {
-          input: buildChildThreadTurnStatusBatchInput({ items }),
-          notice: {
-            kind: taxonomy.systemMessageKind,
-            subject: taxonomy.systemMessageSubject,
-          },
-          state: items,
-        };
-      },
-      parseState: (stored) =>
-        childThreadTurnNotificationBatchSchema.parse(JSON.parse(stored)),
-      threadId: parentThread.id,
-      windowMs: CHILD_THREAD_TURN_NOTIFICATION_BATCH_DELAY_MS,
-    },
+  const write = deps.db.transaction(
+    (tx) => writeChildThreadTurnNotificationInTransaction(tx, args, execution),
+    { behavior: "immediate" },
   );
-  if (row !== null && row.state === "scheduled" && row.sendAt !== null) {
-    requestQueuedMessageDispatchAt(deps, row.sendAt);
-  }
+  announceChildThreadTurnNotificationWrite(deps, parentThread.id, write);
 }
 
 export async function queueChildThreadTurnNotificationBestEffort(
