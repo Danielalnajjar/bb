@@ -13,8 +13,8 @@ let rewriteEpoch = new Int32Array(
 let followsWriter = false;
 let snapshotMatchesWriter = true;
 let nextUnmatchedVersion = -1;
-let adoptedWriterVersion: (WriterSnapshotVersion & { id: number }) | null =
-  null;
+let adoptedWriterVersion: { dataVersion: number; id: number } | null = null;
+let adoptedRewriteEpoch = 0;
 const adoptedDataVersions = new WeakMap<object, number>();
 
 export function getThreadEventRewriteGeneration(threadId: string): number {
@@ -119,7 +119,8 @@ export function followWriterThreadEventRewriteEpoch(
  * read worker keys its caches on the writer's instead. Call it after the task's
  * snapshot is open: when a rewrite began after the task was queued, the
  * snapshot may hold rows the task's versions predate, so the connection gets a
- * version no cache holds.
+ * version no cache holds. Otherwise per-thread caches stay valid across other
+ * threads' rewrites: they also check the thread's own generation.
  */
 export function adoptWriterSnapshotVersion(
   db: DbConnection,
@@ -127,21 +128,27 @@ export function adoptWriterSnapshotVersion(
 ): void {
   snapshotMatchesWriter =
     Atomics.load(rewriteEpoch, 0) === version.rewriteEpoch;
+  adoptedRewriteEpoch = version.rewriteEpoch;
   let id: number;
   if (!snapshotMatchesWriter) {
     id = nextUnmatchedVersion;
     nextUnmatchedVersion -= 1;
-  } else if (
-    adoptedWriterVersion !== null &&
-    adoptedWriterVersion.dataVersion === version.dataVersion &&
-    adoptedWriterVersion.rewriteEpoch === version.rewriteEpoch
-  ) {
+  } else if (adoptedWriterVersion?.dataVersion === version.dataVersion) {
     id = adoptedWriterVersion.id;
   } else {
     id = Math.max(0, adoptedWriterVersion?.id ?? 0) + 1;
-    adoptedWriterVersion = { ...version, id };
+    adoptedWriterVersion = { dataVersion: version.dataVersion, id };
   }
   adoptedDataVersions.set(db.$client, id);
+}
+
+/**
+ * A read worker adopts generations only for the threads its task names, so a
+ * cache that checks other threads' generations also keys on this count of
+ * every rewrite. It is 0 on the writer, whose generations are always current.
+ */
+export function getFollowedThreadEventRewriteEpoch(): number {
+  return followsWriter ? adoptedRewriteEpoch : 0;
 }
 
 export function getDatabaseDataVersion(db: DbConnection): number {
