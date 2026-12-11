@@ -37,8 +37,13 @@ type ThreadTimelineWindowDeps = Pick<
 >;
 
 const MAX_PUSH_PAUSE_MS = 1_000;
+// A push its worker lost is retried after 1, 2, 4, 8 and 16 s, then dropped
+// until the thread's next change.
+const MAX_PUSH_RETRIES = 5;
 
 interface ThreadPushSchedule {
+  /** Pushes in a row that their worker lost. */
+  failures: number;
   inFlight: boolean;
   nextAllowedAt: number;
   rerun: boolean;
@@ -164,7 +169,7 @@ export function createThreadTimelineWindows(
         target,
         watchId,
       })),
-      thread,
+      threadId,
     };
     const result: ThreadTimelinePushResult = JSON.parse(
       await deps.readPool.run("timeline.push", task, { affinityKey: threadId }),
@@ -203,13 +208,14 @@ export function createThreadTimelineWindows(
     schedule.timer = null;
     schedule.inFlight = true;
     const startedAt = performance.now();
-    let workerStopped = false;
+    let lost = false;
     try {
       await pushThread(threadId);
+      schedule.failures = 0;
     } catch (error) {
-      workerStopped =
+      lost =
         error instanceof DbReadPoolUnavailableError &&
-        error.reason === "worker-exited";
+        error.reason !== "closed";
       deps.logger.warn(
         {
           threadId,
@@ -220,13 +226,13 @@ export function createThreadTimelineWindows(
     }
     const finishedAt = performance.now();
     schedule.inFlight = false;
-    // A push lost with its worker is retried once a fresh worker can take it.
-    schedule.nextAllowedAt =
-      finishedAt +
-      (workerStopped
-        ? MAX_PUSH_PAUSE_MS
-        : Math.min(MAX_PUSH_PAUSE_MS, finishedAt - startedAt));
-    schedule.rerun ||= workerStopped;
+    let pauseMs = Math.min(MAX_PUSH_PAUSE_MS, finishedAt - startedAt);
+    if (lost) {
+      schedule.failures += 1;
+      pauseMs = MAX_PUSH_PAUSE_MS * 2 ** Math.min(schedule.failures - 1, 4);
+      schedule.rerun ||= schedule.failures <= MAX_PUSH_RETRIES;
+    }
+    schedule.nextAllowedAt = finishedAt + pauseMs;
     if (schedule.rerun && pushSchedulesByThreadId.get(threadId) === schedule) {
       schedule.rerun = false;
       schedulePush(threadId);
@@ -235,6 +241,7 @@ export function createThreadTimelineWindows(
 
   function schedulePush(threadId: string): void {
     const schedule = pushSchedulesByThreadId.get(threadId) ?? {
+      failures: 0,
       inFlight: false,
       nextAllowedAt: 0,
       rerun: false,
@@ -320,7 +327,7 @@ export function createThreadTimelineWindows(
         afterTag,
         context: resolveThreadTimelineWindowContext(deps, thread),
         request,
-        thread,
+        threadId: thread.id,
       };
       return runThreadRead(deps, "timeline.read", task, thread.id);
     },

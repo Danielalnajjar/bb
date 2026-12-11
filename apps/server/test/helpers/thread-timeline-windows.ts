@@ -70,7 +70,7 @@ export function createTestThreadTimelineWindowState(
         afterTag: undefined,
         context: resolveThreadTimelineWindowContext(deps, thread),
         request,
-        thread,
+        threadId: thread.id,
       }).response;
     },
   };

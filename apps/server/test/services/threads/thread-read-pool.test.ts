@@ -139,6 +139,42 @@ function pushContext(thread: Thread): ThreadTimelineWindowContext {
   };
 }
 
+/** A one-worker pool whose worker also returns timeline build profiles. */
+function profileWorker(testThread: TestThread): DbReadPool {
+  return createDbReadPool({
+    createHandlers: createThreadReadHandlers,
+    databasePath: testThread.databasePath,
+    db: testThread.db,
+    execArgv: ["--conditions=source"],
+    size: 1,
+    workerUrl: new URL(
+      "../../fixtures/thread-read-profile-worker.ts",
+      import.meta.url,
+    ),
+  });
+}
+
+function profileReader(
+  testThread: TestThread,
+  worker: DbReadPool,
+): () => Promise<ThreadTimelineBuildProfile> {
+  return async () => {
+    const thread = getThread(testThread.db, testThread.thread.id)!;
+    const task: ThreadTimelineReadTask = {
+      afterTag: undefined,
+      context: pushContext(thread),
+      request,
+      threadId: thread.id,
+    };
+    const built: ThreadTimelineBuildProfile = JSON.parse(
+      await worker.run("test.timeline-profile", task, {
+        affinityKey: thread.id,
+      }),
+    );
+    return built;
+  };
+}
+
 describe("thread read worker pool", () => {
   it(
     "serves timeline reads and pushes from a worker byte-for-byte like inline",
@@ -164,7 +200,7 @@ describe("thread read worker pool", () => {
                 watchId: "watch-1",
               },
             ],
-            thread,
+            threadId: thread.id,
           };
           const pushed = async (readPool: DbReadPool) => {
             const result: ThreadTimelinePushResult = JSON.parse(
@@ -267,40 +303,57 @@ describe("thread read worker pool", () => {
           },
           ...["One", " two", " three"].map((delta) => messageDelta(delta)),
         ]);
-        const worker = createDbReadPool({
-          createHandlers: createThreadReadHandlers,
-          databasePath: testThread.databasePath,
-          db: testThread.db,
-          execArgv: ["--conditions=source"],
-          size: 1,
-          workerUrl: new URL(
-            "../../fixtures/thread-read-profile-worker.ts",
-            import.meta.url,
-          ),
-        });
+        const worker = profileWorker(testThread);
         try {
-          const profile = async () => {
-            const thread = getThread(testThread.db, testThread.thread.id)!;
-            const task: ThreadTimelineReadTask = {
-              afterTag: undefined,
-              context: pushContext(thread),
-              request,
-              thread,
-            };
-            const built: ThreadTimelineBuildProfile = JSON.parse(
-              await worker.run("test.timeline-profile", task, {
-                affinityKey: thread.id,
-              }),
-            );
-            return built;
-          };
+          const profile = profileReader(testThread, worker);
           const initial = await profile();
           expect(initial.foldedEventCount).toBe(5);
           appendRows(testThread, [
             messageDelta(" four"),
             messageDelta(" five"),
           ]);
+          // A rewrite on another thread leaves this thread's caches alone.
+          bumpThreadEventRewriteGeneration(testThread.db, "thread-elsewhere");
           expect((await profile()).foldedEventCount).toBe(2);
+        } finally {
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "rebuilds in full when a rewrite lands after the task was queued",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        appendRows(testThread, [
+          { type: "turn/started", turnId: "turn-1" },
+          {
+            type: "item/started",
+            turnId: "turn-1",
+            itemId: "message-1",
+            itemKind: "agentMessage",
+            data: {
+              item: { type: "agentMessage", id: "message-1", text: "" },
+            },
+          },
+          ...["One", " two", " three"].map((delta) => messageDelta(delta)),
+        ]);
+        const worker = profileWorker(testThread);
+        try {
+          const profile = profileReader(testThread, worker);
+          expect((await profile()).foldedEventCount).toBe(5);
+          appendRows(testThread, [messageDelta(" four")]);
+          const busy = worker.run(
+            "test.sleep",
+            { ms: 500 },
+            { affinityKey: testThread.thread.id },
+          );
+          const queued = profile();
+          bumpThreadEventRewriteGeneration(testThread.db, testThread.thread.id);
+          await busy;
+          expect((await queued).foldedEventCount).toBe(6);
         } finally {
           await worker.close();
         }
