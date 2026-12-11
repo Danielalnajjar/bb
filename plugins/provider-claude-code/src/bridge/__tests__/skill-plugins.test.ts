@@ -199,6 +199,62 @@ describe("claude skill plugins", () => {
     expect(readlinkSync(currentLink)).toBe(skillsB);
   });
 
+  it("gives a cwd-filtered global root its own plugin and leaves global-skills-current on the full catalog", async () => {
+    const pluginsRoot = createClaudeSkillPluginsRoot(baseDir);
+    const hash = "f".repeat(64);
+    const skills = join(baseDir, "runtime", "global-skills", hash, "skills");
+    for (const name of ["demo", "other"]) {
+      mkdirSync(join(skills, name), { recursive: true });
+      writeFileSync(
+        join(skills, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${name}\n---\n`,
+      );
+    }
+    const root = { id: `global-skills:${hash}`, path: skills };
+    const claudeDir = join(baseDir, "home", ".claude");
+    const vendoring = join(baseDir, "vendoring");
+    mkdirSync(join(vendoring, ".git"), { recursive: true });
+    mkdirSync(join(vendoring, ".claude", "skills", "demo"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(vendoring, ".claude", "skills", "demo", "SKILL.md"),
+      readFileSync(join(skills, "demo", "SKILL.md")),
+    );
+    const plain = join(baseDir, "plain");
+    mkdirSync(join(plain, ".git"), { recursive: true });
+
+    const [filtered] = await filterClaudeSkillRoots({
+      roots: [root],
+      cwd: vendoring,
+      pluginsRoot,
+      claudeDir,
+    });
+    const [unfiltered] = await filterClaudeSkillRoots({
+      roots: [root],
+      cwd: plain,
+      pluginsRoot,
+      claudeDir,
+    });
+    expect(unfiltered).toEqual(root);
+    expect(filtered?.path).not.toBe(skills);
+
+    const sharedPath = ensureClaudeSkillPlugin({ pluginsRoot, root });
+    const filteredPath = ensureClaudeSkillPlugin({
+      pluginsRoot,
+      root: filtered!,
+    });
+    expect(filteredPath).not.toBe(sharedPath);
+    expect(readlinkSync(join(pluginsRoot, "global-skills-current"))).toBe(
+      skills,
+    );
+    expect(readdirSync(join(sharedPath, "skills")).sort()).toEqual([
+      "demo",
+      "other",
+    ]);
+    expect(readdirSync(join(filteredPath, "skills"))).toEqual(["other"]);
+  });
+
   it("swaps global-skills-current atomically without a missing-symlink gap under concurrent readers and writers", async () => {
     const pluginsRoot = createClaudeSkillPluginsRoot(baseDir);
     const hashA = "d".repeat(64);
