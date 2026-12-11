@@ -30,6 +30,10 @@ import {
   startWalCheckpointer,
 } from "@bb/db";
 import { initDb } from "./db.js";
+import {
+  createThreadReadPool,
+  threadReadPoolSize,
+} from "./thread-read-pool.js";
 import { createApp } from "./server.js";
 import { PendingInteractionLifecycle } from "./services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "./services/machine-auth.js";
@@ -200,6 +204,12 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
   const hub = new NotificationHub();
   const walCheckpointer = startWalCheckpointer({ logger });
   walCheckpointer.attach(db.$client);
+  const readPool = createThreadReadPool({
+    databasePath: serverConfig.databasePath,
+    db,
+    logger,
+    size: threadReadPoolSize(),
+  });
   const watchInterests = new WatchInterestCoordinator({ db, hub });
   notifyThreadsOfWorkEnvironmentChanges({ db, hub });
   const sharedPorts = new HostSharedPortCoordinator({ db, hub });
@@ -424,6 +434,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       pluginHostArtifacts,
       projectSkillIndexes,
       providerLiveCommands,
+      readPool,
       aiServices,
       skillTreeRegistry,
       telemetry,
@@ -663,6 +674,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
         });
       });
       await closeWebSockets();
+      await readPool.close();
       await closeServer;
       await telemetry.stop();
       await walCheckpointer.stop();

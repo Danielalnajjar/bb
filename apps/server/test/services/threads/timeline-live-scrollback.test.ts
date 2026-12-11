@@ -13,10 +13,8 @@ import {
   isThreadTimelineDelta,
   timelineRowChildren,
 } from "@bb/server-contract";
-import {
-  createThreadTimelineWindows,
-  type ThreadTimelineWindowRequest,
-} from "../../../src/services/threads/thread-timeline-windows.js";
+import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
+import { createTestThreadTimelineWindows } from "../../helpers/thread-timeline-windows.js";
 import { seedEvent, seedThreadFixture } from "../../helpers/seed.js";
 import { withTestHarness } from "../../helpers/test-app.js";
 
@@ -125,9 +123,9 @@ describe("live timeline scrollback", () => {
         data: { clientRequestId: requestId },
       });
 
-      const windows = createThreadTimelineWindows(harness.deps);
-      const read = (page: ThreadTimelineWindowRequest["page"]) => {
-        const result = windows.read(
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      const read = async (page: ThreadTimelineWindowRequest["page"]) => {
+        const result = await windows.read(
           thread,
           {
             deferContent: true,
@@ -141,10 +139,14 @@ describe("live timeline scrollback", () => {
         return result;
       };
       const latestPage = { kind: "latest", segmentLimit: 1 } as const;
-      const latest = read(latestPage);
+      const latest = await read(latestPage);
       const beforeCursor = latest.timelinePage.olderCursor;
       if (beforeCursor === null) throw new Error("Expected an older page");
-      const older = read({ kind: "older", segmentLimit: 1, beforeCursor });
+      const older = await read({
+        kind: "older",
+        segmentLimit: 1,
+        beforeCursor,
+      });
       const delegation = older.rows.find(
         (row) => row.kind === "work" && row.workKind === "delegation",
       );
@@ -162,7 +164,7 @@ describe("live timeline scrollback", () => {
       };
 
       appendOutput(8, "\nreview still running\n");
-      const updated = read(latestPage);
+      const updated = await read(latestPage);
       const merged = mergeLoadedTimelineWithLatest({
         current,
         latestTimeline: updated,

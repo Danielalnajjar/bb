@@ -14,6 +14,7 @@ import {
   upsertHost,
   type DbConnection,
   getOwnerUserId,
+  upsertThreadConversationOutlineRecord,
 } from "@bb/db";
 import { createMigratedConnection, listEvents } from "@bb/db/testing";
 import {
@@ -451,6 +452,8 @@ describe("timeline context-clear epochs", () => {
     ).toEqual(["Earlier task", "Fresh task"]);
     expect(
       loadThreadConversationOutline(db, thread, {
+        materialize: (record) =>
+          upsertThreadConversationOutlineRecord(db, record),
         ...outlineOptions,
         outlineSequence: 4,
       }).items.map((item) => item.preview),

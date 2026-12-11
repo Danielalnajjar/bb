@@ -11,6 +11,7 @@ import {
   getLatestStoredConversationOutlineSequence,
   getLatestThreadSequence,
   getOwnerUserId,
+  upsertThreadConversationOutlineRecord,
 } from "@bb/db";
 import {
   buildThreadConversationOutline,
@@ -205,6 +206,8 @@ function load(
 ) {
   const threadId = testThread.thread.id;
   return loadThreadConversationOutline(testThread.db, testThread.thread, {
+    materialize: (record) =>
+      upsertThreadConversationOutlineRecord(testThread.db, record),
     completedTurnDisplay,
     includeClearedContextHistory: false,
     maxSeq: getLatestThreadSequence(testThread.db, { threadId }),

@@ -6,7 +6,6 @@ import {
   timelineRowChildren,
   type TimelineRow,
 } from "@bb/server-contract";
-import { createThreadTimelineWindows } from "../../../src/services/threads/thread-timeline-windows.js";
 import { timelineRowsJsonBytes } from "../../../src/services/threads/timeline-content-pagination.js";
 import {
   createTestAppHarness,
@@ -14,8 +13,9 @@ import {
 } from "../../helpers/test-app.js";
 import {
   appendRows,
-  withTestThread,
+  withAsyncTestThread,
 } from "../../helpers/timeline-cache-fixture.js";
+import { createTestThreadTimelineWindows } from "../../helpers/thread-timeline-windows.js";
 
 let harness: TestAppHarness;
 
@@ -63,8 +63,8 @@ function hasNestedRows(rows: readonly TimelineRow[]): boolean {
 }
 
 describe("timeline content pagination byte accounting", () => {
-  it("counts nested rows exactly as their serialized UTF-8 bytes", () => {
-    withTestThread((testThread) => {
+  it("counts nested rows exactly as their serialized UTF-8 bytes", async () => {
+    await withAsyncTestThread(async (testThread) => {
       const { db, thread } = testThread;
       appendRows(testThread, [
         { type: "turn/started", turnId: "turn-1" },
@@ -77,7 +77,7 @@ describe("timeline content pagination byte accounting", () => {
           data: { status: "completed" },
         },
       ]);
-      const response = createThreadTimelineWindows({
+      const response = await createTestThreadTimelineWindows({
         ...harness.deps,
         db,
       }).read(

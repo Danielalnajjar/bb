@@ -1,5 +1,5 @@
 import type { CustomProviderModel } from "@bb/config/bb-app-managed-config";
-import type { DbConnection, WalCheckpointer } from "@bb/db";
+import type { DbConnection, DbReadPool, WalCheckpointer } from "@bb/db";
 import type { FeatureFlags, ProviderNativeSkillRoots } from "@bb/domain";
 import type { Logger } from "@bb/logger";
 import type { PendingInteractionLifecycle } from "./services/interactions/pending-interactions.js";
@@ -55,6 +55,7 @@ export interface AppDeps {
   providerRegistry: ProviderRegistryService;
   pluginHostArtifacts: PluginHostArtifactRegistry;
   projectSkillIndexes: ProjectSkillIndexCache;
+  readPool: DbReadPool;
   providerLiveCommands: ProviderLiveCommandsCache;
   aiServices: AiServiceRegistry;
   skillTreeRegistry: SkillTreeRegistry;

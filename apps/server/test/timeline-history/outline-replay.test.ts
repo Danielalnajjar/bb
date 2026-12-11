@@ -8,6 +8,7 @@ import {
   advanceThreadPruning,
   getLatestStoredConversationOutlineSequence,
   getLatestThreadSequence,
+  upsertThreadConversationOutlineRecord,
 } from "@bb/db";
 import {
   buildThreadConversationOutline,
@@ -111,6 +112,8 @@ function replayThread(sourcePath: string, sourceThreadId: string): string[] {
       const db = connections[current];
       const maxSeq = getLatestThreadSequence(db, { threadId });
       const incremental = loadThreadConversationOutline(db, thread, {
+        materialize: (record) =>
+          upsertThreadConversationOutlineRecord(db, record),
         ...OPTIONS,
         maxSeq,
         outlineSequence: getLatestStoredConversationOutlineSequence(db, {

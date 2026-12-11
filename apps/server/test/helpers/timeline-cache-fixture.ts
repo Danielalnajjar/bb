@@ -25,6 +25,7 @@ export type Random = () => number;
 
 export interface TestThread {
   coldDb: DbConnection;
+  databasePath: string;
   db: DbConnection;
   projectId: string;
   thread: Thread;
@@ -53,12 +54,17 @@ function readMigratedImage(): Buffer {
   return migratedImage;
 }
 
-export function withTestThread(run: (testThread: TestThread) => void): void {
+function openTestThread(): { close(): void; testThread: TestThread } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bb-timeline-cache-"));
   const file = path.join(dir, "bb.db");
   fs.writeFileSync(file, readMigratedImage());
   const db = createConnection(file);
   const coldDb = createConnection(file);
+  const close = () => {
+    coldDb.$client.close();
+    db.$client.close();
+    fs.rmSync(dir, { force: true, recursive: true });
+  };
   try {
     const host = upsertHost(db, noopNotifier, { name: "timeline-cache-host" });
     const { project } = createProject(db, noopNotifier, {
@@ -71,11 +77,39 @@ export function withTestThread(run: (testThread: TestThread) => void): void {
       providerId: "codex",
       status: "active",
     });
-    run({ coldDb, db, projectId: project.id, thread });
+    return {
+      close,
+      testThread: {
+        coldDb,
+        databasePath: file,
+        db,
+        projectId: project.id,
+        thread,
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export function withTestThread(run: (testThread: TestThread) => void): void {
+  const opened = openTestThread();
+  try {
+    run(opened.testThread);
   } finally {
-    coldDb.$client.close();
-    db.$client.close();
-    fs.rmSync(dir, { force: true, recursive: true });
+    opened.close();
+  }
+}
+
+export async function withAsyncTestThread(
+  run: (testThread: TestThread) => Promise<void>,
+): Promise<void> {
+  const opened = openTestThread();
+  try {
+    await run(opened.testThread);
+  } finally {
+    opened.close();
   }
 }
 

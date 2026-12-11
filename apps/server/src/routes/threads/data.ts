@@ -3,9 +3,8 @@ import {
   getDatabaseDataVersion,
   getThreadPluginMetadata,
   patchThreadPluginMetadata,
-  getLatestThreadSequence,
-  getLatestStoredConversationOutlineSequence,
   listQueuedThreadMessages,
+  readThreadEventRewriteGenerations,
 } from "@bb/db";
 import type { Hono } from "hono";
 import {
@@ -21,7 +20,6 @@ import {
   THREAD_TIMELINE_ANCHOR_PAIR_MESSAGE,
   typedRoutes,
   type PublicApiSchema,
-  type ThreadConversationOutlineResponse,
   type ThreadTimelineQuery,
 } from "@bb/server-contract";
 import type { AppDeps } from "../../types.js";
@@ -38,13 +36,16 @@ import {
   resolveThreadHeadStateOptions,
 } from "../../services/threads/thread-head-state.js";
 import {
-  buildThreadConversationOutlineProjectionKey,
-  getThreadMessage,
   buildTimelineTurnSummaryDetails,
-  loadThreadConversationOutline,
   THREAD_TIMELINE_DEFAULT_SEGMENT_LIMIT,
   THREAD_TIMELINE_SEGMENT_LIMIT_MAX,
 } from "../../services/threads/timeline.js";
+import { runThreadRead } from "../../services/threads/thread-reads.js";
+import type {
+  ThreadConversationOutlineReadTask,
+  ThreadConversationRowsContext,
+  ThreadMessageReadTask,
+} from "../../services/threads/thread-read-tasks.js";
 import type {
   ThreadTimelinePageKind,
   ThreadTimelinePageRequest,
@@ -72,7 +73,6 @@ import {
   THREAD_STORAGE_PATH_LIST_INCLUDE_HIDDEN,
 } from "../path-list-policy.js";
 import { parseFileListLimit } from "../file-list-query.js";
-import { createThreadDerivedCache } from "../../services/threads/thread-derived-cache.js";
 import { toThreadResponseFromThread } from "../../services/threads/thread-runtime-display.js";
 
 const THREAD_WAIT_MAX_MS = 60_000;
@@ -156,14 +156,9 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
   });
   const routes = publicApiRoutes.threads;
   const timelineWindows = createThreadTimelineWindows(deps);
-  const conversationOutlineCache = createThreadDerivedCache<
-    ThreadConversationOutlineResponse["items"]
-  >({ maxEntries: 128, bytes: null });
-  const resolveConversationRowsOptions = (thread: Thread) => {
-    const providerDisplayName = resolveThreadProviderDisplayName(
-      deps,
-      thread.providerId,
-    );
+  const resolveConversationRowsContext = (
+    thread: Thread,
+  ): ThreadConversationRowsContext => {
     const settings = getAppSettings(deps.db);
     return {
       completedTurnDisplay: resolveThreadCompletedTurnDisplay(
@@ -171,9 +166,13 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
         settings,
         thread.providerId,
       ),
+      generations: readThreadEventRewriteGenerations(thread.id),
       includeClearedContextHistory: settings.keepHistoryAfterContextClear,
-      maxSeq: getLatestThreadSequence(deps.db, { threadId: thread.id }),
-      ...(providerDisplayName === undefined ? {} : { providerDisplayName }),
+      providerDisplayName: resolveThreadProviderDisplayName(
+        deps,
+        thread.providerId,
+      ),
+      writerDataVersion: getDatabaseDataVersion(deps.db),
     };
   };
 
@@ -239,57 +238,37 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
-  get(routes.timeline, (context, query) => {
+  get(routes.timeline, async (context, query) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
-    return context.json(
-      timelineWindows.read(
-        thread,
-        {
-          deferContent: query.deferContent === "true",
-          includeNestedRows: query.includeNestedRows === "true",
-          page: parseThreadTimelinePage(query),
-        },
-        query.afterTag,
-      ),
+    const json = await timelineWindows.read(
+      thread,
+      {
+        deferContent: query.deferContent === "true",
+        includeNestedRows: query.includeNestedRows === "true",
+        page: parseThreadTimelinePage(query),
+      },
+      query.afterTag,
     );
+    return context.body(json, 200, { "content-type": "application/json" });
   });
 
-  get(routes.conversationOutline, (context, query) => {
+  get(routes.conversationOutline, async (context, query) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
-    const selectItems = (items: ThreadConversationOutlineResponse["items"]) =>
-      query.role === undefined
-        ? items
-        : items.filter((item) => item.role === query.role);
-
-    const outlineSequence = getLatestStoredConversationOutlineSequence(
-      deps.db,
-      { threadId: thread.id },
+    const task: ThreadConversationOutlineReadTask = {
+      context: resolveConversationRowsContext(thread),
+      role: query.role,
+      thread,
+    };
+    const json = await runThreadRead(
+      deps,
+      "conversation-outline.read",
+      task,
+      thread.id,
     );
-    const outlineOptions = resolveConversationRowsOptions(thread);
-    const { maxSeq } = outlineOptions;
-    const items = conversationOutlineCache.getOrBuild({
-      slot: thread.id,
-      threadId: thread.id,
-      revision: JSON.stringify([
-        getDatabaseDataVersion(deps.db),
-        buildThreadConversationOutlineProjectionKey(
-          thread,
-          outlineSequence,
-          outlineOptions,
-        ),
-      ]),
-      build: () => ({
-        expiresAt: null,
-        value: loadThreadConversationOutline(deps.db, thread, {
-          ...outlineOptions,
-          outlineSequence,
-        }).items,
-      }),
-    });
-    return context.json({ items: selectItems(items), maxSeq });
+    return context.body(json, 200, { "content-type": "application/json" });
   });
 
-  get(routes.message, (context, query) => {
+  get(routes.message, async (context, query) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
     const seq = context.req.param("seq");
     if (!/^\d+$/.test(seq)) {
@@ -299,14 +278,18 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
         "Message seq must be a non-negative integer",
       );
     }
-    return context.json(
-      getThreadMessage(deps.db, thread, {
-        ...resolveConversationRowsOptions(thread),
-        seq: parseInteger(seq, "seq"),
-        before: parseOptionalInteger(query.before, "before") ?? 0,
-        after: parseOptionalInteger(query.after, "after") ?? 0,
-      }),
-    );
+    const messageSeq = parseInteger(seq, "seq");
+    const before = parseOptionalInteger(query.before, "before") ?? 0;
+    const after = parseOptionalInteger(query.after, "after") ?? 0;
+    const task: ThreadMessageReadTask = {
+      after,
+      before,
+      context: resolveConversationRowsContext(thread),
+      seq: messageSeq,
+      thread,
+    };
+    const json = await runThreadRead(deps, "message.read", task, thread.id);
+    return context.body(json, 200, { "content-type": "application/json" });
   });
 
   get(routes.timelineTurnSummaryDetails, (context, query) => {

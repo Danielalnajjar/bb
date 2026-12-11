@@ -28,6 +28,7 @@ import {
 import { defaultFeatureFlags } from "@bb/domain";
 import { createMigratedConnection } from "@bb/db/testing";
 import { createApp } from "../../src/server.js";
+import { createThreadReadPool } from "../../src/thread-read-pool.js";
 import { PendingInteractionLifecycle } from "../../src/services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "../../src/services/machine-auth.js";
 import { createThreadTokens } from "../../src/services/threads/thread-tokens.js";
@@ -371,6 +372,12 @@ export async function createTestAppHarness(
     },
   });
   const walCheckpointer = startWalCheckpointer({ logger });
+  const readPool = createThreadReadPool({
+    databasePath: ":memory:",
+    db,
+    logger,
+    size: 0,
+  });
   const deps: ServerAppDeps = {
     access: createAccessService({
       db,
@@ -406,6 +413,7 @@ export async function createTestAppHarness(
     providerLiveCommands: createProviderLiveCommandsCache(
       liveCommandsClock === undefined ? {} : { now: liveCommandsClock },
     ),
+    readPool,
     aiServices,
     skillTreeRegistry,
     telemetry,
@@ -421,6 +429,7 @@ export async function createTestAppHarness(
     clearAllThreadProvisionSchedules();
     setPluginEnvironmentProviderBridge(undefined);
     await pluginService.stop();
+    await readPool.close();
     await walCheckpointer.stop();
   };
 

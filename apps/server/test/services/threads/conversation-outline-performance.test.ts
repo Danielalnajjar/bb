@@ -13,6 +13,7 @@ import {
   upsertHost,
   type SlowDbQueryLogFields,
   getOwnerUserId,
+  upsertThreadConversationOutlineRecord,
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import { eq } from "drizzle-orm";
@@ -109,6 +110,8 @@ describe("thread conversation outline performance", () => {
       threadId: thread.id,
     });
     const first = loadThreadConversationOutline(db, thread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 1,
@@ -117,6 +120,8 @@ describe("thread conversation outline performance", () => {
     queries.length = 0;
 
     const second = loadThreadConversationOutline(db, thread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 2,
@@ -150,6 +155,8 @@ describe("thread conversation outline performance", () => {
       },
     ]);
     loadThreadConversationOutline(db, thread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 1,
@@ -166,6 +173,8 @@ describe("thread conversation outline performance", () => {
     queries.length = 0;
 
     loadThreadConversationOutline(db, renamedThread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 1,
@@ -185,6 +194,8 @@ describe("thread conversation outline performance", () => {
     queries.length = 0;
 
     const rewound = loadThreadConversationOutline(db, renamedThread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 0,
@@ -214,6 +225,8 @@ describe("thread conversation outline performance", () => {
     ]);
 
     loadThreadConversationOutline(db, thread, {
+      materialize: (record) =>
+        upsertThreadConversationOutlineRecord(db, record),
       completedTurnDisplay: "collapse",
       includeClearedContextHistory: false,
       maxSeq: 1,

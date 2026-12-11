@@ -13,18 +13,15 @@ import {
   getThread,
   getThreadSectionById,
   listThreadMentionRowsByIds,
-  listThreadsWithPendingInteractionState,
   markThreadDeleted,
   listThreadDeletionTree,
   listPluginThreadMetadata,
   listThreadAncestors,
   listThreadDescendants,
-  searchThreadsWithPendingInteractionState,
   updateThread,
-  type ThreadSearchResultGroup as DbThreadSearchResultGroup,
   type UpdateThreadInput,
 } from "@bb/db";
-import type { Environment, Thread, ThreadListEntry } from "@bb/domain";
+import type { Environment, Thread } from "@bb/domain";
 import { toEnvironmentResponse } from "../../services/environments/environment-response.js";
 import {
   threadIncludeOptionSchema,
@@ -40,7 +37,6 @@ import {
   type ThreadDescendantsListResponse,
   type ThreadCascadeListResponse,
   type ThreadRunningResponse,
-  type ThreadSearchResponse,
   type ThreadWithIncludesResponse,
   type PublicApiSchema,
   type ResolveThreadMentionsResponse,
@@ -70,9 +66,15 @@ import {
 } from "../../request-context.js";
 import { requireChildThreadsConfirmation } from "../../services/threads/child-thread-confirmation.js";
 import {
+  readThreadListDisplayState,
   toThreadListEntryResponses,
   toThreadResponseFromThread,
 } from "../../services/threads/thread-runtime-display.js";
+import { runThreadRead } from "../../services/threads/thread-reads.js";
+import type {
+  ThreadListReadTask,
+  ThreadSearchReadTask,
+} from "../../services/threads/thread-read-tasks.js";
 import { assertValidParentThread } from "../../services/threads/thread-parent.js";
 import { handleThreadOwnershipChange } from "../../services/threads/thread-ownership.js";
 import { applyThreadExecutionOverride } from "../../services/threads/thread-execution-override.js";
@@ -93,17 +95,6 @@ function parseThreadIncludes(query: ThreadGetQuery): Set<ThreadIncludeOption> {
 interface BuildThreadResponseArgs {
   includes: Set<ThreadIncludeOption>;
   thread: Thread;
-}
-
-type ThreadSearchResultGroupResponse = ThreadSearchResponse["active"];
-
-interface BuildThreadSearchGroupResponseArgs {
-  group: DbThreadSearchResultGroup;
-}
-
-interface BuildThreadSearchResponseArgs {
-  active: DbThreadSearchResultGroup;
-  archived: DbThreadSearchResultGroup;
 }
 
 function resolveIncludedThreadEnvironment(
@@ -198,45 +189,16 @@ function requireThreadSection(
   }
 }
 
-function buildThreadSearchGroupResponse(
-  deps: AppDeps,
-  args: BuildThreadSearchGroupResponseArgs,
-): ThreadSearchResultGroupResponse {
-  const threadEntries = toThreadListEntryResponses(deps, {
-    threads: args.group.results.map((result) => result.thread),
-  });
-  const threadEntriesById = new Map(
-    threadEntries.map((thread) => [thread.id, thread]),
-  );
-
-  return {
-    total: args.group.total,
-    totalCapped: args.group.totalCapped,
-    results: args.group.results.flatMap((result) => {
-      const thread = threadEntriesById.get(result.thread.id);
-      if (thread === undefined) {
-        return [];
-      }
-      return [{ thread, matches: result.matches }];
-    }),
-  };
-}
-
-function buildThreadSearchResponse(
-  deps: AppDeps,
-  args: BuildThreadSearchResponseArgs,
-): ThreadSearchResponse {
-  return {
-    active: buildThreadSearchGroupResponse(deps, { group: args.active }),
-    archived: buildThreadSearchGroupResponse(deps, { group: args.archived }),
-  };
-}
-
 export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
   const { get, post, patch, del } = typedRoutes<PublicApiSchema>(app, {
     onValidationError: (msg) => new ApiError(400, "invalid_request", msg),
   });
   const routes = publicApiRoutes.threads;
+  let threadReadCount = 0;
+  const nextThreadReadAffinityKey = (): string => {
+    threadReadCount = (threadReadCount + 1) % 1024;
+    return `threads:${threadReadCount}`;
+  };
 
   get(routes.count, (context, query) => {
     if (query.projectId) {
@@ -321,7 +283,7 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     });
   });
 
-  get(routes.list, (context, query) => {
+  get(routes.list, async (context, query) => {
     const { limit, offset } = parsePaginationQuery({
       limit: query.limit,
       offset: query.offset,
@@ -339,33 +301,48 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     if (query.sectionId) {
       requireThreadSection(deps, query.sectionId);
     }
-    const threads = listThreadsWithPendingInteractionState(deps.db, {
-      ...(query.projectId ? { projectId: query.projectId } : {}),
-      ...(query.environmentId ? { environmentId: query.environmentId } : {}),
-      ...(query.hostId ? { hostId: query.hostId } : {}),
-      ...(query.parentThreadId ? { parentThreadId: query.parentThreadId } : {}),
-      ...(query.sourceThreadId ? { sourceThreadId: query.sourceThreadId } : {}),
-      ...(query.sectionId ? { sectionId: query.sectionId } : {}),
-      ...(query.unsectioned === "true" ? { unsectioned: true } : {}),
-      ...(query.originKind ? { originKind: query.originKind } : {}),
-      ...(query.originPluginId ? { originPluginId: query.originPluginId } : {}),
-      ...(query.threadIds === undefined
-        ? {}
-        : { threadIds: parseThreadListThreadIds(query.threadIds) }),
-      includeHidden: query.includeHidden === "true",
-      archived:
-        query.archived === undefined ? undefined : query.archived === "true",
-      hasParent:
-        query.hasParent === undefined ? undefined : query.hasParent === "true",
-      ...(limit !== undefined ? { limit } : {}),
-      ...(offset !== undefined ? { offset } : {}),
-    });
-    return context.json(
-      toThreadListEntryResponses(deps, { threads }) satisfies ThreadListEntry[],
+    const task: ThreadListReadTask = {
+      display: readThreadListDisplayState(deps),
+      options: {
+        ...(query.projectId ? { projectId: query.projectId } : {}),
+        ...(query.environmentId ? { environmentId: query.environmentId } : {}),
+        ...(query.hostId ? { hostId: query.hostId } : {}),
+        ...(query.parentThreadId
+          ? { parentThreadId: query.parentThreadId }
+          : {}),
+        ...(query.sourceThreadId
+          ? { sourceThreadId: query.sourceThreadId }
+          : {}),
+        ...(query.sectionId ? { sectionId: query.sectionId } : {}),
+        ...(query.unsectioned === "true" ? { unsectioned: true } : {}),
+        ...(query.originKind ? { originKind: query.originKind } : {}),
+        ...(query.originPluginId
+          ? { originPluginId: query.originPluginId }
+          : {}),
+        ...(query.threadIds === undefined
+          ? {}
+          : { threadIds: parseThreadListThreadIds(query.threadIds) }),
+        includeHidden: query.includeHidden === "true",
+        archived:
+          query.archived === undefined ? undefined : query.archived === "true",
+        hasParent:
+          query.hasParent === undefined
+            ? undefined
+            : query.hasParent === "true",
+        ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+      },
+    };
+    const json = await runThreadRead(
+      deps,
+      "threads.list",
+      task,
+      nextThreadReadAffinityKey(),
     );
+    return context.body(json, 200, { "content-type": "application/json" });
   });
 
-  get(routes.search, (context, query) => {
+  get(routes.search, async (context, query) => {
     const searchQuery = query.query.trim();
     if (countNonWhitespaceChars(searchQuery) < 2) {
       throw new ApiError(
@@ -374,15 +351,18 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
         "query must contain at least two non-whitespace characters",
       );
     }
-    const limitPerGroup = parseSearchLimitPerGroup(query.limitPerGroup);
-    return context.json(
-      buildThreadSearchResponse(deps, {
-        ...searchThreadsWithPendingInteractionState(deps.db, {
-          query: searchQuery,
-          limitPerGroup,
-        }),
-      }) satisfies ThreadSearchResponse,
+    const task: ThreadSearchReadTask = {
+      display: readThreadListDisplayState(deps),
+      limitPerGroup: parseSearchLimitPerGroup(query.limitPerGroup),
+      query: searchQuery,
+    };
+    const json = await runThreadRead(
+      deps,
+      "threads.search",
+      task,
+      nextThreadReadAffinityKey(),
     );
+    return context.body(json, 200, { "content-type": "application/json" });
   });
 
   post(routes.resolveMentions, (context, payload) => {

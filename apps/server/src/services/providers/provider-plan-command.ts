@@ -1,9 +1,19 @@
-import type { PromptInput, ProviderComposerCommand } from "@bb/domain";
+import type {
+  PromptInput,
+  ProviderComposerCommand,
+  ProviderInfo,
+} from "@bb/domain";
 import { ApiError } from "../../errors.js";
 import type { ProviderRegistryService } from "./provider-registry.js";
 
+export interface ProviderComposerActionsSource {
+  get(providerId: string): {
+    info: Pick<ProviderInfo, "composerActions">;
+  } | null;
+}
+
 export function resolveProviderPlanCommand(
-  registry: ProviderRegistryService,
+  registry: ProviderComposerActionsSource,
   providerId: string,
 ): ProviderComposerCommand | null {
   const action = registry
