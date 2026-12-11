@@ -8,10 +8,10 @@ import {
   createQueuedThreadMessage,
   createQueuedThreadMessageInTransaction,
   deleteClaimedQueuedThreadMessageBatchInTransaction,
+  deleteArchivedThreadQueuedMessages,
   deleteCoalescedQueuedThreadMessageInTransaction,
   deleteQueuedRetriesForThreadEventSuffixInTransaction,
   deleteQueuedThreadMessage,
-  deleteQueuedThreadMessagesForThread,
   getFirstUnclaimedQueuedRetry,
   getPendingCoalescedQueuedThreadMessage,
   getQueuedThreadMessage,
@@ -588,12 +588,19 @@ export const QUEUED_THREAD_MESSAGES_COST_CASES: readonly QueryCostCase[] = [
       deleteQueuedThreadMessage(db, noopNotifier, fixture.queuedMessageId),
   },
   {
-    name: `${QUEUED}#deleteQueuedThreadMessagesForThread`,
+    name: `${QUEUED}#deleteArchivedThreadQueuedMessages`,
     prepare: (db, fixture) => {
       fillQueues(db, fixture);
+      db.update(threads)
+        .set({ archivedAt: 1 })
+        .where(inArray(threads.id, [fixture.threadId]))
+        .run();
     },
     run: (db, fixture) =>
-      deleteQueuedThreadMessagesForThread(db, noopNotifier, fixture.threadId),
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: 1,
+        threadId: fixture.threadId,
+      }),
   },
   {
     name: `${QUEUED}#createQueuedThreadMessage`,
