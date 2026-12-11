@@ -73,12 +73,16 @@ import {
   type CodexMacOsPermissionRequest,
 } from "../interactive-requests.js";
 import {
+  CODEX_AUTO_COMPACT_OPTION_ID,
   CODEX_DAYBREAK_OPTION_ID,
+  codexAutoCompactOption,
   codexDaybreakOption,
   cyberProgramForTurn,
+  parseCodexAutoCompactSelection,
   parseModelCatalog,
   type CodexCyberProgram,
   type CodexModelCatalog,
+  type CodexSessionOption,
 } from "../models.js";
 import { resolveCodexMcpElicitationAppIcon } from "../mcp-elicitation-host.js";
 import { macOsPermissionPresentation } from "../presentation.js";
@@ -515,6 +519,7 @@ interface CodexBridgeSession {
 }
 
 const sessionsByBbThreadId = new Map<string, CodexBridgeSession>();
+const autoCompactLimitsByBbThreadId = new Map<string, number | null>();
 const maintenanceConnections = new Set<CodexAppServerConnection>();
 let sessionSerialCounter = 0;
 let configuredSkillExtraRoots: string[] | null = null;
@@ -595,6 +600,23 @@ function decodeCodexOptions(
   };
 }
 
+function applyAutoCompactTokenLimit(
+  bbThreadId: string,
+  options: BridgeExecutionOptions,
+  decoded: DecodedCodexOptions,
+): void {
+  const requested = parseCodexAutoCompactSelection(
+    options.sessionOptions?.[CODEX_AUTO_COMPACT_OPTION_ID],
+  );
+  if (requested !== undefined) {
+    autoCompactLimitsByBbThreadId.set(bbThreadId, requested);
+  }
+  const limit = autoCompactLimitsByBbThreadId.get(bbThreadId) ?? null;
+  if (limit !== null) {
+    decoded.sessionOptions.autoCompactTokenLimit = limit;
+  }
+}
+
 function requestedDaybreak(options: BridgeExecutionOptions): boolean | null {
   const requested = options.sessionOptions?.[CODEX_DAYBREAK_OPTION_ID];
   return typeof requested === "boolean" ? requested : null;
@@ -617,6 +639,7 @@ function constructionSignature(
   return JSON.stringify({
     cwd,
     reasoningLevel: sessionOptions.reasoningLevel ?? null,
+    autoCompactTokenLimit: sessionOptions.autoCompactTokenLimit ?? null,
     memoryEnabled: sessionOptions.memoryEnabled ?? null,
     providerSubagentsEnabled: sessionOptions.providerSubagentsEnabled ?? null,
     envHash,
@@ -1227,16 +1250,24 @@ function loadSessionModelCatalog(
   );
 }
 
-function publishDaybreakState(
+function publishSessionOptionsState(
   session: CodexBridgeSession,
   catalog: CodexModelCatalog | null,
 ): void {
-  if (session.closing || catalog === null || !catalog.daybreakAvailable) {
+  const options: CodexSessionOption[] = [];
+  if (catalog !== null && catalog.daybreakAvailable) {
+    options.push(codexDaybreakOption(session.daybreakEnabled ?? false));
+  }
+  const autoCompactLimit = autoCompactLimitsByBbThreadId.get(
+    session.bbThreadId,
+  );
+  if (autoCompactLimit !== undefined) {
+    options.push(codexAutoCompactOption(autoCompactLimit));
+  }
+  if (session.closing || options.length === 0) {
     return;
   }
-  const payload = {
-    options: [codexDaybreakOption(session.daybreakEnabled ?? false)],
-  };
+  const payload = { options };
   const serialized = JSON.stringify(payload);
   if (session.publishedSessionOptions === serialized) {
     return;
@@ -1293,7 +1324,7 @@ async function resolveTurnCyberAccessProgram(
     return null;
   }
   const catalog = await session.modelCatalog;
-  publishDaybreakState(session, catalog);
+  publishSessionOptionsState(session, catalog);
   const model = decoded.sessionOptions.model;
   if (catalog === null || !catalog.daybreakAvailable || model === undefined) {
     return null;
@@ -1367,6 +1398,7 @@ async function constructThreadSession(
 ): Promise<ConstructedCodexSession> {
   const existing = sessionsByBbThreadId.get(args.threadId);
   const decoded = decodeCodexOptions(args.options);
+  applyAutoCompactTokenLimit(args.threadId, args.options, decoded);
   sessionSerialCounter += 1;
   const serial = sessionSerialCounter;
   const translator = createCodexEventTranslator({
@@ -1647,7 +1679,7 @@ async function constructThreadSession(
           },
         ]);
       }
-      publishDaybreakState(session, catalog);
+      publishSessionOptionsState(session, catalog);
     });
     return { session, codexThreadId };
   } catch (error) {
@@ -1911,6 +1943,7 @@ async function requireLiveSessionForTurn(
   }
 
   const decoded = decodeCodexOptions(params.options);
+  applyAutoCompactTokenLimit(params.threadId, params.options, decoded);
   const turnEnvVars = decoded.sessionOptions.envVars ?? {};
   const signature = constructionSignature(
     session.construction.cwd,
