@@ -297,6 +297,7 @@ const isStorageEntry = (name: string) =>
 const FINISHED_ENTRY_CLEANUP_RETENTION_MS = 10 * 60_000;
 const plural = (count: number, noun: string) =>
   `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;
+class StorageUntracked extends Error {}
 class StorageLocationUnavailable extends Error {
   constructor() {
     super(
@@ -440,7 +441,9 @@ export function createStorage(
     lifecycle.signal.throwIfAborted();
     const host = await bb.sdk.hosts.get({ hostId });
     if (host.type !== "persistent")
-      throw new Error("Storage is only tracked for persistent machines");
+      throw new StorageUntracked(
+        "Storage is only tracked for persistent machines",
+      );
     if (online && host.status !== "connected")
       throw new Error("The machine must be online");
   }
@@ -1588,20 +1591,28 @@ export function createStorage(
     return hosts();
   }
   async function clearThread({ threadId }: { threadId: string }) {
-    return clearThreadStorage(threadId, null);
+    await clearThreadStorage(threadId, null);
+    return { ok: true as const };
   }
   async function clearThreadStorage(
     threadId: string,
     archivedAt: number | null,
     started?: () => void,
-  ) {
+  ): Promise<"cleared" | "skipped"> {
     lifecycle.signal.throwIfAborted();
     const thread = await bb.sdk.threads.get({ threadId });
     if (["starting", "active", "stopping"].includes(thread.status))
       throw new Error("Stop the thread before clearing its storage");
     let hostId: string;
     if (thread.environmentId !== null) {
-      hostId = (await bb.sdk.threads.storageLocation({ threadId })).hostId;
+      hostId = (
+        await bb.sdk.threads.storageLocation({ threadId }).catch((error) => {
+          throw error instanceof experimental_BbHttpError &&
+            error.code === "host_unavailable"
+            ? new StorageUntracked(error.message)
+            : error;
+        })
+      ).hostId;
     } else {
       const matches = db
         .prepare<[string], { host_id: string }>(
@@ -1615,7 +1626,7 @@ export function createStorage(
           removed.entries.has(threadId),
         )
       )
-        return { ok: true as const };
+        return "cleared";
       if (matches.length !== 1 || match === undefined)
         throw new StorageLocationUnavailable();
       hostId = match.host_id;
@@ -1634,13 +1645,13 @@ export function createStorage(
           current.pinnedAt !== null ||
           current.archivedAt + ARCHIVE_UNDO_GRACE_MS > Date.now()
         )
-          return { ok: true as const };
+          return "skipped";
         if (["starting", "active", "stopping"].includes(current.status))
           throw new Error("Stop the thread before clearing its storage");
       }
       const workspace = (await workspaceEntries(hostId, rootPath))(threadId);
       if (workspace?.inUse === true) {
-        if (archivedAt !== null) return { ok: true as const };
+        if (archivedAt !== null) return "skipped";
         throw new Error(
           `This thread’s storage contains the folder ${workspace.path}, which an environment still uses`,
         );
@@ -1660,7 +1671,7 @@ export function createStorage(
         bb.log.info(
           `Cleared archived storage for thread ${threadId} (archived_at ${new Date(archivedAt).toISOString()}): removed ${removedBytes} bytes`,
         );
-      return { ok: true as const };
+      return "cleared";
     } finally {
       release();
     }
@@ -1686,11 +1697,21 @@ export function createStorage(
   let cleaningArchives = false;
   function queueArchivedStorage(threadId: string, archivedAt: number) {
     db.prepare(
-      "INSERT INTO archive_cleanup (thread_id, archived_at) VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET archived_at = excluded.archived_at, failure_count = 0, next_attempt_at = 0 WHERE archive_cleanup.archived_at != excluded.archived_at",
+      "INSERT INTO archive_cleanup (thread_id, archived_at) VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET archived_at = excluded.archived_at, failure_count = 0, next_attempt_at = 0, outcome = NULL WHERE archive_cleanup.archived_at != excluded.archived_at",
     ).run(threadId, archivedAt);
   }
   function cancelArchivedStorage(threadId: string) {
     db.prepare("DELETE FROM archive_cleanup WHERE thread_id = ?").run(threadId);
+  }
+  // A settled row stays until the thread is archived again, unarchived or
+  // deleted, so a later scan that still lists its storage does not queue it.
+  function settleArchivedStorage(
+    entry: { thread_id: string; archived_at: number },
+    outcome: "cleared" | "untracked",
+  ) {
+    db.prepare(
+      "UPDATE archive_cleanup SET outcome = ? WHERE thread_id = ? AND archived_at = ?",
+    ).run(outcome, entry.thread_id, entry.archived_at);
   }
   function clearPendingArchives(enabled: () => Promise<boolean>) {
     if (cleaningArchives || lifecycle.signal.aborted) return Promise.resolve();
@@ -1715,7 +1736,7 @@ export function createStorage(
         [number],
         { thread_id: string; archived_at: number; failure_count: number }
       >(
-        "SELECT thread_id, archived_at, failure_count FROM archive_cleanup WHERE next_attempt_at <= ? ORDER BY archived_at",
+        "SELECT thread_id, archived_at, failure_count FROM archive_cleanup WHERE outcome IS NULL AND next_attempt_at <= ? ORDER BY archived_at",
       )
       .all(Date.now());
     for (const entry of pending) {
@@ -1737,13 +1758,24 @@ export function createStorage(
           continue;
         }
         if (!clearableArchived(thread)) continue;
-        await clearThreadStorage(thread.id, entry.archived_at);
-        db.prepare(
-          "DELETE FROM archive_cleanup WHERE thread_id = ? AND archived_at = ?",
-        ).run(entry.thread_id, entry.archived_at);
+        if (
+          (await clearThreadStorage(thread.id, entry.archived_at)) === "cleared"
+        )
+          settleArchivedStorage(entry, "cleared");
+        else
+          db.prepare(
+            "DELETE FROM archive_cleanup WHERE thread_id = ? AND archived_at = ?",
+          ).run(entry.thread_id, entry.archived_at);
       } catch (error) {
         if (error instanceof experimental_BbHttpError && error.status === 404) {
           cancelArchivedStorage(entry.thread_id);
+          continue;
+        }
+        if (error instanceof StorageUntracked) {
+          settleArchivedStorage(entry, "untracked");
+          bb.log.warn(
+            `Could not clear archived storage for ${entry.thread_id}: ${error.message}`,
+          );
           continue;
         }
         const missingLocation = error instanceof StorageLocationUnavailable;
@@ -2208,10 +2240,9 @@ export function createStorage(
       try {
         const result =
           input.kind === "thread"
-            ? {
-                kind: input.kind,
-                ...(await clearThreadStorage(input.threadId, null, started)),
-              }
+            ? await clearThreadStorage(input.threadId, null, started).then(
+                () => ({ kind: "thread" as const, ok: true as const }),
+              )
             : {
                 kind: input.kind,
                 ...(await removeDevInstances(input, null, started)),
