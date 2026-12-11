@@ -18,6 +18,7 @@ import type { ServerConfig } from "@bb/config/server";
 import { isLoopbackHostname } from "@bb/config/loopback";
 import { toOptionalString } from "@bb/config/strings";
 import { createLogger } from "@bb/logger";
+import { flushBbCompileCache } from "@bb/process-utils/compile-cache";
 import {
   getAppSettings,
   getDisabledProviderIds,
@@ -621,6 +622,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       "Server started in pending move mode; waiting for the target machine to activate it",
     );
   }
+  flushBbCompileCache();
 
   let shutdownPromise: Promise<void> | null = null;
   const runShutdown = (): Promise<void> => {

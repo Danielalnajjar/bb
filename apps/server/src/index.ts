@@ -1,3 +1,4 @@
+import { enableBbCompileCache } from "@bb/process-utils/compile-cache";
 import {
   hostToolchain,
   installSafeProcessDiagnostics,
@@ -33,6 +34,7 @@ function reportStartupFailure(error: unknown): void {
 }
 
 async function main(): Promise<void> {
+  enableBbCompileCache();
   void hostToolchain.refresh();
   const serverModule = await import("./start-server.js");
   await serverModule.runServer(serverConfig);

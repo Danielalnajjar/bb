@@ -1,4 +1,5 @@
 import { readLocalAccessTokenSync } from "@bb/config/local-access-token";
+import { flushBbCompileCache } from "@bb/process-utils/compile-cache";
 import { hostToolchain } from "@bb/process-utils";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
@@ -231,6 +232,7 @@ export async function startHostDaemon(
       }
       throw error;
     }
+    flushBbCompileCache();
     return app.daemon;
   } catch (error) {
     if (!app) {

@@ -8,6 +8,11 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./compile-cache": {
+      "source": "./src/compile-cache.ts",
+      "types": "./src/compile-cache.ts",
+      "default": "./src/compile-cache.ts"
+    },
     "./host-process": {
       "source": "./src/host-process.ts",
       "types": "./src/host-process.ts",

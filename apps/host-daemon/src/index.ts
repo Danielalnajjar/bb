@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadHostDaemonStartConfig } from "@bb/config/host-daemon";
 import { loadHostDaemonEntrypointConfig } from "@bb/config/host-daemon-entrypoint";
 import { HOST_DAEMON_AUTH_REJECTED_EXIT_CODE } from "@bb/config/machine-service";
+import { enableBbCompileCache } from "@bb/process-utils/compile-cache";
 import {
   installSafeProcessDiagnostics,
   installSocketTypeOfServiceGuard,
@@ -60,6 +61,7 @@ async function runHostDaemonEntrypoint(): Promise<void> {
   if (await hasMachineSuspensionMarker(hostDaemonStartConfig.dataDir)) {
     return;
   }
+  enableBbCompileCache();
   const hostDaemonModule = await import("./start-host-daemon.js");
   const daemon = await hostDaemonModule.startHostDaemon({
     bbExecutableDirectory: hostDaemonEntrypointConfig.BB_CLI_DIR,
