@@ -404,6 +404,135 @@ describe("fuzzyMatchPaths", () => {
 
     expect(matches).toEqual([]);
   });
+
+  it("preserves exact item, score, and positions for duplicate paths and exact prefixes", () => {
+    const items = [
+      { id: "first", path: "plans/timeline-bundle-unification.md" },
+      { id: "second", path: "plans/timeline-bundle-unification.md" },
+      { id: "upper", path: "Plans/timeline-bundle-unification.md" },
+    ];
+
+    const withLeaf = fuzzyMatchPaths({
+      items,
+      query: "plans/uni",
+      getPath: (item) => item.path,
+      limit: 10,
+    });
+
+    expect(withLeaf.map((match) => match.item.id)).toEqual([
+      "upper",
+      "first",
+      "second",
+    ]);
+    expect(withLeaf[0].positions).toEqual([0, 1, 2, 3, 4, 5, 22, 23, 24]);
+    expect(withLeaf[1].positions).toEqual(withLeaf[0].positions);
+    expect(withLeaf[2].positions).toEqual(withLeaf[0].positions);
+    expect(withLeaf[1].score).toBe(withLeaf[0].score);
+    expect(withLeaf[2].score).toBe(withLeaf[0].score);
+    expect(withLeaf[1].positions).not.toBe(withLeaf[2].positions);
+
+    const trailingOnly = fuzzyMatchPaths({
+      items,
+      query: "plans/",
+      getPath: (item) => item.path,
+      limit: 10,
+    });
+
+    expect(trailingOnly.map((match) => match.item.id)).toEqual([
+      "upper",
+      "first",
+      "second",
+    ]);
+    for (const match of trailingOnly) {
+      expect(match.score).toBe(3_000_000);
+      expect(match.positions).toEqual([0, 1, 2, 3, 4, 5]);
+    }
+  });
+
+  it("breaks structured segment ties by local start, segment length, and segment index", () => {
+    const repeatedIdentical = fuzzyMatchPaths({
+      items: ["apps/foo/foo/bar.ts"],
+      query: "apps/foo",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(repeatedIdentical[0].positions).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+    const shorterSegment = fuzzyMatchPaths({
+      items: ["root/foo-long/foo/bar.ts"],
+      query: "root/foo",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(shorterSegment[0].positions).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+    const structuredEarlierSegment = fuzzyMatchPaths({
+      items: ["workspace/src/foo/foo/bar.ts"],
+      query: "src/foo",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(structuredEarlierSegment[0].positions).toEqual([
+      10, 11, 12, 14, 15, 16,
+    ]);
+
+    const structuredShorterSegment = fuzzyMatchPaths({
+      items: ["workspace/src/foo-long/foo/bar.ts"],
+      query: "src/foo",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(structuredShorterSegment[0].positions).toEqual([
+      10, 11, 12, 23, 24, 25,
+    ]);
+  });
+
+  it("applies leaf bonus for trailing-slash structured queries while excluding filename-only matches", () => {
+    const matches = fuzzyMatchPaths({
+      items: [
+        "apps/other/session.ts",
+        "apps/src/session/index.ts",
+        "apps/src/session/session.ts",
+      ],
+      query: "src/session/",
+      getPath: (path) => path,
+      limit: 10,
+    });
+
+    expect(matches.map((match) => match.item)).toEqual([
+      "apps/src/session/session.ts",
+      "apps/src/session/index.ts",
+    ]);
+    expect(matches[0].score).toBeGreaterThan(matches[1].score);
+    expect(matches[0].positions).toEqual([5, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
+    expect(matches[1].positions).toEqual([5, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
+  });
+
+  it("preserves smart-case and Unicode diacritic matching for batched prefix and structured queries", () => {
+    const smartCasePrefix = fuzzyMatchPaths({
+      items: ["App/Src/Test.ts", "app/src/test.ts", "App/Src/test.ts"],
+      query: "App/Src/T",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(smartCasePrefix.map((match) => match.item)).toEqual([
+      "App/Src/Test.ts",
+    ]);
+    expect(smartCasePrefix[0].positions).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+    const diacriticStructured = fuzzyMatchPaths({
+      items: ["workspace/docs/café.md", "workspace/docs/notes.md"],
+      query: "docs/cafe",
+      getPath: (path) => path,
+      limit: 10,
+    });
+    expect(diacriticStructured.map((match) => match.item)).toEqual([
+      "workspace/docs/café.md",
+    ]);
+    expect(diacriticStructured[0].positions).toEqual([
+      10, 11, 12, 13, 15, 16, 17, 18,
+    ]);
+  });
 });
 
 interface ThreadSearchFixture {
