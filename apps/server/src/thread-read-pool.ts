@@ -133,7 +133,9 @@ function createPool(
         { error: error.message, retryInMs, started },
         retryInMs === null
           ? "DB read worker stopped; starting another on the next read"
-          : "DB read worker stopped; serving thread reads on the main thread until it restarts",
+          : started
+            ? "DB read worker stopped; refusing its thread reads until it restarts"
+            : "DB read worker could not start; serving thread reads on the main thread until it restarts",
       );
     },
     size,
