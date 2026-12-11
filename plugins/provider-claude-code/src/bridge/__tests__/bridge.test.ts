@@ -5789,6 +5789,82 @@ describe("bridge", () => {
     }
   });
 
+  it("rebuilds the session without the memory override when a turn clears it", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-cleared-memory";
+    const providerThreadId = "claude-cleared-memory";
+    const turnOptions = (providerOptions: Record<string, unknown>) => ({
+      permissionMode: "accept-edits",
+      permissionScope: "workspace",
+      approvalReviewer: "user",
+      permissionEscalation: "ask",
+      model: "claude-haiku-4-5",
+      reasoningLevel: "low",
+      serviceTier: "default",
+      providerOptions: {
+        workflowsEnabled: false,
+        providerSubagentsEnabled: true,
+        ...providerOptions,
+      },
+    });
+
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: turnOptions({ memoryEnabled: false }),
+      });
+      await bridge.waitForResponse(1);
+      const firstCall = getLatestQueryCall();
+      expect(firstCall.options.settings).toMatchObject({
+        autoMemoryEnabled: false,
+      });
+
+      bridge.sendRequest(2, "turn/start", {
+        threadId,
+        providerThreadId,
+        input: [{ type: "text", text: "Keep the override" }],
+        clientRequestId: "creq_abcdefghjk",
+        options: turnOptions({ memoryEnabled: true }),
+      });
+      await readNextPrompt(firstCall);
+      await bridge.waitForResponse(2);
+      expect(queries).toHaveLength(1);
+      queries[0]?.emit(createSystemInitMessage(providerThreadId));
+      queries[0]?.emit(createSuccessfulResultMessage(providerThreadId));
+      await bridge.flushWork();
+
+      bridge.sendRequest(3, "turn/start", {
+        threadId,
+        providerThreadId,
+        input: [{ type: "text", text: "Follow the host config" }],
+        clientRequestId: "creq_abcdefghjm",
+        options: turnOptions({}),
+      });
+      await vi.waitFor(() => expect(queries).toHaveLength(2));
+      const secondCall = getLatestQueryCall();
+      await readNextPrompt(secondCall);
+      await bridge.waitForResponse(3);
+
+      expect(queries[0]?.close).toHaveBeenCalled();
+      expect(secondCall.options.resume).toBe(providerThreadId);
+      expect(secondCall.options.settings).not.toHaveProperty(
+        "autoMemoryEnabled",
+      );
+      expect(queries[1]?.applyFlagSettings).not.toHaveBeenCalled();
+    } finally {
+      queries.forEach((query) => query.finish());
+      bridge.restore();
+    }
+  });
+
   it.each([false, true])(
     "updates subagent tools across turns while preserving the conversation (initially enabled: %s)",
     async (initiallyEnabled) => {

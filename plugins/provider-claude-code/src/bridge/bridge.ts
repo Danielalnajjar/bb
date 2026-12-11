@@ -532,6 +532,26 @@ function applySubagentSetting(
   }
 }
 
+function clearMemorySetting(attachment: ThreadAttachment): void {
+  if (attachment.liveSettings.memoryEnabled === undefined) {
+    return;
+  }
+  const { memoryEnabled: _memoryEnabled, ...liveSettings } =
+    attachment.liveSettings;
+  attachment.liveSettings = liveSettings;
+  const settings = attachment.sessionOptions.settings;
+  if (typeof settings === "object" && settings !== null) {
+    const { autoMemoryEnabled: _autoMemoryEnabled, ...rest } = settings;
+    attachment.sessionOptions.settings = rest;
+  }
+  if (attachment.residentSession) {
+    attachment.residentSession.restartBeforeNextTurn = {
+      reason: "Claude Code memory setting changed",
+      showRuntimeNote: false,
+    };
+  }
+}
+
 function applyContextWindowSetting(
   attachment: ThreadAttachment,
   disabled: boolean | undefined,
@@ -3066,6 +3086,9 @@ async function runTurnInput(
     }
     applyChromeSetting(attachment, params.chromeEnabled);
     applySubagentSetting(attachment, params.providerSubagentsEnabled);
+    if (intent === "new-turn" && params.memoryEnabled === undefined) {
+      clearMemorySetting(attachment);
+    }
     applyContextWindowSetting(attachment, params.disable1MContext);
     applyArtifactSetting(attachment, params.artifactsEnabled);
   }
