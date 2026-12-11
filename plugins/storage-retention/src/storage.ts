@@ -1594,18 +1594,19 @@ export function createStorage(
     try {
       return (await bb.sdk.threads.storageLocation({ threadId })).hostId;
     } catch (error) {
-      if (
-        !(
-          error instanceof experimental_BbHttpError &&
-          error.code === "host_unavailable"
-        )
-      )
+      if (!(
+        error instanceof experimental_BbHttpError &&
+        error.code === "host_unavailable"
+      ))
         throw error;
       const host = await bb.sdk.environments
         .get({ environmentId, signal: lifecycle.signal })
         .then(({ hostId }) => bb.sdk.hosts.get({ hostId }))
         .catch((lookup: unknown) => {
-          if (lookup instanceof experimental_BbHttpError && lookup.status === 404)
+          if (
+            lookup instanceof experimental_BbHttpError &&
+            lookup.status === 404
+          )
             return null;
           throw lookup;
         });
