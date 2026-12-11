@@ -46,6 +46,7 @@ import {
   maybePruneActiveThreadEventHistory,
 } from "../services/system/event-pruning.js";
 import {
+  announceParentNoticeWrites,
   completeRootTurn,
   executeTurnEndFollowUpBestEffort,
   type TurnEndFollowUp,
@@ -422,6 +423,7 @@ async function applyEventEffects(
           turnId,
         });
         await finishLifecycleFromEvents(deps, completed.outcome, followUps);
+        announceParentNoticeWrites(deps, completed.parentNoticeWrites);
         followUps.push(...completed.followUps);
         continue;
       }

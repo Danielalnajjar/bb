@@ -3,6 +3,7 @@ import { turnScope } from "@bb/domain";
 import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as childNotifications from "../../src/services/threads/child-thread-notifications.js";
+import * as threadCommands from "../../src/services/threads/thread-commands.js";
 import { internalAuthHeaders } from "../helpers/commands.js";
 import {
   seedThread,
@@ -77,6 +78,20 @@ async function postChildCompletion(
   expect(response.status, await response.clone().text()).toBe(200);
 }
 
+function expectOneCompletedNotice(
+  harness: TestAppHarness,
+  args: { child: { id: string }; parent: { id: string } },
+): void {
+  const notices = listQueuedThreadMessages(harness.db, args.parent.id);
+  expect(notices).toHaveLength(1);
+  const notice = JSON.parse(notices[0]?.systemNotice ?? "null");
+  expect(notice).toMatchObject({
+    kind: "child-completed",
+    subject: { outcomes: [{ threadId: args.child.id, status: "completed" }] },
+  });
+  expect(notice.subject.outcomes).toHaveLength(1);
+}
+
 describe("child completion notice durability", () => {
   it("commits the parent's notice with the child's completion, before any deferred work runs", async () => {
     await withTestHarness(async (harness) => {
@@ -88,12 +103,10 @@ describe("child completion notice durability", () => {
       });
 
       expect(getThread(harness.db, child.id)?.status).toBe("idle");
-      const notices = listQueuedThreadMessages(harness.db, parent.id);
-      expect(notices).toHaveLength(1);
-      expect(JSON.parse(notices[0]?.systemNotice ?? "null")).toMatchObject({
-        kind: "child-completed",
-        subject: { outcomes: [{ threadId: child.id, status: "completed" }] },
-      });
+      expectOneCompletedNotice(harness, { child, parent });
+
+      for (const work of deferred.splice(0)) await work();
+      expectOneCompletedNotice(harness, { child, parent });
     });
   });
 
@@ -115,7 +128,81 @@ describe("child completion notice durability", () => {
       expect(getThread(harness.db, child.id)?.status).toBe("idle");
       expect(listQueuedThreadMessages(harness.db, parent.id)).toHaveLength(0);
       for (const work of deferred.splice(0)) await work();
-      expect(listQueuedThreadMessages(harness.db, parent.id)).toHaveLength(1);
+      expectOneCompletedNotice(harness, { child, parent });
     });
+  });
+
+  it("rolls back a notice write that fails after inserting, and the fallback queues exactly one notice", async () => {
+    await withTestHarness(async (harness) => {
+      const { child, parent, session } = seedActiveChild(harness);
+      const write =
+        childNotifications.writeChildThreadTurnNotificationInTransaction;
+      let rowsBeforeFailure = 0;
+      vi.spyOn(
+        childNotifications,
+        "writeChildThreadTurnNotificationInTransaction",
+      ).mockImplementationOnce((tx, args) => {
+        write(tx, args);
+        rowsBeforeFailure = listQueuedThreadMessages(tx, parent.id).length;
+        throw new Error("notice write failed after insert");
+      });
+
+      await postChildCompletion(harness, {
+        sessionId: session.id,
+        threadId: child.id,
+      });
+
+      expect(rowsBeforeFailure).toBe(1);
+      expect(getThread(harness.db, child.id)?.status).toBe("idle");
+      expect(listQueuedThreadMessages(harness.db, parent.id)).toHaveLength(0);
+      for (const work of deferred.splice(0)) await work();
+      expectOneCompletedNotice(harness, { child, parent });
+    });
+  });
+
+  it("completes the child and queues the notice later when the parent's execution options cannot be resolved", async () => {
+    await withTestHarness(async (harness) => {
+      const { child, parent, session } = seedActiveChild(harness);
+      vi.spyOn(threadCommands, "buildExecutionOptions").mockRejectedValueOnce(
+        new Error("parent execution unavailable"),
+      );
+
+      await postChildCompletion(harness, {
+        sessionId: session.id,
+        threadId: child.id,
+      });
+
+      expect(getThread(harness.db, child.id)?.status).toBe("idle");
+      expect(listQueuedThreadMessages(harness.db, parent.id)).toHaveLength(0);
+      for (const work of deferred.splice(0)) await work();
+      expectOneCompletedNotice(harness, { child, parent });
+    });
+  });
+
+  it("logs a parent execution failure once when the fallback fails too", async () => {
+    const logLines: string[] = [];
+    await withTestHarness(
+      { logSink: (line) => logLines.push(line) },
+      async (harness) => {
+        const { child, parent, session } = seedActiveChild(harness);
+        vi.spyOn(threadCommands, "buildExecutionOptions")
+          .mockRejectedValueOnce(new Error("parent execution unavailable"))
+          .mockRejectedValueOnce(new Error("parent execution unavailable"));
+
+        await postChildCompletion(harness, {
+          sessionId: session.id,
+          threadId: child.id,
+        });
+        for (const work of deferred.splice(0)) await work();
+
+        expect(getThread(harness.db, child.id)?.status).toBe("idle");
+        expect(listQueuedThreadMessages(harness.db, parent.id)).toHaveLength(0);
+        expect(
+          logLines.filter((line) =>
+            /Failed to (queue|resolve|write) parent/.test(line),
+          ),
+        ).toHaveLength(1);
+      },
+    );
   });
 });
