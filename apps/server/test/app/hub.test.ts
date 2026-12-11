@@ -41,6 +41,38 @@ describe("NotificationHub", () => {
     });
   });
 
+  it("skips timeline subscribers whose tag moved while the push was built", () => {
+    const hub = new NotificationHub();
+    const steady = createMockHubSocket();
+    const moved = createMockHubSocket();
+    const left = createMockHubSocket();
+    const target = {
+      kind: "thread-timeline",
+      threadId: "thread-1",
+      segmentLimit: null,
+      deferContent: false,
+    } as const;
+    for (const socket of [steady, moved, left]) {
+      hub.subscribe(socket, target, "tag-1");
+    }
+    const subscribers = hub.listThreadTimelineSubscribers(target);
+    hub.subscribe(moved, target, "tag-2");
+    hub.unsubscribe(left, target);
+
+    hub.sendSerializedThreadTimelineSignal(subscribers, {
+      payload: '{"type":"thread-timeline"}',
+      tag: "tag-3",
+      target,
+    });
+
+    expect(steady.messages).toEqual(['{"type":"thread-timeline"}']);
+    expect(moved.messages).toEqual([]);
+    expect(left.messages).toEqual([]);
+    expect(hub.listThreadTimelineTags("thread-1")).toEqual(
+      new Set(["tag-2", "tag-3"]),
+    );
+  });
+
   it("cleans up subscriptions on client disconnect", () => {
     const hub = new NotificationHub();
     const socket = createMockHubSocket();

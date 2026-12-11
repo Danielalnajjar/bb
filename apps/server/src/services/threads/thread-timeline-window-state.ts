@@ -2,6 +2,7 @@ import {
   MAX_INLINE_OUTPUT_CHARS,
   adoptThreadEventRewriteGenerations,
   getLatestThreadSequence,
+  getThread,
   getThreadEventRewriteGeneration,
   rawJson,
   type DbConnection,
@@ -19,6 +20,7 @@ import {
   type ThreadTimelineResponse,
 } from "@bb/server-contract";
 import type { ThreadTimelineSubscriberBaseline } from "../../ws/hub.js";
+import { requirePublicThread } from "../lib/entity-lookup.js";
 import type { ThreadHeadStateOptions } from "./thread-head-state.js";
 import {
   buildThreadTimelineWithProfile,
@@ -62,11 +64,12 @@ export interface ThreadTimelineWindowContext {
   summarizeShellCommands: boolean;
 }
 
+/** The worker reads the thread row itself, in the same snapshot as its events. */
 export interface ThreadTimelineReadTask {
   afterTag: string | undefined;
   context: ThreadTimelineWindowContext;
   request: ThreadTimelineWindowRequest;
-  thread: Thread;
+  threadId: string;
 }
 
 export interface ThreadTimelinePushTarget {
@@ -79,7 +82,7 @@ export interface ThreadTimelinePushTarget {
 export interface ThreadTimelinePushTask {
   context: ThreadTimelineWindowContext;
   targets: ThreadTimelinePushTarget[];
-  thread: Thread;
+  threadId: string;
 }
 
 export interface ThreadTimelinePushGroup {
@@ -330,8 +333,9 @@ export function createThreadTimelineWindowState(options: {
 
   function readWindow(
     db: DbConnection,
-    { afterTag, context, request, thread }: ThreadTimelineReadTask,
+    { afterTag, context, request, threadId }: ThreadTimelineReadTask,
   ): ThreadTimelineServedWindow {
+    const thread = requirePublicThread(db, threadId);
     adoptThreadState(thread, context);
     const response = buildWindow(db, thread, request, context);
     const previous =
@@ -357,7 +361,11 @@ export function createThreadTimelineWindowState(options: {
         : computeThreadTimelineDelta(previous, response, timelineRowHash);
     },
     readWindow,
-    push(db, { context, targets, thread }) {
+    push(db, { context, targets, threadId }) {
+      const thread = getThread(db, threadId);
+      if (thread === null || thread.deletedAt !== null) {
+        return { targets: targets.map(() => ({ groups: [] })) };
+      }
       adoptThreadState(thread, context);
       const watched = new Set(targets.map(({ watchId }) => watchId));
       for (const [watchId, pushed] of lastPushedByWatchId) {

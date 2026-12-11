@@ -1,6 +1,7 @@
 import {
   adoptThreadEventRewriteGenerations,
   getLatestThreadSequence,
+  getThread,
   MAX_INLINE_OUTPUT_CHARS,
   serveDbReadWorker,
 } from "@bb/db";
@@ -14,8 +15,12 @@ serveDbReadWorker((budget) => ({
   ...createThreadReadHandlers(budget),
   "test.timeline-profile": (
     db,
-    { context, request, thread }: ThreadTimelineReadTask,
+    { context, request, threadId }: ThreadTimelineReadTask,
   ) => {
+    const thread = getThread(db, threadId);
+    if (thread === null) {
+      throw new Error(`Thread ${threadId} not found`);
+    }
     adoptThreadEventRewriteGenerations(thread.id, context.generations);
     return buildThreadTimelineWithProfile(db, thread, {
       ...context.headState,
@@ -31,5 +36,9 @@ serveDbReadWorker((budget) => ({
       providerDisplayName: context.providerDisplayName,
       summarizeShellCommands: context.summarizeShellCommands,
     }).profile;
+  },
+  "test.sleep": (_db, { ms }: { ms: number }) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    return null;
   },
 }));
