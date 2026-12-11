@@ -45,11 +45,8 @@ function stripTrailingSeparators(path: string): string {
 }
 
 export function isVolatileGlobalSkillsRoot(
-  root: Pick<ClaudeSkillPluginRoot, "id" | "path">,
+  root: Pick<ClaudeSkillPluginRoot, "path">,
 ): boolean {
-  if (root.id.startsWith("global-skills:")) {
-    return true;
-  }
   const match = VOLATILE_GLOBAL_SKILLS_RE.exec(
     stripTrailingSeparators(root.path),
   );
