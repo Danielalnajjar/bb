@@ -19,6 +19,10 @@ const brokenWorkerUrl = new URL(
   "./fixtures/read-pool-broken-worker.ts",
   import.meta.url,
 );
+const envGatedWorkerUrl = new URL(
+  "./fixtures/read-pool-env-gated-worker.ts",
+  import.meta.url,
+);
 const slowWorkerUrl = new URL(
   "./fixtures/read-pool-slow-worker.ts",
   import.meta.url,
@@ -193,6 +197,36 @@ describe("createDbReadPool", () => {
         exit: { retryInMs: 1_000, started: true },
       },
     ]);
+  });
+
+  it("keeps refusing a crashed worker's reads when another worker then fails to start", async () => {
+    const exits: DbReadWorkerExit[] = [];
+    const pool = open({
+      onWorkerExit: (_error, exit) => exits.push(exit),
+      workerUrl: envGatedWorkerUrl,
+    });
+    try {
+      await pool.run("threadId", {}, { affinityKey: "a" });
+      await expect(
+        pool.run("crash", {}, { affinityKey: "a" }),
+      ).rejects.toMatchObject({ reason: "worker-exited" });
+      process.env.BB_READ_POOL_TEST_FAIL_START = "1";
+      expect(await pool.run("threadId", {}, { affinityKey: "b" })).toBe(
+        String(threadId),
+      );
+      await expect(
+        pool.run("threadId", {}, { affinityKey: "a" }),
+      ).rejects.toMatchObject({
+        constructor: DbReadPoolUnavailableError,
+        reason: "restarting",
+      });
+      expect(exits).toEqual([
+        { retryInMs: 1_000, started: true },
+        { retryInMs: 1_000, started: false },
+      ]);
+    } finally {
+      delete process.env.BB_READ_POOL_TEST_FAIL_START;
+    }
   });
 
   it("finishes a backlog longer than the deadline on the same worker", async () => {

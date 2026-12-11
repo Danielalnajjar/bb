@@ -330,9 +330,11 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
   const deadlineMs = options.taskDeadlineMs ?? DB_READ_TASK_DEADLINE_MS;
   let nextTaskId = 1;
   let closed = false;
-  let recentFailures = 0;
-  let retryStartAt = 0;
-  let inlineUntilRetry = false;
+  const backoffs = Array.from({ length: options.size }, () => ({
+    inlineUntilRetry: false,
+    recentFailures: 0,
+    retryStartAt: 0,
+  }));
   let inline: DbReadPool | null = null;
 
   function inlinePool(): DbReadPool {
@@ -361,14 +363,15 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     return tasks;
   }
 
-  function backOff(neverStarted: boolean): number {
-    recentFailures += 1;
+  function backOff(index: number, neverStarted: boolean): number {
+    const backoff = backoffs[index]!;
+    backoff.recentFailures += 1;
     const retryInMs = Math.min(
       DB_READ_WORKER_RETRY_MAX_MS,
-      DB_READ_WORKER_RETRY_MIN_MS * 2 ** (recentFailures - 1),
+      DB_READ_WORKER_RETRY_MIN_MS * 2 ** (backoff.recentFailures - 1),
     );
-    retryStartAt = performance.now() + retryInMs;
-    inlineUntilRetry = neverStarted;
+    backoff.retryStartAt = performance.now() + retryInMs;
+    backoff.inlineUntilRetry = neverStarted;
     return retryInMs;
   }
 
@@ -395,9 +398,9 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
       slot.readyAt !== null &&
       performance.now() - slot.readyAt >= DB_READ_WORKER_STABLE_MS;
     if (stable) {
-      recentFailures = 0;
+      backoffs[slot.index]!.recentFailures = 0;
     }
-    const retryInMs = stable ? null : backOff(!started);
+    const retryInMs = stable ? null : backOff(slot.index, !started);
     options.onWorkerExit?.(error, { retryInMs, started });
     if (!started) {
       runInline(tasks);
@@ -521,7 +524,7 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     } catch (error) {
       options.onWorkerExit?.(
         error instanceof Error ? error : new Error(String(error)),
-        { retryInMs: backOff(true), started: false },
+        { retryInMs: backOff(index, true), started: false },
       );
       return null;
     }
@@ -562,8 +565,9 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     if (slot !== null && slot !== undefined) {
       return slot;
     }
-    if (performance.now() < retryStartAt) {
-      return inlineUntilRetry ? "inline" : "restarting";
+    const backoff = backoffs[index]!;
+    if (performance.now() < backoff.retryStartAt) {
+      return backoff.inlineUntilRetry ? "inline" : "restarting";
     }
     return spawn(index) ?? "inline";
   }
