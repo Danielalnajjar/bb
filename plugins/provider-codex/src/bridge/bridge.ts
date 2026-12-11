@@ -523,7 +523,7 @@ interface CodexBridgeSession {
 }
 
 const sessionsByBbThreadId = new Map<string, CodexBridgeSession>();
-const autoCompactLimitsByBbThreadId = new Map<string, number | null>();
+const autoCompactLimitsWithoutDataDir = new Map<string, number>();
 let bridgeDataDir: string | null = null;
 const maintenanceConnections = new Set<CodexAppServerConnection>();
 let sessionSerialCounter = 0;
@@ -623,24 +623,21 @@ function applyAutoCompactTokenLimit(
 }
 
 function autoCompactLimitFor(bbThreadId: string): number | null {
-  const known = autoCompactLimitsByBbThreadId.get(bbThreadId);
-  if (known !== undefined) {
-    return known;
-  }
-  const saved =
-    bridgeDataDir === null
-      ? null
-      : readAutoCompactLimit(bridgeDataDir, bbThreadId);
-  autoCompactLimitsByBbThreadId.set(bbThreadId, saved);
-  return saved;
+  return bridgeDataDir === null
+    ? (autoCompactLimitsWithoutDataDir.get(bbThreadId) ?? null)
+    : readAutoCompactLimit(bridgeDataDir, bbThreadId);
 }
 
 function saveAutoCompactLimit(bbThreadId: string, limit: number | null): void {
-  if (autoCompactLimitFor(bbThreadId) === limit) {
+  if (bridgeDataDir === null) {
+    if (limit === null) {
+      autoCompactLimitsWithoutDataDir.delete(bbThreadId);
+    } else {
+      autoCompactLimitsWithoutDataDir.set(bbThreadId, limit);
+    }
     return;
   }
-  autoCompactLimitsByBbThreadId.set(bbThreadId, limit);
-  if (bridgeDataDir === null) {
+  if (readAutoCompactLimit(bridgeDataDir, bbThreadId) === limit) {
     return;
   }
   try {
