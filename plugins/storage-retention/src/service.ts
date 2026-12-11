@@ -1,4 +1,8 @@
-import { readThreads, readThreadsById } from "./sdk-data.js";
+import {
+  readThreads,
+  readThreadsById,
+  readThreadsPointingAt,
+} from "./sdk-data.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { policySchema, runSchema, type Policy, type Run } from "./contract.js";
 import type { ColdStorage } from "./cold-storage.js";
@@ -16,6 +20,7 @@ const BATCH_LIMIT = 50;
 export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
   let disposed = false;
   let running = false;
+  const reportedCascades = new Set<string>();
   bb.onDispose(() => {
     disposed = true;
   });
@@ -37,6 +42,19 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
       policy,
       lastRun: lastRun == null ? null : runSchema.parse(lastRun),
     };
+  }
+  async function serverCascade(
+    threadId: string,
+    action: "archive" | "delete",
+  ) {
+    const { threads } = await bb.sdk.threads.experimental_listCascade({
+      threadIds: [threadId],
+      action,
+    });
+    return (
+      threads.find((entry) => entry.threadId === threadId)?.cascadeThreadIds ??
+      null
+    );
   }
   async function candidates(policy: Policy) {
     const threads = await readThreads(bb);
@@ -90,15 +108,46 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
             current.deleteAfterDays !== policy.deleteAfterDays
           )
             break;
+          const label =
+            action === "coldStore" ? "move to cold storage" : action;
           try {
-            const threads = [
-              ...(await readThreadsById(bb, candidate.relatedIds)).values(),
-            ];
+            const cascade =
+              action === "delete"
+                ? []
+                : await serverCascade(
+                    candidate.rootId,
+                    action === "archive" ? "archive" : "delete",
+                  );
+            if (disposed) return;
+            if (cascade === null) continue;
+            const [byId, pointing] = await Promise.all([
+              readThreadsById(bb, [
+                ...new Set([...candidate.relatedIds, ...cascade]),
+              ]),
+              action === "coldStore"
+                ? readThreadsPointingAt(bb, candidate.rootId)
+                : [],
+            ]);
+            for (const thread of pointing) byId.set(thread.id, thread);
+            const threads = [...byId.values()];
             const fresh = selectCandidates(threads, current, Date.now())[
               action
             ].find((entry) => entry.rootId === candidate.rootId);
             if (disposed) return;
             if (fresh === undefined) continue;
+            const outside = cascade.filter(
+              (id) => !fresh.memberIds.includes(id),
+            );
+            if (outside.length > 0) {
+              const key = `${action}:${candidate.rootId}`;
+              if (!reportedCascades.has(key)) {
+                reportedCascades.add(key);
+                bb.log.warn(
+                  `Did not ${label} ${candidate.rootId}: it would also ${action === "archive" ? "archive" : "delete"} ${outside.join(", ")}`,
+                );
+              }
+              continue;
+            }
             if (action === "archive") {
               const result = await bb.sdk.threads.archive({
                 threadId: candidate.rootId,
@@ -121,7 +170,7 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
           } catch (error) {
             run.failedCount++;
             bb.log.warn(
-              `Could not ${action === "coldStore" ? "move to cold storage" : action} ${candidate.rootId}: ${error instanceof Error ? error.message : String(error)}`,
+              `Could not ${label} ${candidate.rootId}: ${error instanceof Error ? error.message : String(error)}`,
             );
           }
         }

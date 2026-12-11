@@ -32,6 +32,76 @@ function thread(
   };
 }
 
+type ThreadRow = ReturnType<typeof makeThreadResponse>;
+function fakeThreads(rows: () => ThreadRow[]) {
+  const archiveEdge = (row: ThreadRow, id: string) =>
+    row.lifecycleOwnerThreadId === id ||
+    row.parentThreadId === id ||
+    (row.visibility === "hidden" && row.sourceThreadId === id);
+  const deleteEdge = (row: ThreadRow, id: string) =>
+    row.lifecycleOwnerThreadId === id || row.parentThreadId === id;
+  function cascade(rootId: string, action: "archive" | "delete") {
+    const live = rows().filter((row) => row.deletedAt === null);
+    const edge = action === "archive" ? archiveEdge : deleteEdge;
+    const found = new Set([rootId]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const row of live)
+        if (!found.has(row.id) && [...found].some((id) => edge(row, id))) {
+          found.add(row.id);
+          grew = true;
+        }
+    }
+    return live
+      .filter(
+        (row) =>
+          row.id !== rootId &&
+          found.has(row.id) &&
+          row.visibility === "visible" &&
+          (action === "delete" || row.archivedAt === null),
+      )
+      .map((row) => row.id);
+  }
+  return {
+    list: async ({
+      offset = 0,
+      limit,
+      threadIds,
+      parentThreadId,
+      sourceThreadId,
+    }: {
+      offset?: number;
+      limit: number;
+      threadIds?: readonly string[];
+      parentThreadId?: string;
+      sourceThreadId?: string;
+    }) =>
+      rows()
+        .filter(
+          (row) =>
+            (threadIds === undefined || threadIds.includes(row.id)) &&
+            (parentThreadId === undefined ||
+              row.parentThreadId === parentThreadId) &&
+            (sourceThreadId === undefined ||
+              row.sourceThreadId === sourceThreadId),
+        )
+        .slice(offset, offset + limit),
+    experimental_listCascade: async ({
+      threadIds,
+      action,
+    }: {
+      threadIds: readonly string[];
+      action: "archive" | "delete";
+    }) => ({
+      threads: threadIds.flatMap((threadId) =>
+        rows().some((row) => row.id === threadId && row.deletedAt === null)
+          ? [{ threadId, cascadeThreadIds: cascade(threadId, action) }]
+          : [],
+      ),
+    }),
+  };
+}
+
 describe("retention eligibility", () => {
   it("keeps a whole archive group when a child, hidden source, or lifecycle dependent is recent or pinned", () => {
     for (const relationship of [
@@ -119,9 +189,9 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => [
+          ...fakeThreads(() => [
             makeThreadResponse({ id: "thr_old", updatedAt: 1 }),
-          ],
+          ]),
           archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
         },
       },
@@ -185,8 +255,7 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async ({ offset = 0, limit }) =>
-            rows.slice(offset, offset + limit),
+          ...fakeThreads(() => rows),
           archive: async ({ threadId }) => {
             if (threadId === "thr_001") throw new Error("offline");
             return { archivedThreadIds: ["thr_archived"] };
@@ -223,10 +292,7 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async ({ offset = 0, limit, threadIds }) =>
-            threadIds === undefined
-              ? rows.slice(offset, offset + limit)
-              : rows.filter((row) => threadIds.includes(row.id)),
+          ...fakeThreads(() => rows),
           archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
         },
       },
@@ -249,6 +315,13 @@ describe("retention plugin", () => {
           args.threadIds === undefined ? [] : [args.threadIds],
         ),
       ).toEqual(rows.slice(0, 50).map((row) => [row.id]));
+      expect(
+        host.harness.sdk.callsTo("threads.experimental_listCascade"),
+      ).toEqual(
+        rows
+          .slice(0, 50)
+          .map((row) => [{ threadIds: [row.id], action: "archive" }]),
+      );
       expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(50);
     } finally {
       await host.harness.dispose();
@@ -281,17 +354,16 @@ describe("retention plugin", () => {
       }),
       makeThreadResponse({ id: "thr_ok", updatedAt: 1 }),
     ];
+    const threads = fakeThreads(rows);
     const host = createFakePluginHost({
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async ({ threadIds }) => {
-            if (threadIds === undefined) {
-              const all = rows();
-              selected = true;
-              return all;
-            }
-            return rows().filter((row) => threadIds.includes(row.id));
+          ...threads,
+          list: async (args) => {
+            const page = await threads.list(args);
+            if (args.threadIds === undefined) selected = true;
+            return page;
           },
           archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
         },
@@ -340,14 +412,14 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => [
+          ...fakeThreads(() => [
             makeThreadResponse({
               id: "thr_old",
               archivedAt: 1,
               title: "Old investigation",
               deletedAt: deleted ? 2 : null,
             }),
-          ],
+          ]),
           delete: async () => {
             deleted = true;
             return { ok: true };
@@ -443,15 +515,70 @@ describe("retention plugin", () => {
       await host.harness.dispose();
     }
   });
+  it("does not move a thread to cold storage when a fork, side chat or other dependent appears after the sweep selected it", async () => {
+    let selected = false;
+    const rows = () => [
+      makeThreadResponse({ id: "thr_forked", archivedAt: 1 }),
+      makeThreadResponse({ id: "thr_chatted", archivedAt: 1 }),
+      makeThreadResponse({ id: "thr_owner", archivedAt: 1 }),
+      makeThreadResponse({ id: "thr_plain", archivedAt: 1 }),
+      ...(selected
+        ? [
+            makeThreadResponse({ id: "thr_fork", sourceThreadId: "thr_forked" }),
+            makeThreadResponse({
+              id: "thr_side_chat",
+              parentThreadId: "thr_chatted",
+              visibility: "hidden",
+            }),
+            makeThreadResponse({
+              id: "thr_dependent",
+              lifecycleOwnerThreadId: "thr_owner",
+            }),
+          ]
+        : []),
+    ];
+    const threads = fakeThreads(rows);
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          ...threads,
+          list: async (args) => {
+            const page = await threads.list(args);
+            if (args.threadIds === undefined) selected = true;
+            return page;
+          },
+          delete: async () => ({ ok: true }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: null,
+        coldStoreAfterDays: 30,
+        deleteAfterDays: null,
+      });
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.delete")).toEqual([
+        [{ threadId: "thr_plain", childThreadsConfirmed: false }],
+      ]);
+      expect(await host.harness.callRpc("state", null)).toMatchObject({
+        lastRun: { coldStoredCount: 1, failedCount: 0 },
+      });
+    } finally {
+      await host.harness.dispose();
+    }
+  });
   it("keeps waiting while the file can't be written, and asks for it again", async () => {
     let failures = 1;
     const host = createFakePluginHost({
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => [
+          ...fakeThreads(() => [
             makeThreadResponse({ id: "thr_old", archivedAt: 1 }),
-          ],
+          ]),
           delete: async () => ({ ok: true }),
           experimental_export: async () => {
             if (failures-- > 0) throw new Error("disk full");
@@ -895,7 +1022,7 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => [
+          ...fakeThreads(() => [
             makeThreadResponse({ id: "thr_old", archivedAt: 1 }),
             makeThreadResponse({
               id: "thr_owned",
@@ -903,7 +1030,7 @@ describe("retention plugin", () => {
               archivedAt: 1,
             }),
             makeThreadResponse({ id: "thr_keep", archivedAt: 1, pinnedAt: 1 }),
-          ],
+          ]),
           delete: async () => ({ ok: true }),
         },
       },
@@ -927,25 +1054,28 @@ describe("retention plugin", () => {
   });
 
   it("skips a group that was pinned or unarchived after the sweep selected it", async () => {
-    let reads = 0;
+    let selected = false;
+    const threads = fakeThreads(() => [
+      makeThreadResponse({
+        id: "thr_pinned",
+        archivedAt: 1,
+        pinnedAt: selected ? Date.now() : null,
+      }),
+      makeThreadResponse({
+        id: "thr_unarchived",
+        archivedAt: selected ? null : 1,
+      }),
+      makeThreadResponse({ id: "thr_old", archivedAt: 1 }),
+    ]);
     const host = createFakePluginHost({
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => {
-            reads++;
-            return [
-              makeThreadResponse({
-                id: "thr_pinned",
-                archivedAt: 1,
-                pinnedAt: reads > 1 ? Date.now() : null,
-              }),
-              makeThreadResponse({
-                id: "thr_unarchived",
-                archivedAt: reads > 1 ? null : 1,
-              }),
-              makeThreadResponse({ id: "thr_old", archivedAt: 1 }),
-            ];
+          ...threads,
+          list: async (args) => {
+            const page = await threads.list(args);
+            if (args.threadIds === undefined) selected = true;
+            return page;
           },
           delete: async () => ({ ok: true }),
         },
@@ -982,10 +1112,10 @@ describe("retention plugin", () => {
       pluginId: "storage-retention",
       sdk: {
         threads: {
-          list: async () => [
+          ...fakeThreads(() => [
             makeThreadResponse({ id: "thr_a", updatedAt: 1 }),
             makeThreadResponse({ id: "thr_b", updatedAt: 1 }),
-          ],
+          ]),
           archive: async () => {
             entered();
             await blocked;

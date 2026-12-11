@@ -32,6 +32,27 @@ export async function readThreadsById(
   }
   return new Map(rows.map((thread) => [thread.id, thread]));
 }
+export async function readThreadsPointingAt(
+  bb: BbPluginApi,
+  threadId: string,
+  signal?: AbortSignal,
+) {
+  const [children, forks] = await Promise.all([
+    bb.sdk.threads.list({
+      includeHidden: true,
+      limit: 200,
+      parentThreadId: threadId,
+      signal,
+    }),
+    bb.sdk.threads.list({
+      includeHidden: true,
+      limit: 200,
+      sourceThreadId: threadId,
+      signal,
+    }),
+  ]);
+  return [...children, ...forks];
+}
 export async function readThreadsInEnvironments(
   bb: BbPluginApi,
   environmentIds: readonly string[],
