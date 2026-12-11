@@ -527,6 +527,7 @@ export const pluginSettingDescriptorSchema = z.discriminatedUnion("type", [
     .object({
       ...pluginSettingBaseSchema,
       type: z.literal("boolean"),
+      experimental_unsetLabel: z.string().min(1).optional(),
       default: z.boolean().optional(),
     })
     .strict(),

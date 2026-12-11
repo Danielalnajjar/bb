@@ -113,6 +113,9 @@ descriptors accept finite numbers and render a numeric input; use
 `experimental_optionLabels` maps select option values to display labels;
 stored values, defaults, `get()`, and `bb plugin config` keep using the option
 values, and a label keyed by anything outside `options` is refused.
+A boolean descriptor with `experimental_unsetLabel` (and no `default`) renders
+as a choice of that label, On and Off; the label clears the setting, so
+`get()` returns `undefined` again.
 
 `experimental_schema` accepts a synchronous, non-transforming Standard Schema
 validator; Zod schemas qualify. It runs on the server for settings-page

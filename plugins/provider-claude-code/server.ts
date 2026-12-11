@@ -10,6 +10,7 @@ export default function plugin(bb: BbPluginApi) {
       label: "Claude Code memory",
       description:
         "Override Claude Code's native auto-memory for bb threads. When unset, ~/.claude/settings.json governs.",
+      experimental_unsetLabel: "Host config",
     },
     subagentsDisabled: {
       type: "boolean",
