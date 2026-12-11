@@ -1083,7 +1083,7 @@ export const events = sqliteTable(
     index("events_turn_request_lookup_idx")
       .on(
         table.threadId,
-        sql`${table.data} ->> '$.requestId'`,
+        sql`CASE WHEN json_valid(${table.data}) THEN ${table.data} ->> '$.requestId' END`,
         table.sequence,
       )
       .where(sql`${table.type} = 'client/turn/requested'`),

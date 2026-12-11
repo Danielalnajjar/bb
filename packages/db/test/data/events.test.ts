@@ -2722,6 +2722,33 @@ describe("events", () => {
     expect(sequencesAcceptedAt(1)).toEqual([]);
   });
 
+  it("stores and skips a client turn request row whose data is not JSON", () => {
+    const { db, thread } = setup();
+    const requestId = "creq_23456789aa";
+    insertEvents(db, noopNotifier, [
+      {
+        threadId: thread.id,
+        sequence: 1,
+        type: "client/turn/requested",
+        ...threadEventFields,
+        data: clientTurnRequestData(requestId, "original"),
+      },
+      {
+        threadId: thread.id,
+        sequence: 2,
+        type: "client/turn/requested",
+        ...threadEventFields,
+        data: "{not json",
+      },
+    ]);
+
+    expect(
+      listStoredClientTurnRequestRowsByKeys(db, {
+        keys: [{ acceptedSequence: 3, requestId, threadId: thread.id }],
+      }).map((row) => row.sequence),
+    ).toEqual([1]);
+  });
+
   it("batches client turn request keys above the SQLite variable limit", () => {
     const { db, thread } = setup();
     const requestId = "creq_23456789ab";

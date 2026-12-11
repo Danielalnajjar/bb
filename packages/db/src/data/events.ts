@@ -2143,7 +2143,7 @@ export function listStoredClientTurnRequestRowsByKeys(
             FROM ${events} AS candidate INDEXED BY events_turn_request_lookup_idx
             WHERE candidate.thread_id = requested.column1
               AND candidate.type = 'client/turn/requested'
-              AND candidate.data ->> '$.requestId' = requested.column2
+              AND CASE WHEN json_valid(candidate.data) THEN candidate.data ->> '$.requestId' END = requested.column2
               AND candidate.sequence < requested.column3
             ORDER BY candidate.sequence DESC
             LIMIT 1
