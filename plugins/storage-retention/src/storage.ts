@@ -1703,8 +1703,6 @@ export function createStorage(
   function cancelArchivedStorage(threadId: string) {
     db.prepare("DELETE FROM archive_cleanup WHERE thread_id = ?").run(threadId);
   }
-  // A settled row stays until the thread is archived again, unarchived or
-  // deleted, so a later scan that still lists its storage does not queue it.
   function settleArchivedStorage(
     entry: { thread_id: string; archived_at: number },
     outcome: "cleared" | "untracked",

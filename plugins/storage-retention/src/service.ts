@@ -92,9 +92,7 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
             break;
           try {
             const threads = [
-              ...(
-                await readThreadsById(bb, candidate.relatedIds)
-              ).values(),
+              ...(await readThreadsById(bb, candidate.relatedIds)).values(),
             ];
             const fresh = selectCandidates(threads, current, Date.now())[
               action
