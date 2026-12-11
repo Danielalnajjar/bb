@@ -8,7 +8,9 @@ import {
 } from "@bb/db";
 import {
   createThreadReadHandlers,
+  THREAD_LIST_READ_TASK,
   THREAD_OUTLINE_MATERIALIZE_NOTICE,
+  THREAD_SEARCH_READ_TASK,
   THREAD_READ_LOG_NOTICE,
   type ThreadOutlineMaterializeNotice,
   type ThreadReadLogNotice,
@@ -21,6 +23,13 @@ const threadReadWorkerUrl = new URL(
   runsFromSource ? "./thread-read-worker.ts" : "./thread-read-worker.js",
   import.meta.url,
 );
+
+// List and search share one worker of their own, so a slow search never
+// delays a thread's timeline reads and pushes.
+const THREAD_LIST_TASKS: ReadonlySet<string> = new Set([
+  THREAD_LIST_READ_TASK,
+  THREAD_SEARCH_READ_TASK,
+]);
 
 export function threadReadPoolSize(): number {
   return Math.max(1, Math.min(4, availableParallelism() - 2));
@@ -60,6 +69,30 @@ export function createThreadReadPool(args: {
   logger: ServerLogger;
   size: number;
 }): DbReadPool {
+  const threadPool = createPool(args, args.size);
+  const listPool = createPool(args, Math.min(1, args.size));
+  const poolFor = (task: string) =>
+    THREAD_LIST_TASKS.has(task) ? listPool : threadPool;
+  return {
+    run: (task, taskArgs, options) =>
+      poolFor(task).run(task, taskArgs, options),
+    post: (task, taskArgs, options) => {
+      poolFor(task).post(task, taskArgs, options);
+    },
+    async close() {
+      await Promise.all([threadPool.close(), listPool.close()]);
+    },
+  };
+}
+
+function createPool(
+  args: {
+    databasePath: string;
+    db: DbConnection;
+    logger: ServerLogger;
+  },
+  size: number,
+): DbReadPool {
   return createDbReadPool({
     createHandlers: createThreadReadHandlers,
     databasePath: args.databasePath,
@@ -93,7 +126,7 @@ export function createThreadReadPool(args: {
         "DB read worker failed to start; serving thread reads on the main thread",
       );
     },
-    size: args.size,
+    size,
     workerUrl: threadReadWorkerUrl,
   });
 }

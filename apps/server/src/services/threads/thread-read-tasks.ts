@@ -19,6 +19,7 @@ import type {
   ThreadConversationOutlineResponse,
   ThreadSearchResponse,
 } from "@bb/server-contract";
+import { requirePublicThread } from "../lib/entity-lookup.js";
 import { createThreadDerivedCache } from "./thread-derived-cache.js";
 import {
   threadListDisplayDeps,
@@ -40,6 +41,8 @@ import {
   type ThreadConversationOutlineMaterialization,
 } from "./timeline.js";
 
+export const THREAD_LIST_READ_TASK = "threads.list";
+export const THREAD_SEARCH_READ_TASK = "threads.search";
 export const THREAD_READ_LOG_NOTICE = "log";
 export const THREAD_OUTLINE_MATERIALIZE_NOTICE =
   "conversation-outline.materialize";
@@ -60,10 +63,11 @@ export interface ThreadConversationRowsContext {
   providerDisplayName: string | undefined;
 }
 
+/** The worker reads the thread row itself, in the same snapshot as its events. */
 export interface ThreadConversationOutlineReadTask {
   context: ThreadConversationRowsContext;
   role: ThreadConversationOutlineItem["role"] | undefined;
-  thread: Thread;
+  threadId: string;
 }
 
 export interface ThreadMessageReadTask {
@@ -71,7 +75,7 @@ export interface ThreadMessageReadTask {
   before: number;
   context: ThreadConversationRowsContext;
   seq: number;
-  thread: Thread;
+  threadId: string;
 }
 
 export interface ThreadListReadTask {
@@ -177,9 +181,10 @@ export function createThreadReadHandlers(
     },
     "conversation-outline.read": (
       db,
-      { context, role, thread }: ThreadConversationOutlineReadTask,
+      { context, role, threadId }: ThreadConversationOutlineReadTask,
       handlerContext,
     ) => {
+      const thread = requirePublicThread(db, threadId);
       const options = conversationRowsOptions(db, thread, context);
       const outlineSequence = getLatestStoredConversationOutlineSequence(db, {
         threadId: thread.id,
@@ -216,18 +221,20 @@ export function createThreadReadHandlers(
         maxSeq: options.maxSeq,
       } satisfies ThreadConversationOutlineResponse;
     },
-    "message.read": (db, task: ThreadMessageReadTask) =>
-      getThreadMessage(db, task.thread, {
-        ...conversationRowsOptions(db, task.thread, task.context),
+    "message.read": (db, task: ThreadMessageReadTask) => {
+      const thread = requirePublicThread(db, task.threadId);
+      return getThreadMessage(db, thread, {
+        ...conversationRowsOptions(db, thread, task.context),
         after: task.after,
         before: task.before,
         seq: task.seq,
-      }),
-    "threads.list": (db, task: ThreadListReadTask) =>
+      });
+    },
+    [THREAD_LIST_READ_TASK]: (db, task: ThreadListReadTask) =>
       toThreadListEntryResponses(threadListDisplayDeps(db, task.display), {
         threads: listThreadsWithPendingInteractionState(db, task.options),
       }),
-    "threads.search": (db, task: ThreadSearchReadTask) => {
+    [THREAD_SEARCH_READ_TASK]: (db, task: ThreadSearchReadTask) => {
       const deps = threadListDisplayDeps(db, task.display);
       const results = searchThreadsWithPendingInteractionState(db, {
         limitPerGroup: task.limitPerGroup,

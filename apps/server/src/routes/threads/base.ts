@@ -71,9 +71,11 @@ import {
   toThreadResponseFromThread,
 } from "../../services/threads/thread-runtime-display.js";
 import { runThreadRead } from "../../services/threads/thread-reads.js";
-import type {
-  ThreadListReadTask,
-  ThreadSearchReadTask,
+import {
+  THREAD_LIST_READ_TASK,
+  THREAD_SEARCH_READ_TASK,
+  type ThreadListReadTask,
+  type ThreadSearchReadTask,
 } from "../../services/threads/thread-read-tasks.js";
 import { assertValidParentThread } from "../../services/threads/thread-parent.js";
 import { handleThreadOwnershipChange } from "../../services/threads/thread-ownership.js";
@@ -194,11 +196,6 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     onValidationError: (msg) => new ApiError(400, "invalid_request", msg),
   });
   const routes = publicApiRoutes.threads;
-  let threadReadCount = 0;
-  const nextThreadReadAffinityKey = (): string => {
-    threadReadCount = (threadReadCount + 1) % 1024;
-    return `threads:${threadReadCount}`;
-  };
 
   get(routes.count, (context, query) => {
     if (query.projectId) {
@@ -335,9 +332,9 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     };
     const json = await runThreadRead(
       deps,
-      "threads.list",
+      THREAD_LIST_READ_TASK,
       task,
-      nextThreadReadAffinityKey(),
+      "threads",
     );
     return context.body(json, 200, { "content-type": "application/json" });
   });
@@ -358,9 +355,9 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     };
     const json = await runThreadRead(
       deps,
-      "threads.search",
+      THREAD_SEARCH_READ_TASK,
       task,
-      nextThreadReadAffinityKey(),
+      "threads",
     );
     return context.body(json, 200, { "content-type": "application/json" });
   });
