@@ -9,7 +9,7 @@ import {
   listLatestTurnFinalAgentMessageEventRows,
   listStoredEventRows as listStoredEventRowRecords,
 } from "@bb/db";
-import type { DbConnection, StoredEventRow } from "@bb/db";
+import type { DbConnection, DbQueryConnection, StoredEventRow } from "@bb/db";
 import { toRecord } from "@bb/core-ui";
 import { buildThreadEventRow, parseStoredThreadEvent } from "@bb/domain";
 import { threadScope, turnScope } from "@bb/domain";
@@ -171,7 +171,7 @@ interface GetTurnFinalOutputArgs {
 }
 
 export function getTurnFinalOutput(
-  db: DbConnection,
+  db: DbQueryConnection,
   args: GetTurnFinalOutputArgs,
 ): string | null {
   const row = getTurnFinalAgentMessageEventRow(db, args);
@@ -216,7 +216,7 @@ export function listLatestTurnFinalAgentReplies(
 }
 
 export function getLastThreadErrorMessage(
-  db: DbConnection,
+  db: DbQueryConnection,
   threadId: string,
 ): string | null {
   const row = getLatestThreadErrorEventRow(db, {

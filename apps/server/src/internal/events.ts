@@ -46,9 +46,8 @@ import {
   maybePruneActiveThreadEventHistory,
 } from "../services/system/event-pruning.js";
 import {
+  completeRootTurn,
   executeTurnEndFollowUpBestEffort,
-  idleFollowUpForTurnEnd,
-  planTurnEnd,
   type TurnEndFollowUp,
 } from "../services/threads/turn-end-follow-ups.js";
 import type { ThreadLifecycleEffect } from "../services/threads/lifecycle/machine.js";
@@ -415,42 +414,15 @@ async function applyEventEffects(
         if (aimedAtByStop && event.status !== "interrupted") {
           continue;
         }
-        const outcome = runThreadLifecycleTransaction(deps, entry.threadId, {
-          type: "turn.completed",
-          turnId,
-          status: event.status,
-        });
-        const ended = outcome.effects.find(
-          (effect) => effect.kind === "turn-ended",
-        );
-        await finishLifecycleFromEvents(deps, outcome, followUps);
-        if (ended === undefined || ended.kind !== "turn-ended") {
-          continue;
-        }
-        const plan = planTurnEnd(deps, {
+        const completed = await completeRootTurn(deps, {
           aimedAtByStop,
           failedParentNotificationThreadIds,
           status: event.status,
           thread,
           turnId,
         });
-        const idle =
-          ended.disposition === "applied" && outcome.thread?.status === "idle";
-        const idleFollowUp = idle
-          ? idleFollowUpForTurnEnd(plan, {
-              status: event.status,
-              threadId: entry.threadId,
-            })
-          : null;
-        if (
-          plan.continuation === null ||
-          !(idle || ended.disposition === "held")
-        ) {
-          followUps.push(...plan.parentNotifications);
-        }
-        if (idleFollowUp !== null) {
-          followUps.push(idleFollowUp);
-        }
+        await finishLifecycleFromEvents(deps, completed.outcome, followUps);
+        followUps.push(...completed.followUps);
         continue;
       }
 
