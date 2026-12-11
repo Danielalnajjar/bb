@@ -39,3 +39,58 @@ describe("skillFrontmatterBlock", () => {
     );
   });
 });
+
+describe("parseSkillMetadata", () => {
+  it("parses plain YAML frontmatter", () => {
+    expect(
+      parseSkillMetadata(
+        "---\nname: review\ndescription: Review diffs\nargument-hint: <pr>\n---\n# Review\n",
+      ),
+    ).toEqual({
+      name: "review",
+      description: "Review diffs",
+      argumentHint: "<pr>",
+      error: null,
+    });
+  });
+
+  it.each([
+    ["js", "---js"],
+    ["javascript", "---javascript"],
+    ["bom-prefixed js", `${BYTE_ORDER_MARK}---js`],
+    ["whitespace-prefixed js", "  ---js"],
+  ])(
+    "rejects %s frontmatter without evaluating JavaScript",
+    (_label, opener) => {
+      const markerKey = "__bbSkillMetadataEvalMarker";
+      Reflect.deleteProperty(globalThis, markerKey);
+      try {
+        const content = [
+          opener,
+          "(() => {",
+          `  globalThis.${markerKey} = "executed";`,
+          '  return { name: "review", description: "Review diffs" };',
+          "})()",
+          "---",
+          "# Review",
+        ].join("\n");
+
+        const result = parseSkillMetadata(content);
+
+        expect(result.error).not.toBeNull();
+        expect(result.name).toBeNull();
+        expect(result.description).toBeNull();
+        expect(Reflect.get(globalThis, markerKey)).toBeUndefined();
+      } finally {
+        Reflect.deleteProperty(globalThis, markerKey);
+      }
+    },
+  );
+
+  it("returns an error for malformed YAML frontmatter", () => {
+    const result = parseSkillMetadata(cases.invalidYaml!);
+    expect(result.error).not.toBeNull();
+    expect(result.name).toBeNull();
+    expect(result.description).toBeNull();
+  });
+});

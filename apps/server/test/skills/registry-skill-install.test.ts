@@ -419,4 +419,75 @@ describe("installServerRegistrySkill", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ["---js", "---js"],
+    ["---javascript", "---javascript"],
+    ["BOM-prefixed ---js", `${String.fromCharCode(0xfeff)}---js`],
+  ])(
+    "rejects %s frontmatter without executing JavaScript or leaving installed files",
+    async (_label, opener) => {
+      const markerKey = "__bbGrayMatterEvalMarker";
+      Reflect.deleteProperty(globalThis, markerKey);
+      const dataDir = await mkdtemp(
+        join(tmpdir(), "bb-registry-js-frontmatter-test-"),
+      );
+      try {
+        const skillMarkdown = [
+          opener,
+          "(() => {",
+          `  globalThis.${markerKey} = "inert-marker-" + String(1 + 1);`,
+          '  return { name: "find-skills", description: "marker-" + String(1 + 1) };',
+          "})()",
+          "---",
+          "# Demo skill",
+        ].join("\n");
+        stubDownloadedSkill("find-skills", skillMarkdown);
+
+        await expect(
+          installServerRegistrySkill({
+            dataDir,
+            packageRef: "vercel-labs/skills",
+            registrySkillId: "github.com/vercel-labs/skills/find-skills",
+            skillId: "find-skills",
+          }),
+        ).rejects.toMatchObject({
+          status: 422,
+          body: { code: "registry_skill_invalid" },
+        });
+        expect(Reflect.get(globalThis, markerKey)).toBeUndefined();
+        expect(existsSync(join(dataDir, "skills", "find-skills"))).toBe(false);
+      } finally {
+        Reflect.deleteProperty(globalThis, markerKey);
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects malformed YAML frontmatter without installing the skill", async () => {
+    const dataDir = await mkdtemp(
+      join(tmpdir(), "bb-registry-invalid-yaml-test-"),
+    );
+    try {
+      stubDownloadedSkill(
+        "find-skills",
+        "---\nname: [unclosed\ndescription: Test skill.\n---\n",
+      );
+
+      await expect(
+        installServerRegistrySkill({
+          dataDir,
+          packageRef: "vercel-labs/skills",
+          registrySkillId: "github.com/vercel-labs/skills/find-skills",
+          skillId: "find-skills",
+        }),
+      ).rejects.toMatchObject({
+        status: 422,
+        body: { code: "registry_skill_invalid" },
+      });
+      expect(existsSync(join(dataDir, "skills", "find-skills"))).toBe(false);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
 });

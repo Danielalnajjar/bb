@@ -1,5 +1,16 @@
 import matter from "gray-matter";
 
+const rejectJavascriptEngine = (): never => {
+  throw new Error("JavaScript frontmatter is not allowed");
+};
+
+const SAFE_MATTER_OPTIONS = {
+  engines: {
+    js: rejectJavascriptEngine,
+    javascript: rejectJavascriptEngine,
+  },
+};
+
 export interface SkillMetadata {
   name: string | null;
   description: string | null;
@@ -16,7 +27,10 @@ export function parseSkillMetadata(content: string): SkillMetadata {
     };
   }
   try {
-    const data: Record<string, unknown> = matter(content).data;
+    const data: Record<string, unknown> = matter(
+      content,
+      SAFE_MATTER_OPTIONS,
+    ).data;
     const field = (key: string): string | null => {
       const value = data[key];
       return typeof value === "string" && value.trim() ? value.trim() : null;

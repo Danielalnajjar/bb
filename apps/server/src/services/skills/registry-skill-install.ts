@@ -10,7 +10,7 @@ import {
   MAX_SKILL_TREE_DEPTH,
   MAX_SKILL_TREE_FILES,
 } from "@bb/host-daemon-contract/skill-tree";
-import matter from "gray-matter";
+import { parseSkillMetadata } from "@bb/skill-index/metadata";
 import { ApiError } from "../../errors.js";
 import { REGISTRY_SKILL_NAME_PATTERN } from "./registry-parse.js";
 import {
@@ -149,10 +149,8 @@ async function validateSkillFile(
       "Skill is missing SKILL.md",
     );
   }
-  let data: Record<string, unknown>;
-  try {
-    data = matter(content).data;
-  } catch {
+  const metadata = parseSkillMetadata(content);
+  if (metadata.error !== null) {
     throw new ApiError(
       422,
       "registry_skill_invalid",
@@ -160,10 +158,9 @@ async function validateSkillFile(
     );
   }
   if (
-    data.name !== skillId ||
-    typeof data.description !== "string" ||
-    data.description.trim().length === 0 ||
-    data.description.length > 1_024
+    metadata.name !== skillId ||
+    metadata.description === null ||
+    metadata.description.length > 1_024
   ) {
     throw new ApiError(
       422,
