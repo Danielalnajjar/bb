@@ -1315,7 +1315,7 @@
           "name": "events_turn_request_lookup_idx",
           "columns": [
             "thread_id",
-            "\"data\" ->> '$.requestId'",
+            "CASE WHEN json_valid(\"data\") THEN \"data\" ->> '$.requestId' END",
             "sequence"
           ],
           "isUnique": false,
@@ -6262,7 +6262,7 @@
     "indexes": {
       "events_turn_request_lookup_idx": {
         "columns": {
-          "\"data\" ->> '$.requestId'": {
+          "CASE WHEN json_valid(\"data\") THEN \"data\" ->> '$.requestId' END": {
             "isExpression": true
           }
         }

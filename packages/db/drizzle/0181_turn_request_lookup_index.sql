@@ -1,1 +1,1 @@
-CREATE INDEX IF NOT EXISTS `events_turn_request_lookup_idx` ON `events` (`thread_id`,"data" ->> '$.requestId',`sequence`) WHERE "events"."type" = 'client/turn/requested';
+CREATE INDEX IF NOT EXISTS `events_turn_request_lookup_idx` ON `events` (`thread_id`,CASE WHEN json_valid("data") THEN "data" ->> '$.requestId' END,`sequence`) WHERE "events"."type" = 'client/turn/requested';
