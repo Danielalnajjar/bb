@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import {
+  bumpThreadEventRewriteGeneration,
   createDbReadPool,
   getThread,
   readThreadEventRewriteGenerations,
+  threadConversationOutlines,
+  threads,
   type DbReadPool,
 } from "@bb/db";
 import { defaultFeatureFlags, type Thread } from "@bb/domain";
@@ -12,9 +16,15 @@ import { resolveThreadHeadStateOptions } from "../../../src/services/threads/thr
 import { runThreadRead } from "../../../src/services/threads/thread-reads.js";
 import {
   createThreadReadHandlers,
+  THREAD_LIST_READ_TASK,
+  THREAD_SEARCH_READ_TASK,
+  type ThreadConversationOutlineReadTask,
   type ThreadConversationRowsContext,
+  type ThreadListReadTask,
   type ThreadMessageReadTask,
+  type ThreadSearchReadTask,
 } from "../../../src/services/threads/thread-read-tasks.js";
+import { readThreadListDisplayState } from "../../../src/services/threads/thread-runtime-display.js";
 import type {
   ThreadTimelinePushResult,
   ThreadTimelinePushTask,
@@ -105,6 +115,14 @@ function rowsContext(thread: Thread): ThreadConversationRowsContext {
     includeClearedContextHistory: false,
     providerDisplayName: undefined,
   };
+}
+
+function storedOutlineCount(testThread: TestThread): number {
+  return testThread.db
+    .select()
+    .from(threadConversationOutlines)
+    .where(eq(threadConversationOutlines.threadId, testThread.thread.id))
+    .all().length;
 }
 
 function pushContext(thread: Thread): ThreadTimelineWindowContext {
@@ -211,7 +229,7 @@ describe("thread read worker pool", () => {
             before: 0,
             context: rowsContext(thread),
             seq: 99,
-            thread,
+            threadId: thread.id,
           };
           const error = await runThreadRead(
             { readPool: worker },
@@ -283,6 +301,95 @@ describe("thread read worker pool", () => {
             messageDelta(" five"),
           ]);
           expect((await profile()).foldedEventCount).toBe(2);
+        } finally {
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "serves list, search and outline reads from a read-only worker and stores the outline on the writer",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        seedConversation(testThread);
+        testThread.db
+          .update(threads)
+          .set({ status: "idle" })
+          .where(eq(threads.id, testThread.thread.id))
+          .run();
+        const { worker } = pools(testThread);
+        try {
+          const thread = getThread(testThread.db, testThread.thread.id)!;
+          const display = readThreadListDisplayState(harness.deps);
+          const list: ThreadListReadTask = {
+            display,
+            options: { includeHidden: true },
+          };
+          const listed: Array<{ id: string }> = JSON.parse(
+            await worker.run(THREAD_LIST_READ_TASK, list, {
+              affinityKey: "threads",
+            }),
+          );
+          expect(listed.map(({ id }) => id)).toContain(thread.id);
+          const search: ThreadSearchReadTask = {
+            display,
+            limitPerGroup: 5,
+            query: "hello",
+          };
+          expect(
+            JSON.parse(
+              await worker.run(THREAD_SEARCH_READ_TASK, search, {
+                affinityKey: "threads",
+              }),
+            ),
+          ).toMatchObject({ active: expect.any(Object) });
+          const outline: ThreadConversationOutlineReadTask = {
+            context: rowsContext(thread),
+            role: undefined,
+            threadId: thread.id,
+          };
+          expect(
+            JSON.parse(
+              await worker.run("conversation-outline.read", outline, {
+                affinityKey: thread.id,
+              }),
+            ),
+          ).toMatchObject({ maxSeq: 3 });
+          expect(storedOutlineCount(testThread)).toBe(1);
+        } finally {
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "drops an outline built across a rewrite instead of storing it",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        seedConversation(testThread);
+        testThread.db
+          .update(threads)
+          .set({ status: "idle" })
+          .where(eq(threads.id, testThread.thread.id))
+          .run();
+        const { worker } = pools(testThread);
+        try {
+          const thread = getThread(testThread.db, testThread.thread.id)!;
+          const outline: ThreadConversationOutlineReadTask = {
+            context: rowsContext(thread),
+            role: undefined,
+            threadId: thread.id,
+          };
+          const read = worker.run("conversation-outline.read", outline, {
+            affinityKey: thread.id,
+          });
+          bumpThreadEventRewriteGeneration(testThread.db, thread.id);
+          await read;
+          expect(storedOutlineCount(testThread)).toBe(0);
         } finally {
           await worker.close();
         }

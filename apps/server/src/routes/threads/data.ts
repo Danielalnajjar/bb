@@ -255,7 +255,7 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     const task: ThreadConversationOutlineReadTask = {
       context: resolveConversationRowsContext(thread),
       role: query.role,
-      thread,
+      threadId: thread.id,
     };
     const json = await runThreadRead(
       deps,
@@ -284,7 +284,7 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
       before,
       context: resolveConversationRowsContext(thread),
       seq: messageSeq,
-      thread,
+      threadId: thread.id,
     };
     const json = await runThreadRead(deps, "message.read", task, thread.id);
     return context.body(json, 200, { "content-type": "application/json" });
