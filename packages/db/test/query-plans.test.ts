@@ -41,6 +41,7 @@ import {
   listOpenBackgroundTaskItemRowsForThread,
   listStoredBufferedTextDeltaRowsByItems,
   listStoredClientTurnRequestIdsInRange,
+  listStoredClientTurnRequestRowsByKeys,
   listStoredConversationOutlineEventRows,
   listStoredDelegatingItemRowsByItemIds,
   listStoredEventRows,
@@ -1374,6 +1375,21 @@ describe("slow query index plans", () => {
         }),
       plan: [
         "SEARCH events USING INDEX events_thread_type_sequence_idx (thread_id=? AND type=? AND sequence>? AND sequence<?)",
+      ],
+    },
+    {
+      name: "listStoredClientTurnRequestRowsByKeys",
+      run: (db: DbConnection, threadId: string) =>
+        listStoredClientTurnRequestRowsByKeys(db, {
+          keys: [{ acceptedSequence: 10, requestId: "request-1", threadId }],
+        }),
+      plan: [
+        "CO-ROUTINE requested",
+        "SCAN CONSTANT ROW",
+        "SCAN requested",
+        "SEARCH events USING INDEX sqlite_autoindex_events_1 (id=?)",
+        "CORRELATED SCALAR SUBQUERY 2",
+        "SEARCH candidate USING INDEX events_turn_request_lookup_idx (thread_id=? AND <expr>=? AND sequence<?)",
       ],
     },
     {

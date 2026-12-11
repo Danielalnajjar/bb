@@ -853,7 +853,6 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
   {
     name: `${EVENTS}#listStoredClientTurnRequestRowsByKeys`,
     variant: MISSING_KEY,
-    growsWith: { history: MISSING_REQUEST_GROWTH },
     run: (db, fixture) =>
       listStoredClientTurnRequestRowsByKeys(db, {
         keys: [
