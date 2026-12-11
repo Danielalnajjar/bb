@@ -271,6 +271,8 @@ interface AcpThreadSession {
   loading: boolean;
   loadingSessionId: string | undefined;
   pendingLoadUsageUpdate: AcpUsageUpdate | undefined;
+  loadReplayGate: AcpSessionLoadReplayGate | undefined;
+  nativeConfigVersion: number;
   grokContextWindowSize: number | undefined;
   promptUsageTotal: ThreadEventTokenUsageBreakdown | null;
   stopping: boolean;
@@ -282,6 +284,13 @@ interface AcpThreadSession {
   deferStartEmit: AcpDeferredStartEmitter | undefined;
   awaitingFirstPrompt: boolean;
   turnOutputCount: number;
+}
+
+interface AcpSessionLoadReplayGate {
+  hasReplayActivity: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  onReplayIdle: () => void;
+  configOptions: readonly AcpConfigOption[] | undefined;
 }
 
 type AcpDeferredStartEmitter = (
@@ -339,6 +348,7 @@ const ACP_SESSION_BUSY_ERROR_CODE = -32003;
 const ACP_LOST_SESSION_MESSAGE =
   /\bsession\b(?:\s+\S+)?\s+not found|\bsession lock unavailable\b/i;
 const ACP_SESSION_SETUP_TIMEOUT_MS = 300_000;
+const ACP_SESSION_LOAD_REPLAY_IDLE_MS = 2_000;
 const ACP_SESSION_CONFIG_TIMEOUT_MS = 60_000;
 const ACP_AUTHENTICATE_TIMEOUT_MS = 120_000;
 
@@ -2577,7 +2587,35 @@ function liveSessionForThread(
   return session;
 }
 
+function clearSessionLoadReplayGate(session: AcpThreadSession): void {
+  const gate = session.loadReplayGate;
+  if (gate === undefined) {
+    return;
+  }
+  if (gate.idleTimer !== undefined) {
+    clearTimeout(gate.idleTimer);
+    gate.idleTimer = undefined;
+  }
+  session.loadReplayGate = undefined;
+}
+
+function noteSessionLoadReplayActivity(session: AcpThreadSession): void {
+  const gate = session.loadReplayGate;
+  if (gate === undefined || session.stopping) {
+    return;
+  }
+  gate.hasReplayActivity = true;
+  if (gate.idleTimer !== undefined) {
+    clearTimeout(gate.idleTimer);
+  }
+  gate.idleTimer = setTimeout(() => {
+    gate.idleTimer = undefined;
+    gate.onReplayIdle();
+  }, ACP_SESSION_LOAD_REPLAY_IDLE_MS);
+}
+
 function removeSession(session: AcpThreadSession): void {
+  clearSessionLoadReplayGate(session);
   for (const controller of session.pendingToolCalls) controller.abort();
   if (sessionsByBbThreadId.get(session.bbThreadId) === session) {
     sessionsByBbThreadId.delete(session.bbThreadId);
@@ -2808,6 +2846,8 @@ async function startAgentSession(
     loading: false,
     loadingSessionId: undefined,
     pendingLoadUsageUpdate: undefined,
+    loadReplayGate: undefined,
+    nativeConfigVersion: 0,
     grokContextWindowSize: undefined,
     promptUsageTotal: null,
     stopping: false,
@@ -2914,6 +2954,9 @@ async function startAgentSession(
       request.kind === "resume"
         ? request.resumeProviderThreadId
         : forkHandoffProviderThreadId;
+    let provisionalLoadPromise:
+      | Promise<AcpConfigStateResult | null>
+      | undefined;
     if (
       resumeProviderThreadId !== undefined &&
       (capabilities.session.resume || supportsLoadSession)
@@ -2921,12 +2964,14 @@ async function startAgentSession(
       const restoreMethod = capabilities.session.resume
         ? "session/resume"
         : "session/load";
+      const allowReplayIdleReadiness =
+        restoreMethod === "session/load" && request.kind === "resume";
       session.loading = true;
       session.loadingSessionId = resumeProviderThreadId;
       session.pendingLoadUsageUpdate = undefined;
       session.model.beginReplay();
       try {
-        const configState = await connection.request({
+        const loadRequestPromise = connection.request({
           method: restoreMethod,
           params: {
             sessionId: resumeProviderThreadId,
@@ -2937,16 +2982,59 @@ async function startAgentSession(
           resultSchema: z.union([acpConfigStateResultSchema, z.null()]),
           timeoutMs: ACP_SESSION_SETUP_TIMEOUT_MS,
         });
-        if (configState?.configOptions !== undefined) {
-          loadedConfigOptions = configState.configOptions;
+        if (allowReplayIdleReadiness) {
+          const replayIdlePromise = new Promise<"replay_idle">((resolve) => {
+            session.loadReplayGate = {
+              hasReplayActivity: false,
+              idleTimer: undefined,
+              onReplayIdle: () => resolve("replay_idle"),
+              configOptions: undefined,
+            };
+          });
+          const loadOutcome = await Promise.race([
+            loadRequestPromise.then((configState) => ({
+              kind: "response" as const,
+              configState,
+            })),
+            replayIdlePromise.then(() => ({ kind: "replay_idle" as const })),
+          ]);
+          if (loadOutcome.kind === "response") {
+            const { configState } = loadOutcome;
+            if (configState?.configOptions !== undefined) {
+              loadedConfigOptions = configState.configOptions;
+            } else if (session.loadReplayGate?.configOptions !== undefined) {
+              loadedConfigOptions = session.loadReplayGate.configOptions;
+            }
+            if (configState?.models !== undefined) {
+              loadedModels = configState.models;
+            }
+            rememberGrokContextWindow(session, configState?.models);
+            sessionId = resumeProviderThreadId;
+          } else {
+            provisionalLoadPromise = loadRequestPromise;
+            void provisionalLoadPromise.catch(() => {});
+            if (session.loadReplayGate?.configOptions !== undefined) {
+              loadedConfigOptions = session.loadReplayGate.configOptions;
+            }
+            sessionId = resumeProviderThreadId;
+          }
+        } else {
+          const configState = await loadRequestPromise;
+          if (configState?.configOptions !== undefined) {
+            loadedConfigOptions = configState.configOptions;
+          }
+          if (configState?.models !== undefined) {
+            loadedModels = configState.models;
+          }
+          rememberGrokContextWindow(session, configState?.models);
+          sessionId = resumeProviderThreadId;
         }
-        if (configState?.models !== undefined) {
-          loadedModels = configState.models;
-        }
-        rememberGrokContextWindow(session, configState?.models);
-        sessionId = resumeProviderThreadId;
       } catch (error) {
-        if (isAcpAuthRequiredResponse(error) || request.kind === "fork") {
+        if (
+          isAcpAuthRequiredResponse(error) ||
+          request.kind === "fork" ||
+          session.stopping
+        ) {
           throw error;
         }
         sessionId = undefined;
@@ -2954,6 +3042,7 @@ async function startAgentSession(
         session.loadingSessionId = undefined;
         session.pendingLoadUsageUpdate = undefined;
       } finally {
+        clearSessionLoadReplayGate(session);
         session.model.endReplay();
       }
     }
@@ -3087,6 +3176,53 @@ async function startAgentSession(
     }
     deferredEmits.length = 0;
     unrestoredThreads.delete(bbThreadId);
+    if (
+      provisionalLoadPromise !== undefined &&
+      resumeProviderThreadId !== undefined
+    ) {
+      const configVersionAtReady = session.nativeConfigVersion;
+      void provisionalLoadPromise
+        .then(async (configState) => {
+          if (
+            session.stopping ||
+            session.connection.exited ||
+            session.providerThreadId !== resumeProviderThreadId ||
+            configState === null
+          ) {
+            return;
+          }
+          rememberGrokContextWindow(session, configState.models);
+          if (session.nativeConfigVersion !== configVersionAtReady) {
+            return;
+          }
+          session.nativeConfig = {
+            configOptions:
+              configState.configOptions ?? session.nativeConfig.configOptions,
+            models: configState.models ?? session.nativeConfig.models,
+          };
+          if (configState.configOptions !== undefined) {
+            publishSessionStateEvents(
+              session,
+              session.model.applyConfigOptions(configState.configOptions),
+            );
+          } else if (
+            session.nativeConfig.configOptions === undefined &&
+            (configState.models !== undefined || "modes" in configState)
+          ) {
+            publishSessionStateEvents(
+              session,
+              session.model.applySessionSetup(configState),
+            );
+          }
+          await selectAcpNativeModel({
+            session,
+            sessionId: resumeProviderThreadId,
+            modelSelection: session.construction.modelSelection,
+            nativeReasoning: session.construction.nativeReasoning,
+          });
+        })
+        .catch(() => {});
+    }
     return session;
   } catch (error) {
     session.stopping = true;
@@ -3109,6 +3245,7 @@ async function stopSession(
     return;
   }
   session.stopping = true;
+  clearSessionLoadReplayGate(session);
   dropQueuedTurnInputs(
     session,
     "ACP session stopped before the steer was sent",
@@ -3323,6 +3460,7 @@ async function applySessionOptionSelections(
         session.model.applyConfigOptionValue(optionId, value),
       );
     }
+    session.nativeConfigVersion += 1;
   }
 }
 
@@ -3941,6 +4079,7 @@ async function applyNativeModelSelection(
   session: AcpThreadSession,
   construction: AcpSessionParams,
 ): Promise<AcpThreadSession> {
+  session.nativeConfigVersion += 1;
   await selectAcpNativeModel({
     session,
     sessionId: session.providerThreadId,
@@ -4217,10 +4356,22 @@ function handleSessionUpdateNotification(
   if (session.loading) {
     if (parsed.data.sessionId === session.loadingSessionId) {
       session.model.applySessionUpdate(rawUpdate);
+      noteSessionLoadReplayActivity(session);
       if (parsed.data.update.sessionUpdate === "usage_update") {
         const usageUpdate = acpUsageUpdateSchema.safeParse(parsed.data.update);
         if (usageUpdate.success) {
           session.pendingLoadUsageUpdate = usageUpdate.data;
+        }
+      } else if (parsed.data.update.sessionUpdate === "config_option_update") {
+        const configState = acpConfigStateResultSchema.safeParse(
+          parsed.data.update,
+        );
+        if (
+          configState.success &&
+          configState.data.configOptions !== undefined &&
+          session.loadReplayGate !== undefined
+        ) {
+          session.loadReplayGate.configOptions = configState.data.configOptions;
         }
       }
     }
@@ -4247,6 +4398,7 @@ function handleSessionUpdateNotification(
         ...session.nativeConfig,
         configOptions: configState.data.configOptions,
       };
+      session.nativeConfigVersion += 1;
     }
   }
   const metaCompaction = readAcpMetaCompaction(parsed.data.update);

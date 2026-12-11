@@ -6105,6 +6105,417 @@ describe("acp bridge", () => {
     expect(agentMessageTexts()).toContain("selected-effort:high");
   });
 
+  it("becomes provisionally ready after 2 seconds of replay silence on a stalled session/load", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-stalled");
+    const requestLog = join(workspaceDir, "requests-stalled.log");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          model: "fake/strong",
+          reasoningLevel: "high",
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({
+              envVars: {
+                FAKE_ACP_STALL_LOAD: "1",
+                FAKE_ACP_LOAD_REPLAY_TEXT: "replayed history",
+                FAKE_ACP_LOAD_REPLAY_CONFIG: "1",
+                FAKE_ACP_USAGE_ON_LOAD: "1",
+                FAKE_ACP_MODEL_CONFIG: "1",
+                FAKE_ACP_THOUGHT_LEVEL_CONFIG: "1",
+                FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+                FAKE_ACP_REQUEST_LOG: requestLog,
+              },
+            }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () =>
+          existsSync(replaySentFile) && vi.getTimerCount() >= 2
+            ? true
+            : undefined,
+        "replay-idle timer to be armed",
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const response = await waitForResponse(resumeId);
+      expect(response.result).toEqual({
+        providerThreadId: first.providerThreadId,
+        sessionRestorable: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(threadEventsOfType("provider/warning")).toHaveLength(0);
+    expect(
+      threadEventsOfType("thread/contextWindowUsage/updated").at(-1),
+    ).toMatchObject({
+      contextWindowUsage: {
+        usedTokens: 24_000,
+        modelContextWindow: 128_000,
+        estimated: false,
+      },
+    });
+    const methods = readFileSync(requestLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as { method?: string }).method);
+    expect(methods).toContain("session/load");
+    expect(methods).not.toContain("session/new");
+
+    sendTurnRequest("turn/start", first.providerThreadId, {
+      input: [{ type: "text", text: "echo-selected-effort", mentions: [] }],
+    });
+    await waitForTurnCompleted();
+    expect(agentMessageTexts()).toContain("selected-effort:high");
+  });
+
+  it("adopts a late session/load reply after provisional readiness and applies native model config", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-late");
+    const replyTriggerFile = join(workspaceDir, "reply-trigger-late");
+    const requestLog = join(workspaceDir, "requests-late.log");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          model: "fake/strong",
+          reasoningLevel: "high",
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({
+              envVars: {
+                FAKE_ACP_LOAD_SESSION: "1",
+                FAKE_ACP_LOAD_REPLAY_TEXT: "replayed history",
+                FAKE_ACP_MODEL_CONFIG: "1",
+                FAKE_ACP_THOUGHT_LEVEL_CONFIG: "1",
+                FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+                FAKE_ACP_LOAD_REPLY_TRIGGER_FILE: replyTriggerFile,
+                FAKE_ACP_REQUEST_LOG: requestLog,
+              },
+            }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () =>
+          existsSync(replaySentFile) && vi.getTimerCount() >= 2
+            ? true
+            : undefined,
+        "replay-idle timer to be armed",
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const response = await waitForResponse(resumeId);
+      expect(response.result).toEqual({
+        providerThreadId: first.providerThreadId,
+        sessionRestorable: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    writeFileSync(replyTriggerFile, "go");
+    await waitFor(() => {
+      if (!existsSync(requestLog)) return undefined;
+      const requests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              method?: string;
+              params?: { configId?: string; value?: string };
+            },
+        );
+      return requests.some(
+        (entry) =>
+          entry.method === "session/set_config_option" &&
+          entry.params?.configId === "effort" &&
+          entry.params?.value === "high",
+      )
+        ? true
+        : undefined;
+    }, "late session/load reply to apply native model and reasoning");
+
+    sendTurnRequest("turn/start", first.providerThreadId, {
+      input: [{ type: "text", text: "echo-selected-effort", mentions: [] }],
+    });
+    await waitForTurnCompleted();
+    expect(agentMessageTexts()).toContain("selected-effort:high");
+  });
+
+  it("does not overwrite config from a late session/load reply after a user model change", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-override");
+    const replyTriggerFile = join(workspaceDir, "reply-trigger-override");
+    const requestLog = join(workspaceDir, "requests-override.log");
+    const resumeEnv = {
+      FAKE_ACP_LOAD_SESSION: "1",
+      FAKE_ACP_LOAD_REPLAY_TEXT: "replayed history",
+      FAKE_ACP_LOAD_REPLAY_CONFIG: "1",
+      FAKE_ACP_MODEL_CONFIG: "1",
+      FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+      FAKE_ACP_LOAD_REPLY_TRIGGER_FILE: replyTriggerFile,
+      FAKE_ACP_REQUEST_LOG: requestLog,
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          model: "fake/default",
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({ envVars: resumeEnv }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () =>
+          existsSync(replaySentFile) && vi.getTimerCount() >= 2
+            ? true
+            : undefined,
+        "replay-idle timer to be armed",
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const response = await waitForResponse(resumeId);
+      expect(response.result).toEqual({
+        providerThreadId: first.providerThreadId,
+        sessionRestorable: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    sendTurnRequest("turn/start", first.providerThreadId, {
+      input: [{ type: "text", text: "hello", mentions: [] }],
+      options: executionOptions({
+        model: "fake/strong",
+        providerOptions: {
+          acpLaunchSpec: acpLaunchSpec({ envVars: resumeEnv }),
+        },
+      }),
+    });
+    await waitForTurnCompleted();
+
+    const setConfigCountBeforeLateReply = readFileSync(requestLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(
+        (line) =>
+          (JSON.parse(line) as { method?: string }).method ===
+          "session/set_config_option",
+      ).length;
+    expect(setConfigCountBeforeLateReply).toBeGreaterThan(0);
+
+    writeFileSync(replyTriggerFile, "go");
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 120));
+
+    const setConfigCountAfterLateReply = readFileSync(requestLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(
+        (line) =>
+          (JSON.parse(line) as { method?: string }).method ===
+          "session/set_config_option",
+      ).length;
+    expect(setConfigCountAfterLateReply).toBe(setConfigCountBeforeLateReply);
+  });
+
+  it("ignores a late session/load error after provisional readiness", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-late-error");
+    const replyTriggerFile = join(workspaceDir, "reply-trigger-late-error");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({
+              envVars: {
+                FAKE_ACP_FAIL_LOAD: "1",
+                FAKE_ACP_LOAD_REPLAY_TEXT: "replayed history",
+                FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+                FAKE_ACP_LOAD_REPLY_TRIGGER_FILE: replyTriggerFile,
+              },
+            }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () =>
+          existsSync(replaySentFile) && vi.getTimerCount() >= 2
+            ? true
+            : undefined,
+        "replay-idle timer to be armed",
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const response = await waitForResponse(resumeId);
+      expect(response.result).toEqual({
+        providerThreadId: first.providerThreadId,
+        sessionRestorable: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    writeFileSync(replyTriggerFile, "go");
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 120));
+
+    sendTurnRequest("turn/start", first.providerThreadId, {
+      input: [{ type: "text", text: "hello", mentions: [] }],
+    });
+    await waitForTurnCompleted();
+    expect(agentMessageTexts()).toContain("echo:hello");
+    expect(threadEventsOfType("provider/warning")).toHaveLength(0);
+  });
+
+  it("does not trigger replay-idle readiness when zero replay updates arrive", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-zero");
+    const replyTriggerFile = join(workspaceDir, "reply-trigger-zero");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let resumeId = 0;
+    try {
+      resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({
+              envVars: {
+                FAKE_ACP_FAIL_LOAD: "1",
+                FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+                FAKE_ACP_LOAD_REPLY_TRIGGER_FILE: replyTriggerFile,
+              },
+            }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () => (existsSync(replaySentFile) ? true : undefined),
+        "session/load to arrive at agent with zero replay updates",
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(findResponse(resumeId)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    writeFileSync(replyTriggerFile, "go");
+    const response = await waitForResponse(resumeId);
+    const result = response.result;
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      Array.isArray(result) ||
+      typeof result.providerThreadId !== "string"
+    ) {
+      throw new Error("thread/resume did not return a providerThreadId");
+    }
+    expect(result.providerThreadId).not.toBe(first.providerThreadId);
+    expect(threadEventsOfType("provider/warning")).not.toHaveLength(0);
+  });
+
+  it("stops cleanly during a stalled session/load without falling back to session/new", async () => {
+    const first = await startThread({
+      envVars: { FAKE_ACP_LOAD_SESSION: "1" },
+    });
+    await stopThread(first.providerThreadId);
+
+    const replaySentFile = join(workspaceDir, "replay-sent-stop");
+    const requestLog = join(workspaceDir, "requests-stop.log");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumeId = sendRequest("thread/resume", {
+        threadId: first.bbThreadId,
+        cwd: workspaceDir,
+        instructionMode: "append",
+        options: executionOptions({
+          providerOptions: {
+            acpLaunchSpec: acpLaunchSpec({
+              envVars: {
+                FAKE_ACP_STALL_LOAD: "1",
+                FAKE_ACP_LOAD_REPLAY_TEXT: "replayed history",
+                FAKE_ACP_LOAD_REPLAY_SENT_FILE: replaySentFile,
+                FAKE_ACP_REQUEST_LOG: requestLog,
+              },
+            }),
+          },
+        }),
+        providerThreadId: first.providerThreadId,
+      });
+
+      await waitFor(
+        () =>
+          existsSync(replaySentFile) && vi.getTimerCount() >= 2
+            ? true
+            : undefined,
+        "replay-idle timer to be armed before stop",
+      );
+
+      await stopThread(first.providerThreadId);
+      const resumeResponse = await waitForResponse(resumeId);
+      expect(resumeResponse.error).toBeDefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const methods = readFileSync(requestLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as { method?: string }).method);
+    expect(methods).toContain("session/load");
+    expect(methods).not.toContain("session/new");
+  });
+
   it("falls back to a fresh session with a warning when load is unsupported", async () => {
     const resumeId = sendRequest("thread/resume", {
       threadId: "thread-resume-fallback",
