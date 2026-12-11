@@ -720,6 +720,12 @@ export interface MessageDispatchHookContext {
    * The target thread. Never null: thread creation is unhooked — it is a cheap
    * row — so by the time the first message is decided about, the thread exists
    * in `pending`, with its provider resolved and nothing provisioned.
+   *
+   * Read-only. Its derived fields (`runtime`, the counts, the `can*`
+   * policies, `failedTurn`, `workEnvironmentIds`) are read when first
+   * accessed and kept for the rest of the pass, so a handler that reads one
+   * after an `await` can see a later value than the pass started with, and
+   * every handler after it sees that same value.
    */
   thread: ThreadResponse;
   project: Project;
