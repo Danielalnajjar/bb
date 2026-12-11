@@ -421,6 +421,35 @@ describe("installServerRegistrySkill", () => {
   });
 
   it.each([
+    ["CRLF", "---\r\nname: find-skills\r\ndescription: Test skill.\r\n---\r\n"],
+    [
+      "BOM-prefixed",
+      `${String.fromCharCode(0xfeff)}---\nname: find-skills\ndescription: Test skill.\n---\n`,
+    ],
+  ])("installs a skill with %s frontmatter", async (_label, skillMarkdown) => {
+    const dataDir = await mkdtemp(
+      join(tmpdir(), "bb-registry-frontmatter-test-"),
+    );
+    try {
+      stubDownloadedSkill("find-skills", skillMarkdown);
+
+      const result = await installServerRegistrySkill({
+        dataDir,
+        packageRef: "vercel-labs/skills",
+        registrySkillId: "github.com/vercel-labs/skills/find-skills",
+        skillId: "find-skills",
+      });
+
+      expect(result.filePath).toBe(
+        join(dataDir, "skills", "find-skills", "SKILL.md"),
+      );
+      expect(await readFile(result.filePath, "utf8")).toBe(skillMarkdown);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ["---js", "---js"],
     ["---javascript", "---javascript"],
     ["BOM-prefixed ---js", `${String.fromCharCode(0xfeff)}---js`],

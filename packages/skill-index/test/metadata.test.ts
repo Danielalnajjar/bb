@@ -1,5 +1,10 @@
+import matter from "gray-matter";
 import { describe, expect, it } from "vitest";
-import { parseSkillMetadata, skillFrontmatterBlock } from "../src/metadata.js";
+import {
+  parseSkillMetadata,
+  SAFE_MATTER_OPTIONS,
+  skillFrontmatterBlock,
+} from "../src/metadata.js";
 
 const BYTE_ORDER_MARK = String.fromCharCode(0xfeff);
 const body = `\n# Title\n\n${"Body text.\n".repeat(500)}---\nname: body-name\n---\n`;
@@ -93,4 +98,37 @@ describe("parseSkillMetadata", () => {
     expect(result.name).toBeNull();
     expect(result.description).toBeNull();
   });
+
+  it("returns an error every time the same malformed YAML is parsed, bypassing the gray-matter cache", () => {
+    const content = "---\nname: [unclosed-repeat\n---\n# Review\n";
+    expect(parseSkillMetadata(content).error).not.toBeNull();
+    expect(parseSkillMetadata(content).error).not.toBeNull();
+  });
+});
+
+describe("SAFE_MATTER_OPTIONS", () => {
+  it.each(["js", "javascript"])(
+    "backstops the plain --- precheck by making gray-matter reject ---%s frontmatter without evaluating it",
+    (language) => {
+      const markerKey = "__bbSafeMatterEvalMarker";
+      Reflect.deleteProperty(globalThis, markerKey);
+      try {
+        const content = [
+          `---${language}`,
+          "(() => {",
+          `  globalThis.${markerKey} = "executed";`,
+          '  return { name: "review" };',
+          "})()",
+          "---",
+        ].join("\n");
+
+        expect(() => matter(content, SAFE_MATTER_OPTIONS)).toThrow(
+          "JavaScript frontmatter is not allowed",
+        );
+        expect(Reflect.get(globalThis, markerKey)).toBeUndefined();
+      } finally {
+        Reflect.deleteProperty(globalThis, markerKey);
+      }
+    },
+  );
 });

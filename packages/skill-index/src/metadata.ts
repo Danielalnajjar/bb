@@ -4,7 +4,7 @@ const rejectJavascriptEngine = (): never => {
   throw new Error("JavaScript frontmatter is not allowed");
 };
 
-const SAFE_MATTER_OPTIONS = {
+export const SAFE_MATTER_OPTIONS = {
   engines: {
     js: rejectJavascriptEngine,
     javascript: rejectJavascriptEngine,
