@@ -111,13 +111,10 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
           const label =
             action === "coldStore" ? "move to cold storage" : action;
           try {
-            const cascade =
-              action === "delete"
-                ? []
-                : await serverCascade(
-                    candidate.rootId,
-                    action === "archive" ? "archive" : "delete",
-                  );
+            const cascade = await serverCascade(
+              candidate.rootId,
+              action === "archive" ? "archive" : "delete",
+            );
             if (disposed) return;
             if (cascade === null) continue;
             const [byId, pointing] = await Promise.all([
