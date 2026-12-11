@@ -1,4 +1,8 @@
-import { DbReadPoolUnavailableError, DbReadTaskError } from "@bb/db";
+import {
+  DbReadPoolUnavailableError,
+  DbReadTaskError,
+  type DbReadRunOptions,
+} from "@bb/db";
 import { z } from "zod";
 import { ApiError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
@@ -42,10 +46,10 @@ export async function runThreadRead(
   deps: Pick<AppDeps, "readPool">,
   task: string,
   args: unknown,
-  affinityKey: string,
+  options: DbReadRunOptions,
 ): Promise<string> {
   try {
-    return await deps.readPool.run(task, args, { affinityKey });
+    return await deps.readPool.run(task, args, options);
   } catch (error) {
     throw toApiError(error);
   }

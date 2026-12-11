@@ -271,7 +271,7 @@ describe("thread read worker pool", () => {
             { readPool: worker },
             "message.read",
             task,
-            thread.id,
+            { affinityKey: thread.id },
           ).catch((caught: unknown) => caught);
           expect(error).toBeInstanceOf(ApiError);
           expect(error).toMatchObject({

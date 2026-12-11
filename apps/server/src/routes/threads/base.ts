@@ -330,12 +330,10 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
         ...(offset !== undefined ? { offset } : {}),
       },
     };
-    const json = await runThreadRead(
-      deps,
-      THREAD_LIST_READ_TASK,
-      task,
-      "threads",
-    );
+    const json = await runThreadRead(deps, THREAD_LIST_READ_TASK, task, {
+      affinityKey: "threads",
+      signal: context.req.raw.signal,
+    });
     return context.body(json, 200, { "content-type": "application/json" });
   });
 
@@ -353,12 +351,10 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
       limitPerGroup: parseSearchLimitPerGroup(query.limitPerGroup),
       query: searchQuery,
     };
-    const json = await runThreadRead(
-      deps,
-      THREAD_SEARCH_READ_TASK,
-      task,
-      "threads",
-    );
+    const json = await runThreadRead(deps, THREAD_SEARCH_READ_TASK, task, {
+      affinityKey: "threads",
+      signal: context.req.raw.signal,
+    });
     return context.body(json, 200, { "content-type": "application/json" });
   });
 
