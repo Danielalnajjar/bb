@@ -155,7 +155,10 @@ export function createThreadTimelineWindows(
       });
   }
 
-  async function pushThread(threadId: string): Promise<void> {
+  async function pushThread(
+    threadId: string,
+    schedule: ThreadPushSchedule,
+  ): Promise<void> {
     const targets = resolvePushTargets(threadId);
     if (targets.length === 0) {
       return;
@@ -178,6 +181,9 @@ export function createThreadTimelineWindows(
     const result: ThreadTimelinePushResult = JSON.parse(
       await deps.readPool.run("timeline.push", task, { affinityKey: threadId }),
     );
+    if (pushSchedulesByThreadId.get(threadId) !== schedule) {
+      return;
+    }
     const builtAt = performance.now();
     result.targets.forEach(({ groups }, targetIndex) => {
       const pushed = targets[targetIndex];
@@ -214,7 +220,7 @@ export function createThreadTimelineWindows(
     const startedAt = performance.now();
     let lost = false;
     try {
-      await pushThread(threadId);
+      await pushThread(threadId, schedule);
       schedule.failures = 0;
     } catch (error) {
       lost =
