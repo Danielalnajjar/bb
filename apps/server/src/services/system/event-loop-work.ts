@@ -244,23 +244,38 @@ function runSynchronousWorkFrame<T>(
 ): T {
   const frame = createFrame(label, caller, segment);
   const outerSyncFrame = currentSyncFrame;
-  const cost = startMainThreadCost();
+  // A nested frame is only ever kept as its caller's dominant child, whose
+  // context switches are never reported, and process.resourceUsage() sums every
+  // thread of the process: read it for outermost synchronous frames only.
+  const startedUsage =
+    outerSyncFrame === null ? process.resourceUsage() : null;
+  const startedCpu = process.threadCpuUsage();
+  const startedAt = performance.now();
   currentSyncFrame = frame;
   try {
     return work();
   } finally {
     currentSyncFrame = outerSyncFrame;
-    const measured = finishMainThreadCost(cost);
-    const durationMs = measured.wallMs;
+    const durationMs = performance.now() - startedAt;
+    const cpu = process.threadCpuUsage(startedCpu);
+    const finishedUsage =
+      startedUsage === null ? null : process.resourceUsage();
     completeFrame(frame, durationMs);
     recordSynchronousWork(
       {
         callerDescription: null,
-        contextSwitches: {
-          involuntary: measured.involuntaryContextSwitches,
-          voluntary: measured.voluntaryContextSwitches,
-        },
-        cpuMs: measured.cpuMs,
+        contextSwitches:
+          startedUsage === null || finishedUsage === null
+            ? null
+            : {
+                involuntary:
+                  finishedUsage.involuntaryContextSwitches -
+                  startedUsage.involuntaryContextSwitches,
+                voluntary:
+                  finishedUsage.voluntaryContextSwitches -
+                  startedUsage.voluntaryContextSwitches,
+              },
+        cpuMs: (cpu.user + cpu.system) / 1_000,
         dominantChild: dominantChildOf(frame, durationMs),
         durationMs,
         label,
