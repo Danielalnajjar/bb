@@ -379,6 +379,12 @@ function summarizeDispatchProvenance(
  * Built once and shared: with no amendments, nothing a handler returns can
  * change what the next one is deciding about, so the pass is a chain of
  * independent decisions on one unchanging fact.
+ *
+ * The thread's derived response fields (runtime, counts, policies, failed
+ * turn, work environments) are read from the database on first access and
+ * kept for the rest of the pass, so the first handler to touch one fixes its
+ * value for every later handler, and a query that fails surfaces in that
+ * handler as a hook failure.
  */
 function buildHookContext(
   deps: DispatchHookDeps,
