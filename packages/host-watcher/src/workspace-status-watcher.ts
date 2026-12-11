@@ -3,6 +3,7 @@ import {
   calculateExponentialBackoffDelay,
   createDebouncedCallbackScheduler,
 } from "@bb/domain";
+import { DirectoryReplacementMonitor } from "./directory-replacement-monitor.js";
 import {
   RootSubscription,
   type ParcelWatcherEventBatch,
@@ -31,11 +32,11 @@ const WORKSPACE_STATUS_WATCH_DEBOUNCE_MS = 75;
 const WORKSPACE_STATUS_WATCH_MAX_WAIT_MS = 500;
 const WORKSPACE_STATUS_WATCH_RETRY_DELAY_MS = 250;
 const WORKSPACE_STATUS_WATCH_MAX_RETRY_DELAY_MS = 30_000;
-const WORKSPACE_STATUS_WATCH_MAX_SETUP_RETRY_ATTEMPTS = 10;
 
 interface WorkspaceStatusWatcherArgs extends WorkspaceStatusWatchArgs {
   cwd: string;
   debounceMs: number;
+  identityProbeIntervalMs?: number;
   maxRetryDelayMs: number;
   maxWaitMs: number;
   retryDelayMs: number;
@@ -59,16 +60,25 @@ function isPathInsideDotGit(cwd: string, candidatePath: string): boolean {
 class WorkspaceStatusWatcher {
   private readonly changedPaths = new Set<string>();
   private readonly changeKinds = new Set<WorkspaceStatusWatchChangeKind>();
+  private readonly configuredCwd: string;
   private disposed = false;
   private gitWorkspace = false;
+  private hasEmittedReady = false;
   private ignoredPathFilter: IgnoredPathFilter | null = null;
   private metadataRetryAttempt = 0;
+  private metadataRetryWarned = false;
   private metadataStartRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private initialStart: Promise<void> | null = null;
   private gitWorkspacePromotion: Promise<void> | null = null;
+  private rebindInFlight: Promise<void> | null = null;
+  private rebindPending = false;
+  private workspaceRootMonitor: DirectoryReplacementMonitor | null = null;
+  private dotGitMonitor: DirectoryReplacementMonitor | null = null;
   private readonly subscriptions = new Map<string, RootSubscription>();
   private readonly changeScheduler;
 
   constructor(private readonly args: WorkspaceStatusWatcherArgs) {
+    this.configuredCwd = path.resolve(args.cwd);
     this.changeScheduler = createDebouncedCallbackScheduler({
       debounceMs: args.debounceMs,
       maxWaitMs: args.maxWaitMs,
@@ -98,24 +108,150 @@ class WorkspaceStatusWatcher {
   }
 
   start(): void {
-    void this.startAsync();
+    if (this.disposed || this.initialStart !== null) {
+      return;
+    }
+    this.startWorkspaceRootMonitor();
+    const startTask = this.startAsync().finally(() => {
+      if (this.initialStart === startTask) {
+        this.initialStart = null;
+      }
+    });
+    this.initialStart = startTask;
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.rebindPending = false;
+    this.stopWorkspaceRootMonitor();
+    this.stopDotGitMonitor();
     this.changeScheduler.dispose();
     this.changedPaths.clear();
     this.changeKinds.clear();
+    this.clearMetadataRetryTimer();
+    await this.disposeAllSubscriptions();
+    await Promise.all([
+      this.initialStart,
+      this.rebindInFlight,
+      this.gitWorkspacePromotion,
+    ]);
+    await this.disposeAllSubscriptions();
+  }
+
+  private clearMetadataRetryTimer(): void {
     if (this.metadataStartRetryTimer !== null) {
       clearTimeout(this.metadataStartRetryTimer);
       this.metadataStartRetryTimer = null;
     }
-    await Promise.all(
-      [...this.subscriptions.values()].map((subscription) =>
-        subscription.dispose(),
-      ),
-    );
+  }
+
+  private async disposeAllSubscriptions(): Promise<void> {
+    const activeSubscriptions = [...this.subscriptions.values()];
     this.subscriptions.clear();
+    await Promise.all(
+      activeSubscriptions.map((subscription) => subscription.dispose()),
+    );
+  }
+
+  private startWorkspaceRootMonitor(): void {
+    if (this.disposed || this.workspaceRootMonitor !== null) {
+      return;
+    }
+    const monitor = new DirectoryReplacementMonitor({
+      targetPath: this.configuredCwd,
+      probeIntervalMs: this.args.identityProbeIntervalMs,
+      onReplaced: () => {
+        this.requestRebind();
+      },
+    });
+    this.workspaceRootMonitor = monitor;
+    monitor.start();
+  }
+
+  private stopWorkspaceRootMonitor(): void {
+    this.workspaceRootMonitor?.dispose();
+    this.workspaceRootMonitor = null;
+  }
+
+  private startDotGitMonitor(): void {
+    if (this.disposed || this.dotGitMonitor !== null) {
+      return;
+    }
+    const monitor = new DirectoryReplacementMonitor({
+      targetPath: path.join(this.configuredCwd, ".git"),
+      probeIntervalMs: this.args.identityProbeIntervalMs,
+      onReplaced: () => {
+        this.requestRebind();
+      },
+    });
+    this.dotGitMonitor = monitor;
+    monitor.start();
+  }
+
+  private stopDotGitMonitor(): void {
+    this.dotGitMonitor?.dispose();
+    this.dotGitMonitor = null;
+  }
+
+  private requestRebind(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.rebindPending = true;
+    if (this.rebindInFlight !== null) {
+      return;
+    }
+    const task = this.drainRebindsAsync().finally(() => {
+      if (this.rebindInFlight === task) {
+        this.rebindInFlight = null;
+      }
+    });
+    this.rebindInFlight = task;
+  }
+
+  private async drainRebindsAsync(): Promise<void> {
+    await this.initialStart;
+    await this.gitWorkspacePromotion;
+    while (this.rebindPending && !this.disposed) {
+      this.rebindPending = false;
+      await this.rebindOnceAsync();
+    }
+  }
+
+  private async rebindOnceAsync(): Promise<void> {
+    this.clearMetadataRetryTimer();
+    this.metadataRetryAttempt = 0;
+    this.metadataRetryWarned = false;
+    this.stopDotGitMonitor();
+    await this.disposeAllSubscriptions();
+    if (this.disposed) {
+      return;
+    }
+    const rootPath = await canonicalizePath(this.args.cwd);
+    if (this.disposed) {
+      return;
+    }
+    this.gitWorkspace = await pathExists(path.join(this.args.cwd, ".git"));
+    if (this.disposed) {
+      return;
+    }
+    if (this.gitWorkspace) {
+      this.startDotGitMonitor();
+    }
+    await this.startWorkspaceRootWatchSubscriptionAsync(rootPath);
+    if (this.disposed) {
+      return;
+    }
+    if (this.gitWorkspace) {
+      await this.startMetadataWatchSubscriptionsAsync();
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.queueConservativeWorkspaceStatusChange({
+      kind: "workspace-root",
+      rootPath,
+    });
   }
 
   private async startAsync(): Promise<void> {
@@ -124,7 +260,16 @@ class WorkspaceStatusWatcher {
       return;
     }
     this.gitWorkspace = await pathExists(path.join(this.args.cwd, ".git"));
-    this.startWorkspaceRootWatchSubscription(rootPath);
+    if (this.disposed) {
+      return;
+    }
+    if (this.gitWorkspace) {
+      this.startDotGitMonitor();
+    }
+    await this.startWorkspaceRootWatchSubscriptionAsync(rootPath);
+    if (this.disposed) {
+      return;
+    }
     if (this.gitWorkspace) {
       this.startMetadataWatchSubscriptions();
     }
@@ -167,15 +312,29 @@ class WorkspaceStatusWatcher {
     if (this.disposed || this.subscriptions.has(spec.rootPath)) {
       return;
     }
+    const isSameAsConfiguredCwd =
+      spec.kind === "workspace-root" &&
+      path.resolve(spec.rootPath) === this.configuredCwd;
     const subscription = new RootSubscription({
       rootPath: spec.rootPath,
+      monitorPathReplacement: !isSameAsConfiguredCwd,
+      identityProbeIntervalMs: this.args.identityProbeIntervalMs,
       subscribeOptions: spec.options,
       retryDelayMs: this.args.retryDelayMs,
       maxRetryDelayMs: this.args.maxRetryDelayMs,
       onEvents: (events) => {
         void this.handleWorkspaceEvents(spec, events);
       },
-      onReady: spec.kind === "workspace-root" ? this.args.onReady : undefined,
+      onReady:
+        spec.kind === "workspace-root" && this.args.onReady
+          ? () => {
+              if (this.hasEmittedReady) {
+                return;
+              }
+              this.hasEmittedReady = true;
+              this.args.onReady?.();
+            }
+          : undefined,
       onDroppedEvents: () => {
         this.queueConservativeWorkspaceStatusChange(spec);
       },
@@ -258,6 +417,7 @@ class WorkspaceStatusWatcher {
       return;
     }
     this.gitWorkspace = true;
+    this.startDotGitMonitor();
     this.startWorkspaceRootWatchSubscription(rootPath);
     this.startMetadataWatchSubscriptions();
   }
@@ -276,15 +436,13 @@ class WorkspaceStatusWatcher {
     if (this.disposed || this.metadataStartRetryTimer !== null) {
       return;
     }
-    if (
-      this.metadataRetryAttempt >=
-      WORKSPACE_STATUS_WATCH_MAX_SETUP_RETRY_ATTEMPTS
-    ) {
+    if (!this.metadataRetryWarned) {
+      this.metadataRetryWarned = true;
       this.args.onWatchError({
-        message: `Folder metadata watch setup failed ${this.metadataRetryAttempt} times (the worktree may have been deleted); giving up until the watch is reconfigured`,
+        message:
+          "Folder metadata watch setup failed (the worktree or .git directory may be missing); retrying with backoff",
         rootPath: this.args.cwd,
       });
-      return;
     }
     this.metadataRetryAttempt += 1;
     this.metadataStartRetryTimer = setTimeout(
@@ -320,6 +478,7 @@ class WorkspaceStatusWatcher {
         return;
       }
       this.metadataRetryAttempt = 0;
+      this.metadataRetryWarned = false;
       for (const spec of resolvedMetadataSpecs) {
         this.startWatchSubscription(spec);
       }
@@ -333,16 +492,23 @@ class WorkspaceStatusWatcher {
 }
 
 export function createWorkspaceStatusWatcher(
-  args: WorkspaceStatusWatchArgs & { cwd: string },
+  args: WorkspaceStatusWatchArgs & {
+    cwd: string;
+    identityProbeIntervalMs?: number;
+    maxRetryDelayMs?: number;
+    retryDelayMs?: number;
+  },
 ): WorkspaceStatusWatcher {
   return new WorkspaceStatusWatcher({
     cwd: args.cwd,
     debounceMs: WORKSPACE_STATUS_WATCH_DEBOUNCE_MS,
-    maxRetryDelayMs: WORKSPACE_STATUS_WATCH_MAX_RETRY_DELAY_MS,
+    identityProbeIntervalMs: args.identityProbeIntervalMs,
+    maxRetryDelayMs:
+      args.maxRetryDelayMs ?? WORKSPACE_STATUS_WATCH_MAX_RETRY_DELAY_MS,
     maxWaitMs: WORKSPACE_STATUS_WATCH_MAX_WAIT_MS,
     onChange: args.onChange,
     onReady: args.onReady,
     onWatchError: args.onWatchError,
-    retryDelayMs: WORKSPACE_STATUS_WATCH_RETRY_DELAY_MS,
+    retryDelayMs: args.retryDelayMs ?? WORKSPACE_STATUS_WATCH_RETRY_DELAY_MS,
   });
 }
