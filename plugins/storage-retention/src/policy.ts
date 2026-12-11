@@ -21,7 +21,6 @@ export type RetentionThread = Pick<
 interface Candidate {
   rootId: string;
   memberIds: string[];
-  /** Every thread this candidate's selection read; re-reading them re-checks it. */
   relatedIds: string[];
   oldestAt: number;
 }

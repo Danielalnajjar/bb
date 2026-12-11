@@ -2555,7 +2555,9 @@ it("clears an archived thread's storage once and does not retry storage that no 
           largeFiles: [],
         };
       if (call.method === "discard")
-        return discard(hostStorageContract.discard.input.parse(call.input).names);
+        return discard(
+          hostStorageContract.discard.input.parse(call.input).names,
+        );
       throw new Error("Unexpected host method");
     },
     sdk: {
@@ -2574,7 +2576,8 @@ it("clears an archived thread's storage once and does not retry storage that no 
               body: null,
             });
           return {
-            hostId: threadId === "thr_ephemeral" ? "host_ephemeral" : "host_test",
+            hostId:
+              threadId === "thr_ephemeral" ? "host_ephemeral" : "host_test",
             storageRootPath: `/storage/${threadId}`,
           };
         },
@@ -2599,7 +2602,7 @@ it("clears an archived thread's storage once and does not retry storage that no 
       deleteStorageOnArchive: true,
       deleteDevDataOnCheckoutRemoval: false,
     });
-    // Another machine's scan still lists all three, so every backfill finds them.
+    plugin(host.bb);
     host.bb.storage
       .database()
       .prepare("INSERT INTO scans (host_id, result_json) VALUES (?, ?)")
@@ -2611,7 +2614,6 @@ it("clears an archived thread's storage once and does not retry storage that no 
           worktrees: [],
         }),
       );
-    plugin(host.bb);
     for (let hour = 0; hour < 3; hour++) {
       now += 3_600_000;
       await host.harness.behavior.runSchedule("archived-storage-backfill");
@@ -2629,7 +2631,9 @@ it("clears an archived thread's storage once and does not retry storage that no 
         .filter((message) => message.includes("archived storage"))
         .sort(),
     ).toEqual([
-      expect.stringMatching(/^Cleared archived storage for thread thr_cleared /),
+      expect.stringMatching(
+        /^Cleared archived storage for thread thr_cleared /,
+      ),
       "Could not clear archived storage for thr_ephemeral: Storage is only tracked for persistent machines",
       "Could not clear archived storage for thr_unknown: HTTP 502: The host has no known storage location",
     ]);
