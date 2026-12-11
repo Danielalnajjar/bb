@@ -17,6 +17,7 @@ const INSTALLED_ONLY_PROVIDER_IDS = new Set([
   "acp-opencode",
   "acp-omp",
   "acp-hermes-agent",
+  "acp-antigravity",
   "acp-fx",
 ]);
 

@@ -2,7 +2,7 @@ Use one bb workspace with the coding agents you already run on your machine. Thi
 
 ## What you get
 
-- Ready-made providers for Grok Build, opencode, omp, Hermes Agent, and fx.
+- Ready-made providers for Grok Build, opencode, omp, Hermes Agent, Antigravity, and fx.
 - The official ACP registry. Add any agent it lists that ships through `npx` or `uvx` with one click in the plugin's settings, or with `bb acp add <agent-id>`.
 - A `Custom agents` setting. Add any other ACP agent as a JSON array with an `id`, a `displayName`, and a `command`.
 - Permission modes `accept-edits` and `full` for every ACP provider.

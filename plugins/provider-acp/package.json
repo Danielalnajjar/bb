@@ -93,6 +93,11 @@
       },
       {
         "kind": "agent",
+        "id": "acp-antigravity",
+        "displayName": "Antigravity"
+      },
+      {
+        "kind": "agent",
         "id": "acp-fx",
         "displayName": "fx"
       }
