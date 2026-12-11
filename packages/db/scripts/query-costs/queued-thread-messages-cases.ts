@@ -11,6 +11,7 @@ import {
   deleteCoalescedQueuedThreadMessageInTransaction,
   deleteQueuedRetriesForThreadEventSuffixInTransaction,
   deleteQueuedThreadMessage,
+  deleteQueuedThreadMessagesForThread,
   getFirstUnclaimedQueuedRetry,
   getPendingCoalescedQueuedThreadMessage,
   getQueuedThreadMessage,
@@ -585,6 +586,14 @@ export const QUEUED_THREAD_MESSAGES_COST_CASES: readonly QueryCostCase[] = [
     },
     run: (db, fixture) =>
       deleteQueuedThreadMessage(db, noopNotifier, fixture.queuedMessageId),
+  },
+  {
+    name: `${QUEUED}#deleteQueuedThreadMessagesForThread`,
+    prepare: (db, fixture) => {
+      fillQueues(db, fixture);
+    },
+    run: (db, fixture) =>
+      deleteQueuedThreadMessagesForThread(db, noopNotifier, fixture.threadId),
   },
   {
     name: `${QUEUED}#createQueuedThreadMessage`,

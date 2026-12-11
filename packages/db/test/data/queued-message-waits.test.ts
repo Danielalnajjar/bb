@@ -19,8 +19,11 @@ import {
   createQueuedThreadMessage,
   getQueuedThreadMessage,
   listDueScheduledQueuedThreadMessages,
+  listQueuedThreadMessagePluginWaitRefs,
   listQueuedThreadMessagesByWaitHolder,
+  listQueuedThreadMessagesForApi,
   listQueuedThreadMessagesWaitingOnKind,
+  listThreadIdsWithAppUpdateQueueWaits,
   setQueuedThreadMessageWaitingOn,
 } from "../../src/data/queued-thread-messages.js";
 import { createProject } from "../../src/data/projects.js";
@@ -388,5 +391,53 @@ describe("wait lookups", () => {
         listQueuedThreadMessagesWaitingOnKind(db, { kind, threadId: thread.id }),
       ).toEqual([]);
     }
+  });
+
+  it("excludes archived threads from plugin-wait, app-update, and workspace queue lookups", () => {
+    const { db, project, thread } = setup();
+    const archivedThread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: project.id,
+      providerId: "codex",
+    });
+    const liveRow = queue(db, thread.id, "live");
+    const archivedPluginRow = queue(db, archivedThread.id, "archived-plugin");
+    const archivedUpdateRow = queue(db, archivedThread.id, "archived-update");
+    setQueuedThreadMessageWaitingOn(db, noopNotifier, {
+      id: liveRow.id,
+      threadId: thread.id,
+      waitingOn: { kind: "plugin", pluginId: "limiter", reason: "full" },
+    });
+    setQueuedThreadMessageWaitingOn(db, noopNotifier, {
+      id: archivedPluginRow.id,
+      threadId: archivedThread.id,
+      waitingOn: { kind: "plugin", pluginId: "limiter", reason: "full" },
+    });
+    setQueuedThreadMessageWaitingOn(db, noopNotifier, {
+      id: archivedUpdateRow.id,
+      threadId: archivedThread.id,
+      waitingOn: { kind: "app-update" },
+    });
+    archiveThread(db, noopNotifier, archivedThread.id);
+
+    expect(
+      listQueuedThreadMessagePluginWaitRefs(db).map((row) => row.id),
+    ).toEqual([liveRow.id]);
+    expect(
+      listQueuedThreadMessagesByWaitHolder(db, "plugin:limiter").map(
+        (row) => row.id,
+      ),
+    ).toEqual([liveRow.id]);
+    expect(listThreadIdsWithAppUpdateQueueWaits(db)).toEqual([]);
+    expect(
+      listQueuedThreadMessagesForApi(db, {}).map((row) => row.id),
+    ).toEqual([liveRow.id]);
+    expect(
+      listQueuedThreadMessagesForApi(db, {
+        threadId: archivedThread.id,
+      })
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual([archivedPluginRow.id, archivedUpdateRow.id].sort());
   });
 });
