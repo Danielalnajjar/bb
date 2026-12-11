@@ -477,11 +477,31 @@ function mergeChildThreadTurnNotificationItem(
   );
 }
 
+export function buildChildThreadTurnNotificationItem(
+  db: DbQueryConnection,
+  args: QueueChildThreadTurnNotificationArgs,
+): ChildThreadTurnNotificationBatchItem {
+  const failureReason = getChildThreadFailureReason(db, args);
+  return {
+    activeWorkflowCount: getChildThreadActiveWorkflowCount(db, args),
+    childThread: args.childThread,
+    terminalOutput: getChildThreadCompletionOutput(db, args),
+    turnStatus: args.turnStatus,
+    ...(args.failureContext ? { failureContext: args.failureContext } : {}),
+    ...(failureReason === null ? {} : { failureReason }),
+    ...(args.interruption ? { interruption: args.interruption } : {}),
+  };
+}
+
 export function writeChildThreadTurnNotificationInTransaction(
   tx: DbTransaction,
-  args: QueueChildThreadTurnNotificationArgs,
-  execution: ResolvedThreadExecutionOptions,
+  args: {
+    execution: ResolvedThreadExecutionOptions;
+    item: ChildThreadTurnNotificationBatchItem;
+    parentThreadId: string;
+  },
 ): CoalescedNoticeWrite {
+  const { execution, item } = args;
   const parentThread = getThread(tx, args.parentThreadId);
   if (
     !parentThread ||
@@ -490,16 +510,6 @@ export function writeChildThreadTurnNotificationInTransaction(
   ) {
     return { kind: "none" };
   }
-  const failureReason = getChildThreadFailureReason(tx, args);
-  const item: ChildThreadTurnNotificationBatchItem = {
-    activeWorkflowCount: getChildThreadActiveWorkflowCount(tx, args),
-    childThread: args.childThread,
-    terminalOutput: getChildThreadCompletionOutput(tx, args),
-    turnStatus: args.turnStatus,
-    ...(args.failureContext ? { failureContext: args.failureContext } : {}),
-    ...(failureReason === null ? {} : { failureReason }),
-    ...(args.interruption ? { interruption: args.interruption } : {}),
-  };
   return writeCoalescedSystemNoticeInTransaction<
     ChildThreadTurnNotificationBatchItem[]
   >(tx, {
@@ -552,8 +562,14 @@ async function queueChildThreadTurnNotificationBatchItem(
     {},
     { threadId: parentThread.id },
   );
+  const item = buildChildThreadTurnNotificationItem(deps.db, args);
   const write = deps.db.transaction(
-    (tx) => writeChildThreadTurnNotificationInTransaction(tx, args, execution),
+    (tx) =>
+      writeChildThreadTurnNotificationInTransaction(tx, {
+        execution,
+        item,
+        parentThreadId: parentThread.id,
+      }),
     { behavior: "immediate" },
   );
   announceChildThreadTurnNotificationWrite(deps, parentThread.id, write);
