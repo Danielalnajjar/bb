@@ -242,8 +242,7 @@ export function createThreadTimelineWindows(
     const skipped = subscriberIndexes.some((index) => {
       const subscriber = pushed.subscribers[index];
       return (
-        subscriber?.baseline.kind === "legacy" &&
-        !legacy.has(subscriber.socket)
+        subscriber?.baseline.kind === "legacy" && !legacy.has(subscriber.socket)
       );
     });
     if (skipped) {
