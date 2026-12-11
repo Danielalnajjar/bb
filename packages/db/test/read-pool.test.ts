@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { threadId } from "node:worker_threads";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createConnection, type DbConnection } from "../src/connection.js";
 import {
   createDbReadPool,
@@ -210,6 +210,7 @@ describe("createDbReadPool", () => {
       await expect(
         pool.run("crash", {}, { affinityKey: "a" }),
       ).rejects.toMatchObject({ reason: "worker-exited" });
+      vi.spyOn(performance, "now").mockReturnValue(performance.now());
       process.env.BB_READ_POOL_TEST_FAIL_START = "1";
       expect(await pool.run("threadId", {}, { affinityKey: "b" })).toBe(
         String(threadId),
@@ -225,6 +226,7 @@ describe("createDbReadPool", () => {
         { retryInMs: 1_000, started: false },
       ]);
     } finally {
+      vi.restoreAllMocks();
       delete process.env.BB_READ_POOL_TEST_FAIL_START;
     }
   });
