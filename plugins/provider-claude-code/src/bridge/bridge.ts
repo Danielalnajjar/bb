@@ -125,6 +125,7 @@ import {
   createClaudeSkillPluginsRoot,
   ensureClaudeSkillPlugin,
   filterClaudeSkillRoots,
+  pruneUnusedClaudeSkillPlugins,
   claudeSkillsConfigDirectory,
 } from "./skill-plugins.js";
 import {
@@ -3027,6 +3028,13 @@ async function toClaudeSessionParams(
       claudeDir,
     });
     roots = assembleSkillPlugins(filtered, pluginsRoot);
+    pruneUnusedClaudeSkillPlugins({
+      pluginsRoot,
+      inUse: [
+        ...filtered.map((root) => root.path),
+        ...roots.map((root) => root.localPluginPath),
+      ],
+    });
   }
   return buildClaudeSessionParams({
     threadId: params.threadId,
