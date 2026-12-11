@@ -16,7 +16,6 @@ function limitPath(dataDir: string, bbThreadId: string): string {
   return join(dataDir, LIMITS_DIR, key);
 }
 
-/** The thread's saved limit, or null when it has none (Codex's default). */
 export function readAutoCompactLimit(
   dataDir: string,
   bbThreadId: string,
@@ -30,7 +29,6 @@ export function readAutoCompactLimit(
   return parseCodexAutoCompactSelection(saved.trim()) ?? null;
 }
 
-/** Saves the thread's limit; null removes it. */
 export function writeAutoCompactLimit(
   dataDir: string,
   bbThreadId: string,
