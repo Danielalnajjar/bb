@@ -5,6 +5,7 @@ import {
   isStoredTurnMainRunIdle,
   isStoredTurnProviderCompactionRunning,
   getLastStoredProviderThreadId,
+  getLatestProviderSwitchSequence,
   getLastStoredTurnRequestEvent,
   getStoredProviderSession,
   getStoredTurnRequestEventForTurn,
@@ -960,11 +961,24 @@ export function requireDispatchableProviderThreadId(
   }
 }
 
+export type InheritedThreadExecution =
+  | RecordedThreadExecutionOptions
+  | {
+      permissionMode: RecordedThreadExecutionOptions["permissionMode"];
+      model?: never;
+      reasoningLevel?: never;
+      serviceTier?: never;
+    };
+
 export function getLastExecutionOptions(
   deps: Pick<AppDeps, "db">,
   threadId: string,
-): RecordedThreadExecutionOptions | null {
+): InheritedThreadExecution | null {
   const row = getLastStoredTurnRequestEvent(deps.db, threadId);
 
-  return row ? parseStoredTurnRequestEvent(row).execution : null;
+  if (!row) return null;
+  const execution = parseStoredTurnRequestEvent(row).execution;
+  return getLatestProviderSwitchSequence(deps.db, threadId, row.sequence) !== 0
+    ? { permissionMode: execution.permissionMode }
+    : execution;
 }

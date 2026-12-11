@@ -1078,23 +1078,24 @@ describe("dispatchCommand", () => {
       threadStorageRootPath: "/tmp/bb-thread-storage",
     };
 
-    const result = await dispatchCommand(
-      {
-        type: "thread.stop",
-        aimedAt: null,
-        intent: "release",
-        environmentId: "env-release-race",
-        threadId: "thread-1",
-      },
-      options,
-    );
-
-    expect(runtime.stopThread).not.toHaveBeenCalled();
-    expect(runtime.getActiveTurnId("thread-1")).toBe("turn-new");
-    expect(result).toEqual({
-      providerCheckpointId: null,
-      activeTurnRetained: true,
-    });
+    for (const environmentId of ["env-release-race", "env-after-move"]) {
+      const result = await dispatchCommand(
+        {
+          type: "thread.stop",
+          aimedAt: null,
+          intent: "release",
+          environmentId,
+          threadId: "thread-1",
+        },
+        options,
+      );
+      expect(runtime.stopThread).not.toHaveBeenCalled();
+      expect(runtime.getActiveTurnId("thread-1")).toBe("turn-new");
+      expect(result).toEqual({
+        providerCheckpointId: null,
+        activeTurnRetained: true,
+      });
+    }
 
     const interrupted = await dispatchCommand(
       {

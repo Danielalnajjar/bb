@@ -44,6 +44,7 @@ import {
 import { SEND_AT_HELP, parseSendAt } from "./send-time.js";
 
 interface ThreadUpdateCommandOptions {
+  provider?: string;
   self?: boolean;
   json?: boolean;
   title?: string;
@@ -152,6 +153,7 @@ type PostThreadMessageResult = ThreadSendResult & {
 };
 
 interface ThreadUpdateBody {
+  providerId?: string;
   title?: string;
   sectionId?: string | null;
   parentThreadId?: string | null;
@@ -175,6 +177,10 @@ export function registerActionsCommands(
     .option("--clear-parent-thread", "Clear the parent thread id")
     .option("--section <id>", "Move the thread into a section")
     .option("--clear-section", "Remove the thread from its section")
+    .option(
+      "--provider <providerId>",
+      "Switch an idle thread to a fresh provider session, keeping history",
+    )
     .option(
       "--model <model>",
       "Set the sticky model applied on the thread's next turn",
@@ -210,13 +216,14 @@ export function registerActionsCommands(
             !opts.section &&
             !opts.clearSection &&
             !opts.title &&
+            opts.provider === undefined &&
             !opts.model &&
             !reasoningLevel &&
             !visibility &&
             !parentNotifications
           ) {
             throw new Error(
-              "No changes requested. Provide --title, --parent-thread, --clear-parent-thread, --section, --clear-section, --model, --reasoning-level, --visibility, or --parent-notifications.",
+              "No changes requested. Provide --title, --parent-thread, --clear-parent-thread, --section, --clear-section, --provider, --model, --reasoning-level, --visibility, or --parent-notifications.",
             );
           }
 
@@ -226,6 +233,9 @@ export function registerActionsCommands(
             value: opts.parentThread,
           });
           const body: ThreadUpdateBody = {};
+          if (opts.provider !== undefined) {
+            body.providerId = opts.provider.trim();
+          }
           if (opts.title) {
             body.title = opts.title;
           }
@@ -274,6 +284,7 @@ export function registerActionsCommands(
               thread.sectionId ? `Section: ${thread.sectionId}` : "No section",
             );
           }
+          if (opts.provider) console.log(`Provider: ${thread.providerId}`);
           if (opts.model) {
             console.log(`Model: ${opts.model}`);
           }

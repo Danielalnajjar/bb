@@ -118,6 +118,15 @@ describe("context clear dispatch races", () => {
             { method: "POST" },
           );
           expect(response.status).toBe(409);
+          const switching = await harness.app.request(
+            `/api/v1/threads/${thread.id}`,
+            {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ providerId: "claude-code" }),
+            },
+          );
+          expect(switching.status).toBe(409);
           expect(getLastStoredProviderThreadId(harness.db, thread.id)).toBe(
             "provider-before-clear",
           );

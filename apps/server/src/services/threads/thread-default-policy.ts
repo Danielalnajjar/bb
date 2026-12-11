@@ -3,10 +3,10 @@ import type {
   PermissionMode,
   ProjectExecutionDefaults,
   RecordedPermissionMode,
-  RecordedThreadExecutionOptions,
   ReasoningLevel,
   ServiceTier,
 } from "@bb/domain";
+import type { InheritedThreadExecution } from "./thread-events.js";
 import { getEnvironment } from "@bb/db";
 import { DEFAULT_ENVIRONMENT_PROVIDER_ID } from "../environments/environment-provider-ids.js";
 import { DEFAULT_SERVICE_TIER, PERSONAL_PROJECT_ID } from "@bb/domain";
@@ -77,7 +77,7 @@ interface CreateThreadExecutionDefaultsResolved {
 }
 
 export interface ThreadParentExecution {
-  execution: RecordedThreadExecutionOptions;
+  execution: InheritedThreadExecution;
   providerId: string;
 }
 

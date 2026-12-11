@@ -2450,6 +2450,7 @@ export function reorderPinnedThread({
 }
 
 export interface UpdateThreadInput {
+  provider?: ThreadExecutionOverride & { providerId: string };
   environmentId?: string | null;
   sectionId?: string | null;
   lastReadAt?: number | null;
@@ -2496,6 +2497,7 @@ export function updateThread(
   }
 
   const set: Partial<typeof threads.$inferInsert> = { updatedAt: now };
+  if (input.provider) Object.assign(set, input.provider);
   if ("title" in input) set.title = input.title;
   if ("sectionId" in input) {
     set.sectionId = input.sectionId;

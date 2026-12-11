@@ -915,6 +915,32 @@ describe("buildThreadTimelineFromEvents", () => {
     },
   );
 
+  it("attributes earlier diagnostics to their event provider after a switch", () => {
+    const event = createTimelineEventFactory({ threadId: "thread-1" });
+    const { rows } = buildThreadTimelineFromEvents({
+      acceptedClientRequestContext: EMPTY_ACCEPTED_CLIENT_REQUEST_CONTEXT,
+      contextWindowEvents: [],
+      events: fromRows([
+        event.turnStarted({ turnId: "turn-1" }),
+        event.providerUnhandled({ providerId: "codex" }),
+      ]),
+      options: {
+        completedTurnDisplay: "collapse",
+        includeDiagnosticOperations: true,
+        includeNestedRows: true,
+        omitSettledDelegationChildRows: false,
+        isLatestPage: true,
+        summarizeShellCommands: true,
+        threadName: "",
+        threadStatus: "idle",
+        providerDisplayName: "Claude Code",
+        providerId: "claude-code",
+        workspaceRoot: null,
+      },
+    });
+    expect(JSON.stringify(rows)).toContain("Unhandled codex event");
+  });
+
   it("builds the same timeline with or without held-turn main-run updates", () => {
     const build = (withMainRun: boolean) => {
       const event = createTimelineEventFactory({ threadId: "thread-1" });
