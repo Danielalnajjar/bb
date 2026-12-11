@@ -393,8 +393,7 @@ export async function filterClaudeSkillRoots(args: {
 function hasMissingTarget(dir: string): boolean {
   const entries = readdirSync(dir);
   return (
-    entries.length === 0 ||
-    entries.some((name) => !existsSync(join(dir, name)))
+    entries.length === 0 || entries.some((name) => !existsSync(join(dir, name)))
   );
 }
 
@@ -408,7 +407,11 @@ export function pruneUnusedClaudeSkillPlugins(args: {
   inUse: readonly string[];
 }): void {
   const inUse = new Set(args.inUse.map((path) => resolve(path)));
-  const prune = (dir: string, pattern: RegExp, isUnused: (entry: string) => boolean) => {
+  const prune = (
+    dir: string,
+    pattern: RegExp,
+    isUnused: (entry: string) => boolean,
+  ) => {
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -423,8 +426,16 @@ export function pruneUnusedClaudeSkillPlugins(args: {
       } catch {}
     }
   };
-  prune(join(args.pluginsRoot, FILTERED_DIR), FILTERED_ENTRY_RE, hasMissingTarget);
-  prune(args.pluginsRoot, PLUGIN_ENTRY_RE, (entry) => !existsSync(join(entry, "skills")));
+  prune(
+    join(args.pluginsRoot, FILTERED_DIR),
+    FILTERED_ENTRY_RE,
+    hasMissingTarget,
+  );
+  prune(
+    args.pluginsRoot,
+    PLUGIN_ENTRY_RE,
+    (entry) => !existsSync(join(entry, "skills")),
+  );
 }
 
 export function claudeSkillsConfigDirectory(env: NodeJS.ProcessEnv): string {
