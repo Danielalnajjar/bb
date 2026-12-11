@@ -28,7 +28,7 @@ import {
 import { createQueryClientTestHarness } from "@/test/queryClientTestHarness";
 import { HttpError } from "@/lib/api";
 import { BbHttpError } from "@/lib/sdk";
-import { isTransientReadError } from "./query-helpers";
+import { isTransientReadError, retryTransientRead } from "./query-helpers";
 
 describe("isTransientReadError", () => {
   it("retries coded transport errors but never HTTP failures", () => {
@@ -91,6 +91,45 @@ describe("isTransientReadError", () => {
         new HttpError({ status: 503, message: "Unavailable", code: "other" }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("retryTransientRead", () => {
+  const unavailable = () =>
+    new HttpError({
+      status: 503,
+      message: "DB read worker 0 stopped",
+      code: "thread_read_unavailable",
+    });
+
+  it("retries a read the server could not run yet, at most twice", async () => {
+    const attempts: number[] = [];
+    const read = (failures: number) => () => {
+      attempts.push(attempts.length);
+      return attempts.length <= failures
+        ? Promise.reject(unavailable())
+        : Promise.resolve("older rows");
+    };
+    await expect(retryTransientRead(read(2))).resolves.toBe("older rows");
+    expect(attempts).toHaveLength(3);
+    attempts.splice(0);
+    await expect(retryTransientRead(read(3))).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(attempts).toHaveLength(3);
+  });
+
+  it("does not retry other failures", async () => {
+    let attempts = 0;
+    await expect(
+      retryTransientRead(() => {
+        attempts += 1;
+        return Promise.reject(
+          new HttpError({ status: 404, message: "Not found" }),
+        );
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(attempts).toBe(1);
   });
 });
 
