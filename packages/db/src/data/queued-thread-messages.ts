@@ -2921,7 +2921,7 @@ export function deleteArchivedThreadQueuedMessages(
 ): number {
   const deleted = db.transaction(
     (tx) => {
-      const result = tx
+      const deletedRows = tx
         .delete(queuedThreadMessages)
         .where(
           and(
@@ -2941,8 +2941,13 @@ export function deleteArchivedThreadQueuedMessages(
             ),
           ),
         )
-        .run();
-      return result.changes;
+        .returning()
+        .all();
+      const now = Date.now();
+      for (const deletedRow of deletedRows) {
+        clearPreviousQueuedMessageGroupEdgeInTransaction(tx, deletedRow, now);
+      }
+      return deletedRows.length;
     },
     { behavior: "immediate" },
   );

@@ -16,7 +16,7 @@ import {
   unarchiveThread,
 } from "../../src/data/threads.js";
 import { noopNotifier } from "../../src/notifier.js";
-import { threads } from "../../src/schema.js";
+import { queuedThreadMessages, threads } from "../../src/schema.js";
 import { createMigratedConnection } from "../../src/testing.js";
 import type { QueuedMessageWaitingOn, ThreadStatus } from "@bb/domain";
 import type { TerminalSessionStatus } from "@bb/domain";
@@ -221,6 +221,34 @@ describe("listArchivedThreadsPendingTeardown", () => {
       [draft.id],
     );
     expect(listArchivedThreadsPendingTeardown(db)).toEqual([]);
+  });
+
+  it("clears a kept draft's group edge to a deleted row", () => {
+    const { db, thread } = setup("idle");
+    const draft = queue(db, thread.id, {
+      kind: "plugin",
+      pluginId: "drafts",
+      reason: "Draft",
+    });
+    queue(db, thread.id);
+    db.update(queuedThreadMessages)
+      .set({ groupWithNext: true })
+      .where(eq(queuedThreadMessages.id, draft.id))
+      .run();
+    archiveThread(db, noopNotifier, thread.id);
+
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: Date.now(),
+        threadId: thread.id,
+      }),
+    ).toBe(1);
+    expect(
+      listQueuedThreadMessages(db, thread.id).map((row) => ({
+        groupWithNext: row.groupWithNext,
+        id: row.id,
+      })),
+    ).toEqual([{ groupWithNext: false, id: draft.id }]);
   });
 
   it("deletes nothing from a thread unarchived, re-archived inside the grace, or deleted since it was listed", () => {
