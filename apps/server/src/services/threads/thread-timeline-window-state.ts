@@ -180,11 +180,16 @@ export function createThreadTimelineWindowState(options: {
   logger: ThreadTimelineBuildLogSink;
 }): ThreadTimelineWindowState {
   const timelineCache = createThreadTimelineWindowCache(options.cacheDivisor);
-  const subscriberTagsByThreadId = new Map<string, ReadonlySet<string>>();
+  let taskSubscriberTags: {
+    tags: ReadonlySet<string>;
+    threadId: string;
+  } | null = null;
   const servedWindows = createTimelineServedWindowsCache({
     maxBytes: TIMELINE_SERVED_WINDOWS_MAX_BYTES / options.cacheDivisor,
     subscriberTags: (threadId) =>
-      subscriberTagsByThreadId.get(threadId) ?? new Set(),
+      taskSubscriberTags?.threadId === threadId
+        ? taskSubscriberTags.tags
+        : new Set(),
   });
   const lastPushedByWatchId = new Map<
     string,
@@ -205,12 +210,21 @@ export function createThreadTimelineWindowState(options: {
     return json;
   }
 
-  function adoptThreadState(
+  function withThreadState<T>(
     thread: Thread,
     context: ThreadTimelineWindowContext,
-  ): void {
+    run: () => T,
+  ): T {
     adoptThreadEventRewriteGenerations(thread.id, context.generations);
-    subscriberTagsByThreadId.set(thread.id, new Set(context.subscriberTags));
+    taskSubscriberTags = {
+      tags: new Set(context.subscriberTags),
+      threadId: thread.id,
+    };
+    try {
+      return run();
+    } finally {
+      taskSubscriberTags = null;
+    }
   }
 
   function buildWindow(
@@ -361,21 +375,22 @@ export function createThreadTimelineWindowState(options: {
     { afterTag, context, request, threadId }: ThreadTimelineReadTask,
   ): ThreadTimelineServedWindow {
     const thread = requirePublicThread(db, threadId);
-    adoptThreadState(thread, context);
-    const response = buildWindow(db, thread, request, context);
-    const previous =
-      afterTag === undefined
-        ? undefined
-        : servedWindows.get(thread.id, afterTag);
-    if (request.page.kind === "latest") {
-      servedWindows.recordRead(
-        thread.id,
-        latestWindowKey(request, request.page.segmentLimit),
-        response,
-        afterTag,
-      );
-    }
-    return { previous, response };
+    return withThreadState(thread, context, () => {
+      const response = buildWindow(db, thread, request, context);
+      const previous =
+        afterTag === undefined
+          ? undefined
+          : servedWindows.get(thread.id, afterTag);
+      if (request.page.kind === "latest") {
+        servedWindows.recordRead(
+          thread.id,
+          latestWindowKey(request, request.page.segmentLimit),
+          response,
+          afterTag,
+        );
+      }
+      return { previous, response };
+    });
   }
 
   return {
@@ -391,18 +406,17 @@ export function createThreadTimelineWindowState(options: {
       if (thread === null || thread.deletedAt !== null) {
         return { targets: targets.map(() => ({ groups: [] })) };
       }
-      adoptThreadState(thread, context);
       const watched = new Set(targets.map(({ watchId }) => watchId));
       for (const [watchId, pushed] of lastPushedByWatchId) {
         if (pushed.threadId === thread.id && !watched.has(watchId)) {
           lastPushedByWatchId.delete(watchId);
         }
       }
-      return {
+      return withThreadState(thread, context, () => ({
         targets: targets.map((pushed) =>
           pushTarget(db, thread, pushed, context),
         ),
-      };
+      }));
     },
     release({ tag, threadId }) {
       servedWindows.release(threadId, tag);
@@ -413,7 +427,6 @@ export function createThreadTimelineWindowState(options: {
     forgetThread(threadId) {
       servedWindows.invalidateThread(threadId);
       timelineCache.invalidateThread(threadId);
-      subscriberTagsByThreadId.delete(threadId);
       for (const [watchId, pushed] of lastPushedByWatchId) {
         if (pushed.threadId === threadId) {
           lastPushedByWatchId.delete(watchId);
