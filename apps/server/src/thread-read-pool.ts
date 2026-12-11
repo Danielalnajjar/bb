@@ -1,6 +1,7 @@
 import { availableParallelism } from "node:os";
 import {
   createDbReadPool,
+  getDatabaseDataVersion,
   getThreadEventRewriteGeneration,
   upsertThreadConversationOutlineRecord,
   type DbConnection,
@@ -44,7 +45,8 @@ function materializeConversationOutline(
 ): void {
   if (
     getThreadEventRewriteGeneration(notice.threadId) !==
-    notice.rewriteGeneration
+      notice.rewriteGeneration ||
+    getDatabaseDataVersion(db) !== notice.writerDataVersion
   ) {
     return;
   }

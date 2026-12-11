@@ -55,6 +55,7 @@ export interface ThreadReadLogNotice {
 
 export interface ThreadOutlineMaterializeNotice extends ThreadConversationOutlineMaterialization {
   rewriteGeneration: number;
+  writerDataVersion: number;
 }
 
 export interface ThreadConversationRowsContext {
@@ -213,6 +214,7 @@ export function createThreadReadHandlers(
               handlerContext.notify(THREAD_OUTLINE_MATERIALIZE_NOTICE, {
                 ...record,
                 rewriteGeneration: context.generations.rewrite,
+                writerDataVersion: handlerContext.writer.dataVersion,
               } satisfies ThreadOutlineMaterializeNotice),
             outlineSequence,
           }).items,
