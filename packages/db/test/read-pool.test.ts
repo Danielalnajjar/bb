@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createConnection, type DbConnection } from "../src/connection.js";
 import {
   createDbReadPool,
+  DbReadPoolUnavailableError,
   DbReadTaskError,
   type DbReadPool,
   type DbReadPoolOptions,
@@ -13,6 +14,10 @@ import {
 import { createReadPoolTestHandlers } from "./fixtures/read-pool-handlers.js";
 
 const workerUrl = new URL("./fixtures/read-pool-worker.ts", import.meta.url);
+const brokenWorkerUrl = new URL(
+  "./fixtures/read-pool-broken-worker.ts",
+  import.meta.url,
+);
 const execArgv = ["--conditions=source"];
 
 function seed(db: DbConnection): void {
@@ -143,9 +148,13 @@ describe("createDbReadPool", () => {
     const pool = open({ size: 1 });
     const before = await pool.run("threadId", {}, { affinityKey: "a" });
     pool.post("append", { value: "lost" }, { affinityKey: "a" });
-    await expect(pool.run("crash", {}, { affinityKey: "a" })).rejects.toThrow(
-      /exited with code 3/,
-    );
+    await expect(
+      pool.run("crash", {}, { affinityKey: "a" }),
+    ).rejects.toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      message: expect.stringMatching(/exited with code 3/),
+      reason: "worker-exited",
+    });
     const after = await pool.run("threadId", {}, { affinityKey: "a" });
     expect(after).not.toBe(before);
     expect(
@@ -160,6 +169,72 @@ describe("createDbReadPool", () => {
     await expect(pool.run("items", {}, { affinityKey: "a" })).rejects.toThrow(
       /closed/,
     );
+  });
+
+  it("rejects a closing pool's pending tasks as unavailable", async () => {
+    const pool = open({ size: 1 });
+    await pool.run("items", {}, { affinityKey: "a" });
+    const caught = (task: Promise<string>) =>
+      task.catch((error: unknown) => error);
+    const slow = caught(pool.run("sleep", { ms: 500 }, { affinityKey: "a" }));
+    const queued = caught(pool.run("items", {}, { affinityKey: "a" }));
+    await pool.close();
+    for (const error of await Promise.all([slow, queued])) {
+      expect(error).toMatchObject({
+        constructor: DbReadPoolUnavailableError,
+        reason: "closed",
+      });
+    }
+  });
+
+  it("stops a task past its deadline, fails its worker's other tasks and respawns the worker", async () => {
+    const pool = open({ size: 1, taskDeadlineMs: 5_000 });
+    const before = await pool.run("threadId", {}, { affinityKey: "a" });
+    const caught = (task: Promise<string>) =>
+      task.catch((error: unknown) => error);
+    const [slow, queued] = await Promise.all([
+      caught(pool.run("sleep", { ms: 60_000 }, { affinityKey: "a" })),
+      caught(pool.run("items", {}, { affinityKey: "a" })),
+    ]);
+    expect(slow).toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      reason: "deadline",
+    });
+    expect(queued).toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      reason: "worker-exited",
+    });
+    expect(await pool.run("threadId", {}, { affinityKey: "a" })).not.toBe(
+      before,
+    );
+  });
+
+  it("serves tasks inline and reports once when its workers cannot start", async () => {
+    const failures: Array<{ message: string; retryInMs: number }> = [];
+    const pool = open({
+      onWorkerStartFailure: (error, retryInMs) =>
+        failures.push({ message: error.message, retryInMs }),
+      size: 1,
+      workerUrl: brokenWorkerUrl,
+    });
+    const first = pool.run("threadId", {}, { affinityKey: "a" });
+    pool.post("append", { value: "kept" }, { affinityKey: "a" });
+    expect(await first).toBe(String(threadId));
+    expect(
+      JSON.parse(await pool.run("appended", {}, { affinityKey: "b" })),
+    ).toEqual(["kept"]);
+    expect(await pool.run("items", {}, { affinityKey: "a" })).toBe(
+      JSON.stringify([
+        { id: 1, value: "first" },
+        { id: 2, value: "second" },
+      ]),
+    );
+    expect(failures).toEqual([
+      {
+        message: expect.stringMatching(/failed to load/),
+        retryInMs: 1_000,
+      },
+    ]);
   });
 
   it("runs the same handler table inline at size 0", async () => {

@@ -17,12 +17,15 @@ export type {
 } from "./query-plan-guard.js";
 export {
   createDbReadPool,
+  DbReadPoolUnavailableError,
   DbReadTaskError,
   rawJson,
   serveDbReadWorker,
 } from "./read-pool.js";
 export type {
+  CreateDbReadHandlers,
   DbReadHandler,
+  DbReadHandlerBudget,
   DbReadHandlerContext,
   DbReadHandlers,
   DbReadPool,

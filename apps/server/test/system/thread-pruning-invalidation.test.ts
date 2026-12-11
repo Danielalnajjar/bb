@@ -23,7 +23,10 @@ import { pruneThreadEventHistoryBestEffort } from "../../src/services/system/eve
 import { threadPruningSweep } from "../../src/services/system/thread-pruning-sweep.js";
 import { clearStoredEventDecodeCache } from "../../src/services/threads/stored-event-decode-cache.js";
 import type { ThreadTimelineWindowRequest } from "../../src/services/threads/thread-timeline-window-state.js";
-import { createTestThreadTimelineWindows } from "../helpers/thread-timeline-windows.js";
+import {
+  createTestThreadTimelineWindowState,
+  createTestThreadTimelineWindows,
+} from "../helpers/thread-timeline-windows.js";
 import {
   clearTimelineOrderingContextCache,
   getTimelineGroupingContext,
@@ -231,11 +234,11 @@ describe("pruning invalidation", () => {
         .where(eq(threads.id, script.thread.id))
         .run();
       const threadId = script.thread.id;
-      const windows = createTestThreadTimelineWindows(harness.deps);
+      const windows = createTestThreadTimelineWindowState(harness.deps);
       const compactions = recordCompactions(harness, threadId);
       const generation = getThreadEventRewriteGeneration(threadId);
       const loadThread = () => getThread(harness.db, threadId)!;
-      const served = full(await windows.read(loadThread(), LATEST, undefined));
+      const served = windows.window(loadThread(), LATEST);
       const usageTypes: ThreadEventType[] = [
         "thread/tokenUsage/updated",
         "thread/contextWindowUsage/updated",
@@ -259,9 +262,7 @@ describe("pruning invalidation", () => {
       );
       expect(compactions.notices()).toBe(0);
       expect(getThreadEventRewriteGeneration(threadId)).toBe(generation);
-      expect(await windows.read(loadThread(), LATEST, undefined)).toEqual(
-        served,
-      );
+      expect(windows.window(loadThread(), LATEST)).toBe(served);
       expect(await freshLatest(harness, threadId)).toEqual(served);
       compactions.stop();
     });

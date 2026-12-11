@@ -8,7 +8,10 @@ import {
   type TimelineRow,
 } from "@bb/server-contract";
 import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
-import { createTestThreadTimelineWindows } from "../../helpers/thread-timeline-windows.js";
+import {
+  createTestThreadTimelineWindowState,
+  createTestThreadTimelineWindows,
+} from "../../helpers/thread-timeline-windows.js";
 import { reuseUnchangedTimelineWindowParts } from "../../../src/services/threads/timeline-window-reuse.js";
 import {
   createTestAppHarness,
@@ -95,26 +98,22 @@ describe("timeline window reuse", () => {
         ...command("command-1", "one"),
         ...command("command-2", "two"),
       ]);
-      const windows = createTestThreadTimelineWindows({ ...harness.deps, db });
-      const read = async () =>
-        full(
-          await windows.read(
-            getThread(db, thread.id) as Thread,
-            request,
-            undefined,
-          ),
-        );
-      const first = await read();
+      const windows = createTestThreadTimelineWindowState({
+        ...harness.deps,
+        db,
+      });
+      const read = () =>
+        windows.window(getThread(db, thread.id) as Thread, request);
+      const first = read();
       appendRows(testThread, command("command-3", "three"));
-      const second = await read();
+      const second = read();
 
       expect(second.tag).not.toBe(first.tag);
       expect(JSON.stringify(second)).toBe(
         JSON.stringify(await readLatest(coldDb, thread.id)),
       );
-      const reused = reuseUnchangedTimelineWindowParts(second, first);
       const previousById = new Map(first.rows.map((row) => [row.id, row]));
-      const kept = reused.rows.filter(
+      const kept = second.rows.filter(
         (row) => previousById.get(row.id) === row,
       );
       expect(kept.map((row) => row.id)).toEqual(

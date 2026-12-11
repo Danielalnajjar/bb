@@ -1,10 +1,12 @@
 import {
   adoptThreadEventRewriteGenerations,
+  getDatabaseDataVersion,
   getLatestStoredConversationOutlineSequence,
   getLatestThreadSequence,
   listThreadsWithPendingInteractionState,
   searchThreadsWithPendingInteractionState,
   type DbConnection,
+  type DbReadHandlerBudget,
   type DbReadHandlerContext,
   type DbReadHandlers,
   type ListThreadsOptions,
@@ -55,7 +57,6 @@ export interface ThreadConversationRowsContext {
   generations: ThreadEventRewriteGenerations;
   includeClearedContextHistory: boolean;
   providerDisplayName: string | undefined;
-  writerDataVersion: number;
 }
 
 export interface ThreadConversationOutlineReadTask {
@@ -118,15 +119,25 @@ function buildThreadSearchGroupResponse(
   };
 }
 
-export function createThreadReadHandlers(): DbReadHandlers {
+const CONVERSATION_OUTLINE_CACHE_ENTRIES = 128;
+
+export function createThreadReadHandlers(
+  budget: DbReadHandlerBudget,
+): DbReadHandlers {
   const conversationOutlineCache = createThreadDerivedCache<
     ThreadConversationOutlineResponse["items"]
-  >({ maxEntries: 128, bytes: null });
+  >({
+    maxEntries: Math.ceil(
+      CONVERSATION_OUTLINE_CACHE_ENTRIES / budget.cacheDivisor,
+    ),
+    bytes: null,
+  });
   let timelineWindowState: ReturnType<
     typeof createThreadTimelineWindowState
   > | null = null;
   const timelineWindows = (context: DbReadHandlerContext) => {
     timelineWindowState ??= createThreadTimelineWindowState({
+      cacheDivisor: budget.cacheDivisor,
       logger: {
         info: (fields, message) =>
           context.notify(THREAD_READ_LOG_NOTICE, {
@@ -172,7 +183,7 @@ export function createThreadReadHandlers(): DbReadHandlers {
         slot: thread.id,
         threadId: thread.id,
         revision: JSON.stringify([
-          context.writerDataVersion,
+          getDatabaseDataVersion(db),
           buildThreadConversationOutlineProjectionKey(
             thread,
             outlineSequence,

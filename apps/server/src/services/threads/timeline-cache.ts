@@ -11,12 +11,16 @@ const MAX_ENTRIES = 512;
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 
-export function createThreadTimelineWindowCache(): ThreadDerivedCache<ThreadTimelineResponse> {
+/** cacheDivisor: how many read workers each hold one of these caches. */
+export function createThreadTimelineWindowCache(
+  cacheDivisor: number,
+): ThreadDerivedCache<ThreadTimelineResponse> {
+  const maxBytes = MAX_BYTES / cacheDivisor;
   return createThreadDerivedCache<ThreadTimelineResponse>({
-    maxEntries: MAX_ENTRIES,
+    maxEntries: Math.ceil(MAX_ENTRIES / cacheDivisor),
     bytes: {
-      maxBytes: MAX_BYTES,
-      maxEntryBytes: MAX_ENTRY_BYTES,
+      maxBytes,
+      maxEntryBytes: Math.min(MAX_ENTRY_BYTES, maxBytes),
       measure: timelineWindowJsonLength,
     },
   });

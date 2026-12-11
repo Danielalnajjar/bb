@@ -2,6 +2,7 @@ import {
   MAX_INLINE_OUTPUT_CHARS,
   adoptThreadEventRewriteGenerations,
   getLatestThreadSequence,
+  getThreadEventRewriteGeneration,
   rawJson,
   type DbConnection,
   type RawJson,
@@ -36,7 +37,10 @@ import { forgetTimelineGroupingContexts } from "./timeline-context-order.js";
 import type { ThreadTimelinePageRequest } from "./timeline-pagination.js";
 import { forgetTimelineProjectionFolds } from "./timeline-projection-fold.js";
 import { forgetLatestTimelineSelections } from "./timeline-selection-memo.js";
-import { createTimelineServedWindowsCache } from "./timeline-served-windows-cache.js";
+import {
+  createTimelineServedWindowsCache,
+  TIMELINE_SERVED_WINDOWS_MAX_BYTES,
+} from "./timeline-served-windows-cache.js";
 import { reuseUnchangedTimelineWindowParts } from "./timeline-window-reuse.js";
 import { timelineRowHash, timelineWindowTag } from "./timeline-window-tag.js";
 
@@ -95,6 +99,11 @@ export interface ThreadTimelineReleaseTask {
   threadId: string;
 }
 
+export interface ThreadTimelineServedWindow {
+  previous: ThreadTimelineResponse | undefined;
+  response: ThreadTimelineResponse;
+}
+
 export interface ThreadTimelineHistoryChangedTask {
   rewritten: boolean;
   threadId: string;
@@ -114,6 +123,11 @@ interface ThreadTimelineWindowState {
     db: DbConnection,
     task: ThreadTimelineReadTask,
   ): RawJson | ThreadTimelineDeltaResponse;
+  /** The window `read` serves, before serialization. */
+  readWindow(
+    db: DbConnection,
+    task: ThreadTimelineReadTask,
+  ): ThreadTimelineServedWindow;
   release(task: ThreadTimelineReleaseTask): void;
 }
 
@@ -132,11 +146,13 @@ function latestWindowKey(
 }
 
 export function createThreadTimelineWindowState(options: {
+  cacheDivisor: number;
   logger: ThreadTimelineBuildLogSink;
 }): ThreadTimelineWindowState {
-  const timelineCache = createThreadTimelineWindowCache();
+  const timelineCache = createThreadTimelineWindowCache(options.cacheDivisor);
   const subscriberTagsByThreadId = new Map<string, ReadonlySet<string>>();
   const servedWindows = createTimelineServedWindowsCache({
+    maxBytes: TIMELINE_SERVED_WINDOWS_MAX_BYTES / options.cacheDivisor,
     subscriberTags: (threadId) =>
       subscriberTagsByThreadId.get(threadId) ?? new Set(),
   });
@@ -196,7 +212,7 @@ export function createThreadTimelineWindowState(options: {
       revision: buildThreadTimelineCacheRevision({
         maxSeq,
         page: request.page,
-        rewriteGeneration: context.generations.rewrite,
+        rewriteGeneration: getThreadEventRewriteGeneration(thread.id),
         status: thread.status,
         surface: resolveThreadTimelineSurface(db, thread, surfaceOptions)
           .cacheKey,
@@ -307,26 +323,35 @@ export function createThreadTimelineWindowState(options: {
     return { groups: built };
   }
 
+  function readWindow(
+    db: DbConnection,
+    { afterTag, context, request, thread }: ThreadTimelineReadTask,
+  ): ThreadTimelineServedWindow {
+    adoptThreadState(thread, context);
+    const response = buildWindow(db, thread, request, context);
+    const previous =
+      afterTag === undefined
+        ? undefined
+        : servedWindows.get(thread.id, afterTag);
+    if (request.page.kind === "latest") {
+      servedWindows.recordRead(
+        thread.id,
+        latestWindowKey(request, request.page.segmentLimit),
+        response,
+        afterTag,
+      );
+    }
+    return { previous, response };
+  }
+
   return {
-    read(db, { afterTag, context, request, thread }) {
-      adoptThreadState(thread, context);
-      const response = buildWindow(db, thread, request, context);
-      const previous =
-        afterTag === undefined
-          ? undefined
-          : servedWindows.get(thread.id, afterTag);
-      if (request.page.kind === "latest") {
-        servedWindows.recordRead(
-          thread.id,
-          latestWindowKey(request, request.page.segmentLimit),
-          response,
-          afterTag,
-        );
-      }
+    read(db, task) {
+      const { previous, response } = readWindow(db, task);
       return previous === undefined
         ? rawJson(jsonOf(response))
         : computeThreadTimelineDelta(previous, response, timelineRowHash);
     },
+    readWindow,
     push(db, { context, targets, thread }) {
       adoptThreadState(thread, context);
       const watched = new Set(targets.map(({ watchId }) => watchId));

@@ -87,6 +87,12 @@ export function createThreadReadPool(args: {
         "Thread read task failed",
       );
     },
+    onWorkerStartFailure(error, retryInMs) {
+      args.logger.error(
+        { error: error.message, retryInMs },
+        "DB read worker failed to start; serving thread reads on the main thread",
+      );
+    },
     size: args.size,
     workerUrl: threadReadWorkerUrl,
   });

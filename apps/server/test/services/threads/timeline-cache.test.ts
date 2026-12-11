@@ -52,7 +52,7 @@ function windowBytes(rowCount: number): number {
 
 describe("createThreadTimelineWindowCache", () => {
   it("caches a multi-megabyte window", () => {
-    const cache = createThreadTimelineWindowCache();
+    const cache = createThreadTimelineWindowCache(1);
     const rowCount = Math.ceil(
       (3 * 1024 * 1024) / (windowBytes(2) - windowBytes(1)),
     );

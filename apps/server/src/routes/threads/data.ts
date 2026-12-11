@@ -1,6 +1,5 @@
 import {
   getAppSettings,
-  getDatabaseDataVersion,
   getThreadPluginMetadata,
   patchThreadPluginMetadata,
   listQueuedThreadMessages,
@@ -172,7 +171,6 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
         deps,
         thread.providerId,
       ),
-      writerDataVersion: getDatabaseDataVersion(deps.db),
     };
   };
 

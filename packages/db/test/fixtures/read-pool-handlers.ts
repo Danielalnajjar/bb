@@ -36,5 +36,9 @@ export function createReadPoolTestHandlers(): DbReadHandlers {
     write: (db) =>
       db.$client.prepare("INSERT INTO items (value) VALUES ('nope')").run(),
     crash: () => process.exit(3),
+    sleep: (_db, args: { ms: number }) => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args.ms);
+      return null;
+    },
   };
 }

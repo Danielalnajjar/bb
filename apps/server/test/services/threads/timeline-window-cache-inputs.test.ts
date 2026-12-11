@@ -13,6 +13,7 @@ import { validatePluginProviderDeclaration } from "@get-bb/plugin-sdk/internal/h
 import { buildPluginProviderRegistration } from "../../../src/services/providers/plugin-provider-registration.js";
 import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
 import {
+  createTestThreadTimelineWindowState,
   createTestThreadTimelineWindows,
   type TestThreadTimelineWindows,
 } from "../../helpers/thread-timeline-windows.js";
@@ -157,22 +158,21 @@ describe("timeline window cache inputs", () => {
           },
         },
       });
-      const windows = createTestThreadTimelineWindows(harness.deps);
+      const windows = createTestThreadTimelineWindowState(harness.deps);
+      const latestWindow = () =>
+        windows.window(getThread(harness.deps.db, thread.id)!, desktop);
 
-      const before = await readLatest(harness, windows, thread.id);
+      const before = latestWindow();
       expect(commandAvailability(before.rows, "cmd-retained")).toBe(
         "available",
       );
-      expect(await readLatest(harness, windows, thread.id)).toEqual(before);
+      expect(latestWindow()).toBe(before);
 
       const now = vi.spyOn(Date, "now").mockReturnValue(truncatedAt);
       try {
-        expect(
-          commandAvailability(
-            (await readLatest(harness, windows, thread.id)).rows,
-            "cmd-retained",
-          ),
-        ).toBe("retention-expired");
+        expect(commandAvailability(latestWindow().rows, "cmd-retained")).toBe(
+          "retention-expired",
+        );
       } finally {
         now.mockRestore();
       }
