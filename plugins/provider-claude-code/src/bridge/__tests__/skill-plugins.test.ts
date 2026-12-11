@@ -17,6 +17,7 @@ import {
   createClaudeSkillPluginsRoot,
   ensureClaudeSkillPlugin,
   filterClaudeSkillRoots,
+  pruneUnusedClaudeSkillPlugins,
 } from "../skill-plugins.js";
 
 describe("claude skill plugins", () => {
@@ -253,6 +254,91 @@ describe("claude skill plugins", () => {
       "other",
     ]);
     expect(readdirSync(join(filteredPath, "skills"))).toEqual(["other"]);
+  });
+
+  it("prunes filtered sets and plugin folders whose skills are gone unless a current root uses them", async () => {
+    const pluginsRoot = createClaudeSkillPluginsRoot(baseDir);
+    const claudeDir = join(baseDir, "home", ".claude");
+    const cwd = join(baseDir, "workspace");
+    mkdirSync(join(cwd, ".git"), { recursive: true });
+    mkdirSync(join(cwd, ".claude", "skills", "demo"), { recursive: true });
+    const catalogFor = (marker: string) => {
+      const skills = join(
+        baseDir,
+        "runtime",
+        "global-skills",
+        marker.repeat(64),
+        "skills",
+      );
+      for (const name of ["demo", "other"]) {
+        mkdirSync(join(skills, name), { recursive: true });
+        writeFileSync(
+          join(skills, name, "SKILL.md"),
+          `---\nname: ${name}\ndescription: ${marker}\n---\n`,
+        );
+      }
+      writeFileSync(
+        join(cwd, ".claude", "skills", "demo", "SKILL.md"),
+        readFileSync(join(skills, "demo", "SKILL.md")),
+      );
+      return { id: `global-skills:${marker.repeat(64)}`, path: skills };
+    };
+    const assemble = async (root: { id: string; path: string }) => {
+      const [filtered] = await filterClaudeSkillRoots({
+        roots: [root],
+        cwd,
+        pluginsRoot,
+        claudeDir,
+      });
+      return {
+        filtered: filtered!.path,
+        plugin: ensureClaudeSkillPlugin({ pluginsRoot, root: filtered! }),
+      };
+    };
+
+    const gone = await assemble(catalogFor("1"));
+    const kept = await assemble(catalogFor("2"));
+    const danglingInUse = await assemble(catalogFor("3"));
+    rmSync(join(baseDir, "runtime", "global-skills", "1".repeat(64)), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(join(baseDir, "runtime", "global-skills", "3".repeat(64)), {
+      recursive: true,
+      force: true,
+    });
+
+    pruneUnusedClaudeSkillPlugins({
+      pluginsRoot,
+      inUse: [danglingInUse.filtered, danglingInUse.plugin],
+    });
+
+    const exists = (path: string) => {
+      try {
+        lstatSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(exists(gone.filtered)).toBe(false);
+    expect(exists(gone.plugin)).toBe(false);
+    expect(exists(kept.filtered)).toBe(true);
+    expect(exists(kept.plugin)).toBe(true);
+    expect(exists(danglingInUse.filtered)).toBe(true);
+    expect(exists(danglingInUse.plugin)).toBe(true);
+  });
+
+  it("falls back to a private temp directory created once per process", () => {
+    const first = createClaudeSkillPluginsRoot();
+    const second = createClaudeSkillPluginsRoot();
+    expect(second).toBe(first);
+    const base = join(first, "..", "..");
+    expect(base.startsWith(join(tmpdir(), "bb-claude-skill-plugins-"))).toBe(
+      true,
+    );
+    expect((lstatSync(base).mode & 0o777).toString(8)).toBe("700");
+    rmSync(base, { recursive: true, force: true });
   });
 
   it("swaps global-skills-current atomically without a missing-symlink gap under concurrent readers and writers", async () => {
