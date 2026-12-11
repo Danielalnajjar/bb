@@ -1,8 +1,17 @@
 import type { Thread } from "@bb/domain";
-import type { ThreadTimelineReadResponse } from "@bb/server-contract";
+import type {
+  ThreadTimelineReadResponse,
+  ThreadTimelineResponse,
+} from "@bb/server-contract";
 import { createThreadReadPool } from "../../src/thread-read-pool.js";
-import { createThreadTimelineWindows } from "../../src/services/threads/thread-timeline-windows.js";
-import type { ThreadTimelineWindowRequest } from "../../src/services/threads/thread-timeline-window-state.js";
+import {
+  createThreadTimelineWindows,
+  resolveThreadTimelineWindowContext,
+} from "../../src/services/threads/thread-timeline-windows.js";
+import {
+  createThreadTimelineWindowState,
+  type ThreadTimelineWindowRequest,
+} from "../../src/services/threads/thread-timeline-window-state.js";
 import type { AppDeps } from "../../src/types.js";
 
 type TestThreadTimelineWindowDeps = Pick<
@@ -36,6 +45,33 @@ export function createTestThreadTimelineWindows(
         await windows.read(thread, request, afterTag),
       );
       return response;
+    },
+  };
+}
+
+export interface TestThreadTimelineWindowState {
+  /** The window object a read worker's state serves, so tests can compare identity. */
+  window(
+    thread: Thread,
+    request: ThreadTimelineWindowRequest,
+  ): ThreadTimelineResponse;
+}
+
+export function createTestThreadTimelineWindowState(
+  deps: TestThreadTimelineWindowDeps,
+): TestThreadTimelineWindowState {
+  const state = createThreadTimelineWindowState({
+    cacheDivisor: 1,
+    logger: deps.logger,
+  });
+  return {
+    window(thread, request) {
+      return state.readWindow(deps.db, {
+        afterTag: undefined,
+        context: resolveThreadTimelineWindowContext(deps, thread),
+        request,
+        thread,
+      }).response;
     },
   };
 }

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  createDbReadPool,
   getThread,
   readThreadEventRewriteGenerations,
   type DbReadPool,
@@ -9,13 +10,19 @@ import { ApiError } from "../../../src/errors.js";
 import { createThreadReadPool } from "../../../src/thread-read-pool.js";
 import { resolveThreadHeadStateOptions } from "../../../src/services/threads/thread-head-state.js";
 import { runThreadRead } from "../../../src/services/threads/thread-reads.js";
-import type { ThreadMessageReadTask } from "../../../src/services/threads/thread-read-tasks.js";
+import {
+  createThreadReadHandlers,
+  type ThreadConversationRowsContext,
+  type ThreadMessageReadTask,
+} from "../../../src/services/threads/thread-read-tasks.js";
 import type {
   ThreadTimelinePushResult,
   ThreadTimelinePushTask,
+  ThreadTimelineReadTask,
   ThreadTimelineWindowContext,
   ThreadTimelineWindowRequest,
 } from "../../../src/services/threads/thread-timeline-window-state.js";
+import type { ThreadTimelineBuildProfile } from "../../../src/services/threads/timeline.js";
 import { createThreadTimelineWindows } from "../../../src/services/threads/thread-timeline-windows.js";
 import {
   createTestAppHarness,
@@ -24,6 +31,7 @@ import {
 import {
   appendRows,
   withAsyncTestThread,
+  type RowSpec,
   type TestThread,
 } from "../../helpers/timeline-cache-fixture.js";
 
@@ -78,6 +86,24 @@ function pools(testThread: TestThread): {
       logger: harness.deps.logger,
       size: 1,
     }),
+  };
+}
+
+function messageDelta(delta: string): RowSpec {
+  return {
+    type: "item/agentMessage/delta",
+    turnId: "turn-1",
+    itemId: "message-1",
+    data: { itemId: "message-1", delta },
+  };
+}
+
+function rowsContext(thread: Thread): ThreadConversationRowsContext {
+  return {
+    completedTurnDisplay: "collapse",
+    generations: readThreadEventRewriteGenerations(thread.id),
+    includeClearedContextHistory: false,
+    providerDisplayName: undefined,
   };
 }
 
@@ -183,13 +209,7 @@ describe("thread read worker pool", () => {
           const task: ThreadMessageReadTask = {
             after: 0,
             before: 0,
-            context: {
-              completedTurnDisplay: "collapse",
-              generations: readThreadEventRewriteGenerations(thread.id),
-              includeClearedContextHistory: false,
-              providerDisplayName: undefined,
-              writerDataVersion: 0,
-            },
+            context: rowsContext(thread),
             seq: 99,
             thread,
           };
@@ -204,6 +224,65 @@ describe("thread read worker pool", () => {
             status: 404,
             body: { code: "message_not_found" },
           });
+        } finally {
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "resumes the projection fold across writer commits",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        appendRows(testThread, [
+          { type: "turn/started", turnId: "turn-1" },
+          {
+            type: "item/started",
+            turnId: "turn-1",
+            itemId: "message-1",
+            itemKind: "agentMessage",
+            data: {
+              item: { type: "agentMessage", id: "message-1", text: "" },
+            },
+          },
+          ...["One", " two", " three"].map((delta) => messageDelta(delta)),
+        ]);
+        const worker = createDbReadPool({
+          createHandlers: createThreadReadHandlers,
+          databasePath: testThread.databasePath,
+          db: testThread.db,
+          execArgv: ["--conditions=source"],
+          size: 1,
+          workerUrl: new URL(
+            "../../fixtures/thread-read-profile-worker.ts",
+            import.meta.url,
+          ),
+        });
+        try {
+          const profile = async () => {
+            const thread = getThread(testThread.db, testThread.thread.id)!;
+            const task: ThreadTimelineReadTask = {
+              afterTag: undefined,
+              context: pushContext(thread),
+              request,
+              thread,
+            };
+            const built: ThreadTimelineBuildProfile = JSON.parse(
+              await worker.run("test.timeline-profile", task, {
+                affinityKey: thread.id,
+              }),
+            );
+            return built;
+          };
+          const initial = await profile();
+          expect(initial.foldedEventCount).toBe(5);
+          appendRows(testThread, [
+            messageDelta(" four"),
+            messageDelta(" five"),
+          ]);
+          expect((await profile()).foldedEventCount).toBe(2);
         } finally {
           await worker.close();
         }

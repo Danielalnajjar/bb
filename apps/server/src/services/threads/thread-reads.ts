@@ -1,4 +1,4 @@
-import { DbReadTaskError } from "@bb/db";
+import { DbReadPoolUnavailableError, DbReadTaskError } from "@bb/db";
 import { z } from "zod";
 import { ApiError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
@@ -15,6 +15,11 @@ const apiErrorBodySchema = z.object({
 });
 
 function toApiError(error: unknown): unknown {
+  if (error instanceof DbReadPoolUnavailableError) {
+    return new ApiError(503, "thread_read_unavailable", error.message, {
+      retryable: true,
+    });
+  }
   if (!(error instanceof DbReadTaskError)) {
     return error;
   }

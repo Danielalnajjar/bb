@@ -74,6 +74,31 @@ export function resolveThreadCompletedTurnDisplay(
   );
 }
 
+export function resolveThreadTimelineWindowContext(
+  deps: Omit<ThreadTimelineWindowDeps, "readPool">,
+  thread: Thread,
+): ThreadTimelineWindowContext {
+  const settings = getAppSettings(deps.db);
+  return {
+    completedTurnDisplay: resolveThreadCompletedTurnDisplay(
+      deps,
+      settings,
+      thread.providerId,
+    ),
+    eventBudget: deps.config.featureFlags.timelineWindowEventBudget,
+    generations: readThreadEventRewriteGenerations(thread.id),
+    headState: resolveThreadHeadStateOptions(deps, thread.providerId),
+    includeClearedContextHistory: settings.keepHistoryAfterContextClear,
+    includeDiagnosticOperations: settings.showDiagnosticEvents,
+    providerDisplayName: resolveThreadProviderDisplayName(
+      deps,
+      thread.providerId,
+    ),
+    subscriberTags: [...deps.hub.listThreadTimelineTags(thread.id)],
+    summarizeShellCommands: settings.summarizeShellCommands,
+  };
+}
+
 export function createThreadTimelineWindows(
   deps: ThreadTimelineWindowDeps,
 ): ThreadTimelineWindows {
@@ -90,28 +115,6 @@ export function createThreadTimelineWindows(
     const watchId = String(nextWatchId);
     watchIds.set(target, watchId);
     return watchId;
-  }
-
-  function resolveWindowContext(thread: Thread): ThreadTimelineWindowContext {
-    const settings = getAppSettings(deps.db);
-    return {
-      completedTurnDisplay: resolveThreadCompletedTurnDisplay(
-        deps,
-        settings,
-        thread.providerId,
-      ),
-      eventBudget: deps.config.featureFlags.timelineWindowEventBudget,
-      generations: readThreadEventRewriteGenerations(thread.id),
-      headState: resolveThreadHeadStateOptions(deps, thread.providerId),
-      includeClearedContextHistory: settings.keepHistoryAfterContextClear,
-      includeDiagnosticOperations: settings.showDiagnosticEvents,
-      providerDisplayName: resolveThreadProviderDisplayName(
-        deps,
-        thread.providerId,
-      ),
-      subscriberTags: [...deps.hub.listThreadTimelineTags(thread.id)],
-      summarizeShellCommands: settings.summarizeShellCommands,
-    };
   }
 
   function resolvePushTargets(threadId: string): ResolvedPushTarget[] {
@@ -152,7 +155,7 @@ export function createThreadTimelineWindows(
     }
     const startedAt = performance.now();
     const task: ThreadTimelinePushTask = {
-      context: resolveWindowContext(thread),
+      context: resolveThreadTimelineWindowContext(deps, thread),
       targets: targets.map(({ baselines, segmentLimit, target, watchId }) => ({
         baselines,
         segmentLimit,
@@ -289,7 +292,7 @@ export function createThreadTimelineWindows(
     read(thread, request, afterTag) {
       const task: ThreadTimelineReadTask = {
         afterTag,
-        context: resolveWindowContext(thread),
+        context: resolveThreadTimelineWindowContext(deps, thread),
         request,
         thread,
       };

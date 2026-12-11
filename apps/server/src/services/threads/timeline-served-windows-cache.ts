@@ -2,7 +2,7 @@ import type { ThreadTimelineResponse } from "@bb/server-contract";
 import { timelineWindowJsonLength } from "./timeline-window-tag.js";
 
 const DEFAULT_MAX_THREADS = 16;
-const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+export const TIMELINE_SERVED_WINDOWS_MAX_BYTES = 32 * 1024 * 1024;
 const READ_HOLD_MS = 30_000;
 
 interface ServedTimelineWindow {
@@ -40,7 +40,7 @@ export function createTimelineServedWindowsCache(options: {
   maxThreads?: number;
   subscriberTags: (threadId: string) => ReadonlySet<string>;
 }): TimelineServedWindowsCache {
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const maxBytes = options.maxBytes ?? TIMELINE_SERVED_WINDOWS_MAX_BYTES;
   const maxWindowBytes = maxBytes / 4;
   const maxThreads = options.maxThreads ?? DEFAULT_MAX_THREADS;
   const windowsByThreadId = new Map<string, ServedTimelineWindow[]>();
