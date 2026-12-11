@@ -105,7 +105,9 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
         failedCount: 0,
       };
       for (const action of ["archive", "coldStore", "delete"] as const) {
-        for (const candidate of selected[action].slice(0, BATCH_LIMIT)) {
+        let attempts = 0;
+        for (const candidate of selected[action]) {
+          if (attempts >= BATCH_LIMIT) break;
           if (disposed) return;
           const current = await readPolicy();
           if (disposed) return;
@@ -117,6 +119,7 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
             break;
           const label =
             action === "coldStore" ? "move to cold storage" : action;
+          let attempted = false;
           try {
             const [cascade, descendants] = await Promise.all([
               serverCascade(
@@ -160,6 +163,8 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
               }
               continue;
             }
+            attempted = true;
+            attempts++;
             if (action === "archive") {
               const result = await bb.sdk.threads.archive({
                 threadId: candidate.rootId,
@@ -180,6 +185,7 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
               run.deletedCount += fresh.memberIds.length;
             }
           } catch (error) {
+            if (!attempted) attempts++;
             run.failedCount++;
             bb.log.warn(
               `Could not ${label} ${candidate.rootId}: ${error instanceof Error ? error.message : String(error)}`,
