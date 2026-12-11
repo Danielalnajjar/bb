@@ -318,12 +318,14 @@ describe("thread timeline pushes", () => {
         const watchId = pushes[0]?.targets[0]?.watchId;
         expect(watchId).toBeDefined();
         expect(legacy.messages).toEqual([]);
-        expect(posts.filter(({ task }) => task === "timeline.unwatch")).toEqual([
-          {
-            args: { watchId } satisfies ThreadTimelineUnwatchTask,
-            task: "timeline.unwatch",
-          },
-        ]);
+        expect(posts.filter(({ task }) => task === "timeline.unwatch")).toEqual(
+          [
+            {
+              args: { watchId } satisfies ThreadTimelineUnwatchTask,
+              task: "timeline.unwatch",
+            },
+          ],
+        );
       });
     },
   );
