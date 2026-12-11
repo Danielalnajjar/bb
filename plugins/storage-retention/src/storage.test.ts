@@ -2533,7 +2533,16 @@ it("waits for storage inventory for detached archives and persists backoff for f
 function archivedStorageHost(
   threads: Map<string, ReturnType<typeof makeThreadResponse>>,
   storageLocation: (threadId: string) => { hostId: string },
+  environmentHost: (environmentId: string) => string | null = () =>
+    "host_test",
 ) {
+  const notFound = () =>
+    new experimental_BbHttpError({
+      status: 404,
+      code: null,
+      message: "Not found",
+      body: null,
+    });
   const discard = vi.fn((names: string[]) => ({ removed: names }));
   const host = createFakePluginHost({
     pluginId: "storage-retention",
@@ -2562,16 +2571,26 @@ function archivedStorageHost(
           storageRootPath: `/storage/${threadId}`,
         }),
       },
-      environments: { list: async () => [] },
+      environments: {
+        list: async () => [],
+        get: async ({ environmentId }) => {
+          const hostId = environmentHost(environmentId);
+          if (hostId === null) throw notFound();
+          return { id: environmentId, hostId };
+        },
+      },
       hosts: {
-        get: async ({ hostId }) => ({
-          ...makeHostResponse({
-            id: hostId,
-            status: "connected",
-            type: hostId === "host_ephemeral" ? "ephemeral" : "persistent",
-          }),
-          threadStorageRootPath: "/storage",
-        }),
+        get: async ({ hostId }) => {
+          if (hostId === "host_gone") throw notFound();
+          return {
+            ...makeHostResponse({
+              id: hostId,
+              status: "connected",
+              type: hostId === "host_ephemeral" ? "ephemeral" : "persistent",
+            }),
+            threadStorageRootPath: "/storage",
+          };
+        },
       },
     },
   });
@@ -2605,11 +2624,19 @@ const archivedThreads = (ids: string[]) =>
       makeThreadResponse({
         id,
         status: "idle",
-        environmentId: "env_test",
+        environmentId: `env_${id}`,
         archivedAt: 1,
       }),
     ]),
   );
+const noStorageLocation = () => {
+  throw new experimental_BbHttpError({
+    status: 502,
+    code: "host_unavailable",
+    message: "The host has no known storage location",
+    body: null,
+  });
+};
 
 it("clears an archived thread's storage once, does not retry a machine that is not persistent, and forgets deleted threads", async () => {
   const threads = archivedThreads(["thr_cleared", "thr_ephemeral"]);
@@ -2671,13 +2698,7 @@ it("retries a persistent machine with no known storage location hourly and clear
   let away = true;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const { host, discard, start } = archivedStorageHost(threads, () => {
-    if (away)
-      throw new experimental_BbHttpError({
-        status: 502,
-        code: "host_unavailable",
-        message: "The host has no known storage location",
-        body: null,
-      });
+    if (away) noStorageLocation();
     return { hostId: "host_test" };
   });
   try {
@@ -2700,6 +2721,56 @@ it("retries a persistent machine with no known storage location hourly and clear
     now += 3_600_000;
     await host.harness.behavior.runSchedule("archived-storage-backfill");
     expect(discard.mock.calls).toEqual([[["thr_away"]]]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("settles a thread with no known storage location once its machine is not persistent or no longer exists", async () => {
+  const threads = archivedThreads(["thr_cloud", "thr_gone", "thr_no_env"]);
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    noStorageLocation,
+    (environmentId) =>
+      ({ env_thr_cloud: "host_ephemeral", env_thr_gone: "host_gone" })[
+        environmentId
+      ] ?? null,
+  );
+  try {
+    await start();
+    for (let hour = 0; hour < 3; hour++) {
+      now += 3_600_000;
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+    }
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      host.harness.inspection.sdk.callsTo("threads.storageLocation"),
+    ).toHaveLength(3);
+    expect(
+      host.bb.storage
+        .database()
+        .prepare(
+          "SELECT thread_id, outcome FROM archive_cleanup ORDER BY thread_id",
+        )
+        .all(),
+    ).toEqual([
+      { thread_id: "thr_cloud", outcome: "untracked" },
+      { thread_id: "thr_gone", outcome: "untracked" },
+      { thread_id: "thr_no_env", outcome: "untracked" },
+    ]);
+    expect(
+      host.harness.inspection.logEntries
+        .map((entry) => entry.message)
+        .filter((message) => message.includes("archived storage"))
+        .sort(),
+    ).toEqual([
+      "Could not clear archived storage for thr_cloud: Storage is only tracked for persistent machines",
+      "Could not clear archived storage for thr_gone: The thread's machine no longer exists",
+      "Could not clear archived storage for thr_no_env: The thread's machine no longer exists",
+    ]);
   } finally {
     clock.mockRestore();
     await host.harness.lifecycle.dispose();

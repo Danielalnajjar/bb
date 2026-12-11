@@ -1590,6 +1590,34 @@ export function createStorage(
         await startScan(machine.id);
     return hosts();
   }
+  async function storageHost(threadId: string, environmentId: string) {
+    try {
+      return (await bb.sdk.threads.storageLocation({ threadId })).hostId;
+    } catch (error) {
+      if (
+        !(
+          error instanceof experimental_BbHttpError &&
+          error.code === "host_unavailable"
+        )
+      )
+        throw error;
+      const host = await bb.sdk.environments
+        .get({ environmentId, signal: lifecycle.signal })
+        .then(({ hostId }) => bb.sdk.hosts.get({ hostId }))
+        .catch((lookup: unknown) => {
+          if (lookup instanceof experimental_BbHttpError && lookup.status === 404)
+            return null;
+          throw lookup;
+        });
+      if (host === null)
+        throw new StorageUntracked("The thread's machine no longer exists");
+      if (host.type !== "persistent")
+        throw new StorageUntracked(
+          "Storage is only tracked for persistent machines",
+        );
+      throw new StorageLocationUnavailable(error.message);
+    }
+  }
   async function clearThread({ threadId }: { threadId: string }) {
     await clearThreadStorage(threadId, null);
     return { ok: true as const };
@@ -1605,14 +1633,7 @@ export function createStorage(
       throw new Error("Stop the thread before clearing its storage");
     let hostId: string;
     if (thread.environmentId !== null) {
-      hostId = (
-        await bb.sdk.threads.storageLocation({ threadId }).catch((error) => {
-          throw error instanceof experimental_BbHttpError &&
-            error.code === "host_unavailable"
-            ? new StorageLocationUnavailable(error.message)
-            : error;
-        })
-      ).hostId;
+      hostId = await storageHost(threadId, thread.environmentId);
     } else {
       const matches = db
         .prepare<[string], { host_id: string }>(
