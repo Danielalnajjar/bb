@@ -66,6 +66,32 @@ describe("isTransientReadError", () => {
       false,
     );
   });
+  it("retries a thread read the server could not run yet", () => {
+    expect(
+      isTransientReadError(
+        new HttpError({
+          status: 503,
+          message: "DB read worker 0 stopped",
+          code: "thread_read_unavailable",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isTransientReadError(
+        new BbHttpError({
+          status: 503,
+          message: "DB read worker 0 stopped",
+          body: { code: "thread_read_unavailable" },
+          code: "thread_read_unavailable",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isTransientReadError(
+        new HttpError({ status: 503, message: "Unavailable", code: "other" }),
+      ),
+    ).toBe(false);
+  });
 });
 
 function makeProjectBranchesResponse(): ProjectBranchesResponse {
