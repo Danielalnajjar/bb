@@ -33,6 +33,31 @@ export function bumpThreadTimelineOrderingGeneration(threadId: string): void {
   );
 }
 
+export interface ThreadEventRewriteGenerations {
+  rewrite: number;
+  timelineOrdering: number;
+}
+
+export function readThreadEventRewriteGenerations(
+  threadId: string,
+): ThreadEventRewriteGenerations {
+  return {
+    rewrite: getThreadEventRewriteGeneration(threadId),
+    timelineOrdering: getThreadTimelineOrderingGeneration(threadId),
+  };
+}
+
+export function adoptThreadEventRewriteGenerations(
+  threadId: string,
+  generations: ThreadEventRewriteGenerations,
+): void {
+  generationsByThreadId.set(threadId, generations.rewrite);
+  timelineOrderingGenerationsByThreadId.set(
+    threadId,
+    generations.timelineOrdering,
+  );
+}
+
 export function forgetThreadEventRewriteGenerations(): void {
   generationsByThreadId.clear();
   timelineOrderingGenerationsByThreadId.clear();
