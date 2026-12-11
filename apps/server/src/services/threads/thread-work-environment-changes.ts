@@ -1,7 +1,4 @@
-import {
-  listEnvironmentsLinkedToThread,
-  listThreadIdsLinkedToEnvironment,
-} from "@bb/db";
+import { listLiveThreadLinkedEnvironmentStates } from "@bb/db";
 import type { EnvironmentChangeKind } from "@bb/domain";
 import type { AppDeps } from "../../types.js";
 
@@ -28,7 +25,8 @@ export function notifyThreadsOfWorkEnvironmentChanges(
     if (message.entity === "thread") {
       if (
         message.id !== undefined &&
-        message.changes.includes("thread-deleted")
+        (message.changes.includes("thread-deleted") ||
+          message.changes.includes("archived-changed"))
       ) {
         toldByThreadId.delete(message.id);
       }
@@ -43,11 +41,11 @@ export function notifyThreadsOfWorkEnvironmentChanges(
     ) {
       return;
     }
-    for (const threadId of listThreadIdsLinkedToEnvironment(
-      deps.db,
-      message.id,
-    )) {
-      const linked = listEnvironmentsLinkedToThread(deps.db, threadId)
+    for (const [
+      threadId,
+      linkedEnvironments,
+    ] of listLiveThreadLinkedEnvironmentStates(deps.db, message.id)) {
+      const linked = linkedEnvironments
         .map((environment) => `${environment.id}:${environment.status}`)
         .sort()
         .join(",");

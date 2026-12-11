@@ -9,11 +9,13 @@ import {
   insertHeldEnvironment,
   linkThreadEnvironment,
   listEnvironmentsLinkedToThread,
+  listLiveThreadLinkedEnvironmentStates,
   listProviderLifecycleEnvironments,
   listThreadEnvironmentLinks,
   listThreadIdsLinkedToEnvironment,
   listWorkEnvironmentIdsByThreadIds,
   machineHasLiveThreads,
+  markThreadDeleted,
   migrate,
   noopNotifier,
   setEnvironmentColumns,
@@ -242,5 +244,78 @@ describe("a thread's links to the environments it works in", () => {
     expect(made.heldBy).toBe(`thread:${maker.id}`);
     expect(environmentHoldIsLive(db, made)).toBe(false);
     expect(collectable()).toEqual([made.id]);
+  });
+
+  it("batches linked environment states for live threads, skipping archived and soft-deleted threads and preserving empty state when all linked environments are destroyed", () => {
+    const liveMulti = thread();
+    const liveOnlyDestroyed = thread();
+    const archived = thread();
+    const deleted = thread();
+
+    const shared = worktree();
+    const extraProvisioning = worktree();
+    const extraDestroyed = worktree();
+    setEnvironmentColumns(db, extraProvisioning.id, { status: "provisioning" });
+    setEnvironmentColumns(db, extraDestroyed.id, { status: "destroyed" });
+
+    for (const linkedThread of [
+      liveMulti,
+      liveOnlyDestroyed,
+      archived,
+      deleted,
+    ]) {
+      linkThreadEnvironment(db, {
+        threadId: linkedThread.id,
+        environmentId: shared.id,
+        origin: "attached",
+      });
+    }
+    linkThreadEnvironment(db, {
+      threadId: liveMulti.id,
+      environmentId: extraProvisioning.id,
+      origin: "attached",
+    });
+    linkThreadEnvironment(db, {
+      threadId: liveMulti.id,
+      environmentId: extraDestroyed.id,
+      origin: "attached",
+    });
+
+    archiveThread(db, noopNotifier, archived.id);
+    markThreadDeleted(db, noopNotifier, { threadId: deleted.id });
+
+    const states = listLiveThreadLinkedEnvironmentStates(db, shared.id);
+    expect([...states.keys()].sort()).toEqual(
+      [liveMulti.id, liveOnlyDestroyed.id].sort(),
+    );
+    expect(
+      states
+        .get(liveMulti.id)
+        ?.slice()
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual(
+      [
+        { id: shared.id, status: "ready" },
+        { id: extraProvisioning.id, status: "provisioning" },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+    expect(states.get(liveOnlyDestroyed.id)).toEqual([
+      { id: shared.id, status: "ready" },
+    ]);
+
+    setEnvironmentColumns(db, shared.id, { status: "destroyed" });
+    const afterDestroy = listLiveThreadLinkedEnvironmentStates(db, shared.id);
+    expect([...afterDestroy.keys()].sort()).toEqual(
+      [liveMulti.id, liveOnlyDestroyed.id].sort(),
+    );
+    expect(afterDestroy.get(liveMulti.id)).toEqual([
+      { id: extraProvisioning.id, status: "provisioning" },
+    ]);
+    expect(afterDestroy.get(liveOnlyDestroyed.id)).toEqual([]);
+
+    const unlinkedEnv = worktree();
+    expect(listLiveThreadLinkedEnvironmentStates(db, unlinkedEnv.id)).toEqual(
+      new Map(),
+    );
   });
 });

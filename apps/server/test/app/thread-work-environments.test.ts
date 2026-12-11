@@ -1,7 +1,9 @@
 import {
+  archiveThread,
   environments,
   getHost,
   linkThreadEnvironment,
+  unarchiveThread,
   updateHost,
 } from "@bb/db";
 import { threadEnvironmentHolder, type EnvironmentStatus } from "@bb/domain";
@@ -622,6 +624,148 @@ describe("a thread's work environments", () => {
         .run();
       harness.hub.notifyEnvironment(environment.id, ["status-changed"]);
       expect(counts()).toEqual([2, 3, 0]);
+    });
+  });
+
+  it("batches live thread environment lookups into one cached prepared query per environment notification", async () => {
+    await withTestHarness(async (harness) => {
+      const client = harness.db.$client;
+      const originalPrepare = client.prepare.bind(client);
+      let prepareCount = 0;
+      let queryCount = 0;
+      client.prepare = ((source: string) => {
+        prepareCount += 1;
+        const statement = originalPrepare(source);
+        for (const method of ["all", "get", "run"] as const) {
+          const original = statement[method].bind(statement);
+          (statement as unknown as Record<string, unknown>)[method] = (
+            ...args: unknown[]
+          ) => {
+            queryCount += 1;
+            return (original as (...callArgs: unknown[]) => unknown)(...args);
+          };
+        }
+        return statement;
+      }) as typeof client.prepare;
+
+      try {
+        const { host, project } = seedServerThread(
+          harness,
+          "host-work-envs-batched-query",
+        );
+        const shared = seedEnvironment(harness.deps, {
+          hostId: host.id,
+          projectId: project.id,
+          path: "/tmp/work-env-batched-shared",
+          status: "ready",
+        });
+        const secondary = seedEnvironment(harness.deps, {
+          hostId: host.id,
+          projectId: project.id,
+          path: "/tmp/work-env-batched-secondary",
+          status: "provisioning",
+        });
+
+        const liveThreads = Array.from({ length: 5 }, () =>
+          seedThread(harness.deps, {
+            projectId: project.id,
+            environmentId: null,
+          }),
+        );
+        const archivedThreads = Array.from({ length: 3 }, () =>
+          seedThread(harness.deps, {
+            projectId: project.id,
+            environmentId: null,
+          }),
+        );
+        for (const linked of [...liveThreads, ...archivedThreads]) {
+          linkThreadEnvironment(harness.db, {
+            threadId: linked.id,
+            environmentId: shared.id,
+            origin: "attached",
+          });
+        }
+        linkThreadEnvironment(harness.db, {
+          threadId: liveThreads[0]!.id,
+          environmentId: secondary.id,
+          origin: "attached",
+        });
+        for (const archived of archivedThreads) {
+          archiveThread(harness.db, harness.hub, archived.id);
+        }
+
+        harness.hub.notifyEnvironment(shared.id, ["metadata-changed"]);
+
+        prepareCount = 0;
+        queryCount = 0;
+        harness.hub.notifyEnvironment(shared.id, ["metadata-changed"]);
+
+        expect(prepareCount).toBe(0);
+        expect(queryCount).toBe(1);
+      } finally {
+        client.prepare = originalPrepare;
+      }
+    });
+  });
+
+  it("skips archived threads, resumes notifications after unarchive, and still notifies when a thread's only linked environment is destroyed", async () => {
+    await withTestHarness(async (harness) => {
+      const { host, project, thread } = seedServerThread(
+        harness,
+        "host-work-envs-archive-destroy",
+      );
+      const environment = makeHeldEnvironment(harness, {
+        hostId: host.id,
+        projectId: project.id,
+        threadId: thread.id,
+        path: "/tmp/work-env-archive-destroy",
+        createdAt: 1_000,
+        status: "provisioning",
+      });
+
+      const client = createMockHubSocket();
+      harness.hub.subscribe(client, {
+        kind: "thread-detail",
+        threadId: thread.id,
+      });
+      const envChangedCount = () =>
+        changedMessages(client).filter(
+          (message) =>
+            (message as { entity?: string }).entity === "thread" &&
+            (message as { changes: string[] }).changes.includes(
+              "environment-changed",
+            ),
+        ).length;
+
+      harness.hub.notifyEnvironment(environment.id, ["environment-created"]);
+      expect(envChangedCount()).toBe(1);
+
+      archiveThread(harness.db, harness.hub, thread.id);
+      harness.db
+        .update(environments)
+        .set({ status: "ready" })
+        .where(eq(environments.id, environment.id))
+        .run();
+      harness.hub.notifyEnvironment(environment.id, ["status-changed"]);
+      harness.hub.notifyEnvironment(environment.id, ["metadata-changed"]);
+      expect(envChangedCount()).toBe(1);
+
+      unarchiveThread(harness.db, harness.hub, thread.id);
+      harness.hub.notifyEnvironment(environment.id, ["metadata-changed"]);
+      expect(envChangedCount()).toBe(2);
+      harness.hub.notifyEnvironment(environment.id, ["metadata-changed"]);
+      expect(envChangedCount()).toBe(2);
+
+      harness.db
+        .update(environments)
+        .set({ status: "destroyed" })
+        .where(eq(environments.id, environment.id))
+        .run();
+      harness.hub.notifyEnvironment(environment.id, ["status-changed"]);
+      expect(envChangedCount()).toBe(3);
+      expect((await readThread(harness, thread.id)).workEnvironmentIds).toEqual(
+        [],
+      );
     });
   });
 });

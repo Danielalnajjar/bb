@@ -1,5 +1,6 @@
 import { and, asc, eq, ne, placeholder, sql } from "drizzle-orm";
-import type { ThreadEnvironmentLinkOrigin } from "@bb/domain";
+import { alias } from "drizzle-orm/sqlite-core";
+import type { EnvironmentStatus, ThreadEnvironmentLinkOrigin } from "@bb/domain";
 import {
   prepareCachedQuery,
   type DbConnection,
@@ -7,7 +8,7 @@ import {
   type DbTransaction,
 } from "../connection.js";
 import { environments, threadEnvironmentLinks, threads } from "../schema.js";
-import { threadHoldsEnvironment } from "./threads.js";
+import { liveThread, threadHoldsEnvironment } from "./threads.js";
 
 type Connection = DbConnection | DbTransaction;
 
@@ -15,6 +16,11 @@ export interface ThreadEnvironmentLinkRow {
   environmentId: string;
   origin: ThreadEnvironmentLinkOrigin;
   createdAt: number;
+}
+
+export interface LinkedEnvironmentState {
+  id: string;
+  status: EnvironmentStatus;
 }
 
 /**
@@ -149,6 +155,61 @@ export function listWorkEnvironmentIdsByThreadIds(
     const ids = result.get(row.threadId);
     if (ids) ids.push(row.id);
     else result.set(row.threadId, [row.id]);
+  }
+  return result;
+}
+
+const allThreadLinks = alias(threadEnvironmentLinks, "all_thread_links");
+
+const prepareListLiveThreadLinkedEnvironmentStates = (db: DbQueryConnection) =>
+  db
+    .select({
+      threadId: threadEnvironmentLinks.threadId,
+      environmentId: environments.id,
+      environmentStatus: environments.status,
+    })
+    .from(threadEnvironmentLinks)
+    .innerJoin(
+      threads,
+      and(eq(threads.id, threadEnvironmentLinks.threadId), liveThread),
+    )
+    .leftJoin(
+      allThreadLinks,
+      eq(allThreadLinks.threadId, threadEnvironmentLinks.threadId),
+    )
+    .leftJoin(
+      environments,
+      and(
+        eq(environments.id, allThreadLinks.environmentId),
+        ne(environments.status, "destroyed"),
+      ),
+    )
+    .where(
+      eq(threadEnvironmentLinks.environmentId, placeholder("environmentId")),
+    )
+    .prepare();
+
+export function listLiveThreadLinkedEnvironmentStates(
+  db: DbQueryConnection,
+  environmentId: string,
+): Map<string, LinkedEnvironmentState[]> {
+  const rows = prepareCachedQuery(
+    db,
+    prepareListLiveThreadLinkedEnvironmentStates,
+  ).all({ environmentId });
+  const result = new Map<string, LinkedEnvironmentState[]>();
+  for (const row of rows) {
+    let states = result.get(row.threadId);
+    if (!states) {
+      states = [];
+      result.set(row.threadId, states);
+    }
+    if (row.environmentId !== null && row.environmentStatus !== null) {
+      states.push({
+        id: row.environmentId,
+        status: row.environmentStatus,
+      });
+    }
   }
   return result;
 }
