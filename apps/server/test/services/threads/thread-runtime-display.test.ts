@@ -38,8 +38,10 @@ import {
   resolveThreadRuntimeState,
   buildThreadStatusChangeMetadata,
   buildThreadStatusChangeMetadataByThreadId,
+  threadListDisplayDeps,
   toThreadListEntryResponses,
 } from "../../../src/services/threads/thread-runtime-display.js";
+import { resolveProviderPlanCommand } from "../../../src/services/providers/provider-plan-command.js";
 import { NotificationHub } from "../../../src/ws/hub.js";
 import { createTestProviderRegistry } from "../../helpers/provider-registry.js";
 
@@ -307,6 +309,18 @@ describe("thread runtime display", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("treats a provider id named like an Object property as a missing provider in worker list reads", () => {
+    const { db } = setup();
+    const deps = threadListDisplayDeps(db, {
+      composerActionsByProviderId: {},
+      daemonSessionIdsByHostId: {},
+    });
+    expect(deps.providerRegistry.get("constructor")).toBeNull();
+    expect(
+      resolveProviderPlanCommand(deps.providerRegistry, "constructor"),
+    ).toBeNull();
   });
 
   it("keeps active threads active while the host daemon websocket is registered", () => {

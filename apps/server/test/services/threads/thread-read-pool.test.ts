@@ -1,13 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import {
   bumpThreadEventRewriteGeneration,
+  createConnection,
   createDbReadPool,
   getThread,
   readThreadEventRewriteGenerations,
   threadConversationOutlines,
   threads,
   type DbReadPool,
+  type DbReadWorkerExit,
 } from "@bb/db";
 import { defaultFeatureFlags, type Thread } from "@bb/domain";
 import { ApiError } from "../../../src/errors.js";
@@ -25,15 +27,18 @@ import {
   type ThreadSearchReadTask,
 } from "../../../src/services/threads/thread-read-tasks.js";
 import { readThreadListDisplayState } from "../../../src/services/threads/thread-runtime-display.js";
-import type {
-  ThreadTimelinePushResult,
-  ThreadTimelinePushTask,
-  ThreadTimelineReadTask,
-  ThreadTimelineWindowContext,
-  ThreadTimelineWindowRequest,
+import {
+  createThreadTimelineWindowState,
+  type ThreadTimelinePushResult,
+  type ThreadTimelinePushTask,
+  type ThreadTimelineReadTask,
+  type ThreadTimelineWindowContext,
+  type ThreadTimelineWindowRequest,
 } from "../../../src/services/threads/thread-timeline-window-state.js";
 import type { ThreadTimelineBuildProfile } from "../../../src/services/threads/timeline.js";
 import { createThreadTimelineWindows } from "../../../src/services/threads/thread-timeline-windows.js";
+import { NotificationHub } from "../../../src/ws/hub.js";
+import { createMockHubSocket } from "../../helpers/mock-hub-socket.js";
 import {
   createTestAppHarness,
   type TestAppHarness,
@@ -51,15 +56,41 @@ const request: ThreadTimelineWindowRequest = {
   page: { kind: "latest", segmentLimit: 20 },
 };
 
+const profileWorkerUrl = new URL(
+  "../../fixtures/thread-read-profile-worker.ts",
+  import.meta.url,
+);
+
 let harness: TestAppHarness;
+const logLines: string[] = [];
 
 beforeAll(async () => {
-  harness = await createTestAppHarness();
+  harness = await createTestAppHarness({
+    logSink: (line) => logLines.push(line),
+  });
+});
+
+afterEach(() => {
+  const workerExits = logLines.filter((line) =>
+    /DB read worker (stopped|could not start)/.test(line),
+  );
+  logLines.splice(0);
+  expect(workerExits).toEqual([]);
 });
 
 afterAll(async () => {
   await harness.cleanup();
 });
+
+async function waitUntil(done: () => boolean): Promise<void> {
+  const deadline = performance.now() + 30_000;
+  while (!done()) {
+    if (performance.now() > deadline) {
+      throw new Error("timed out");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 function seedConversation(testThread: TestThread): void {
   appendRows(testThread, [
@@ -143,10 +174,7 @@ function profileWorker(testThread: TestThread): DbReadPool {
     db: testThread.db,
     execArgv: ["--conditions=source"],
     size: 1,
-    workerUrl: new URL(
-      "../../fixtures/thread-read-profile-worker.ts",
-      import.meta.url,
-    ),
+    workerUrl: profileWorkerUrl,
   });
 }
 
@@ -440,6 +468,167 @@ describe("thread read worker pool", () => {
           bumpThreadEventRewriteGeneration(testThread.db, thread.id);
           await read;
           expect(storedOutlineCount(testThread)).toBe(0);
+        } finally {
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "drops an outline when another process wrote after the task was dispatched",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        seedConversation(testThread);
+        testThread.db
+          .update(threads)
+          .set({ status: "idle" })
+          .where(eq(threads.id, testThread.thread.id))
+          .run();
+        const { worker } = pools(testThread);
+        const otherProcess = createConnection(testThread.databasePath);
+        try {
+          const thread = getThread(testThread.db, testThread.thread.id)!;
+          const outline: ThreadConversationOutlineReadTask = {
+            context: rowsContext(thread),
+            role: undefined,
+            threadId: thread.id,
+          };
+          await worker.run(
+            "timeline.forget-thread",
+            { threadId: "thread-elsewhere" },
+            { affinityKey: thread.id },
+          );
+          const read = worker.run("conversation-outline.read", outline, {
+            affinityKey: thread.id,
+          });
+          otherProcess
+            .update(threads)
+            .set({ title: "Renamed elsewhere" })
+            .where(eq(threads.id, thread.id))
+            .run();
+          expect(JSON.parse(await read)).toMatchObject({ maxSeq: 3 });
+          expect(storedOutlineCount(testThread)).toBe(0);
+          await worker.run("conversation-outline.read", outline, {
+            affinityKey: thread.id,
+          });
+          expect(storedOutlineCount(testThread)).toBe(1);
+        } finally {
+          otherProcess.$client.close();
+          await worker.close();
+        }
+      });
+    },
+  );
+
+  it(
+    "pushes a full window to a legacy subscriber whose push baseline was lost, not a delta from a window served over HTTP",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        seedConversation(testThread);
+        const thread = getThread(testThread.db, testThread.thread.id)!;
+        const state = () =>
+          createThreadTimelineWindowState({
+            cacheDivisor: 1,
+            logger: harness.deps.logger,
+          });
+        const readLatest = (windows: ReturnType<typeof state>) =>
+          windows.readWindow(testThread.db, {
+            afterTag: undefined,
+            context: pushContext(thread),
+            request,
+            threadId: thread.id,
+          });
+        const push = (
+          windows: ReturnType<typeof state>,
+          legacyPushed: boolean,
+        ): ThreadTimelinePushResult =>
+          windows.push(testThread.db, {
+            context: pushContext(thread),
+            targets: [
+              {
+                baselines: [{ kind: "legacy" }],
+                legacyPushed,
+                segmentLimit: 20,
+                target: {
+                  deferContent: true,
+                  kind: "thread-timeline",
+                  segmentLimit: 20,
+                  threadId: thread.id,
+                },
+                watchId: "watch-1",
+              },
+            ],
+            threadId: thread.id,
+          });
+        const first = state();
+        readLatest(first);
+        expect(push(first, false).targets[0]?.groups).toEqual([]);
+        const replaced = state();
+        readLatest(replaced);
+        const groups = push(replaced, true).targets[0]?.groups ?? [];
+        expect(groups).toHaveLength(1);
+        expect(groups[0]).toMatchObject({
+          subscriberIndexes: [0],
+          withDelta: false,
+        });
+      });
+    },
+  );
+
+  it(
+    "delivers a push its worker lost once a new worker starts",
+    { timeout: 60_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        seedConversation(testThread);
+        const exits: DbReadWorkerExit[] = [];
+        const worker = createDbReadPool({
+          createHandlers: createThreadReadHandlers,
+          databasePath: testThread.databasePath,
+          db: testThread.db,
+          execArgv: ["--conditions=source"],
+          onWorkerExit: (_error, exit) => exits.push(exit),
+          size: 1,
+          taskDeadlineMs: 6_000,
+          workerUrl: profileWorkerUrl,
+        });
+        const hub = new NotificationHub();
+        createThreadTimelineWindows({
+          ...harness.deps,
+          db: testThread.db,
+          hub,
+          readPool: worker,
+        });
+        const socket = createMockHubSocket();
+        const threadId = testThread.thread.id;
+        const pushedMaxSeqs = () =>
+          socket.messages.flatMap((message) => {
+            const parsed: { timeline?: { maxSeq?: number }; type?: string } =
+              JSON.parse(message);
+            return parsed.type === "thread-timeline"
+              ? [parsed.timeline?.maxSeq]
+              : [];
+          });
+        try {
+          hub.subscribe(socket, {
+            deferContent: true,
+            kind: "thread-timeline",
+            segmentLimit: 20,
+            threadId,
+          });
+          await worker.run("test.sleep", { ms: 0 }, { affinityKey: threadId });
+          const stuck = worker
+            .run("test.sleep", { ms: 9_000 }, { affinityKey: threadId })
+            .catch((error: unknown) => error);
+          appendRows(testThread, [{ type: "turn/started", turnId: "turn-2" }]);
+          hub.notifyThread(threadId, ["events-appended"]);
+          expect(await stuck).toMatchObject({ reason: "deadline" });
+          expect(pushedMaxSeqs()).toEqual([]);
+          await waitUntil(() => pushedMaxSeqs().includes(4));
+          expect(exits).toEqual([{ retryInMs: 1_000, started: true }]);
         } finally {
           await worker.close();
         }

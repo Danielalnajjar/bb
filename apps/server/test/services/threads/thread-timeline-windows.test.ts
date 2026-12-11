@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DbReadPoolUnavailableError, type DbReadPool } from "@bb/db";
 import { createThreadTimelineWindows } from "../../../src/services/threads/thread-timeline-windows.js";
 import type {
@@ -112,6 +112,109 @@ describe("thread timeline pushes", () => {
           args: { watchId } satisfies ThreadTimelineUnwatchTask,
           task: "timeline.unwatch",
         });
+      });
+    },
+  );
+
+  it(
+    "gives each new change a fresh retry budget after an earlier change used its retries up",
+    { timeout: 30_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const hub = new NotificationHub();
+          const pool = stubReadPool();
+          createThreadTimelineWindows({
+            ...harness.deps,
+            db: testThread.db,
+            hub,
+            readPool: pool.readPool,
+          });
+          const lost = () =>
+            new DbReadPoolUnavailableError("worker stopped", "worker-exited");
+          pool.failures.push(...Array.from({ length: 6 }, lost));
+          hub.subscribe(
+            createMockHubSocket(),
+            {
+              kind: "thread-timeline",
+              threadId: testThread.thread.id,
+              segmentLimit: null,
+              deferContent: false,
+            },
+            "tag-1",
+          );
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(pool.pushes).toHaveLength(6);
+
+          pool.failures.push(lost());
+          hub.notifyThread(testThread.thread.id, ["events-appended"]);
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(pool.pushes).toHaveLength(8);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    },
+  );
+
+  it(
+    "drops a push built while its thread was deleted",
+    { timeout: 30_000 },
+    async () => {
+      await withAsyncTestThread(async (testThread) => {
+        const hub = new NotificationHub();
+        const payload = '{"type":"thread-timeline"}';
+        const builds: Array<() => void> = [];
+        const readPool: DbReadPool = {
+          async run(task, args) {
+            expect(task).toBe("timeline.push");
+            const push = args as ThreadTimelinePushTask;
+            await new Promise<void>((resolve) => builds.push(resolve));
+            return JSON.stringify({
+              targets: push.targets.map(() => ({
+                groups: [
+                  {
+                    maxSeq: 1,
+                    payload,
+                    subscriberIndexes: [0],
+                    tag: `tag-pushed-${builds.length}`,
+                    withDelta: false,
+                  },
+                ],
+              })),
+            });
+          },
+          post() {},
+          async close() {},
+        };
+        createThreadTimelineWindows({
+          ...harness.deps,
+          db: testThread.db,
+          hub,
+          readPool,
+        });
+        const socket = createMockHubSocket();
+        const target = {
+          kind: "thread-timeline",
+          threadId: testThread.thread.id,
+          segmentLimit: null,
+          deferContent: false,
+        } as const;
+        const pushes = () =>
+          socket.messages.filter((message) => message === payload);
+
+        hub.subscribe(socket, target, "tag-1");
+        await waitUntil(() => builds.length === 1);
+        builds[0]?.();
+        await waitUntil(() => pushes().length === 1);
+
+        hub.subscribe(socket, target, "tag-2");
+        await waitUntil(() => builds.length === 2);
+        hub.notifyThread(testThread.thread.id, ["thread-deleted"]);
+        builds[1]?.();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(pushes()).toHaveLength(1);
       });
     },
   );

@@ -73,6 +73,36 @@ describe("NotificationHub", () => {
     );
   });
 
+  it("sends a timeline push only to subscribers still subscribed in the baseline mode it was built for", () => {
+    const hub = new NotificationHub();
+    const legacy = createMockHubSocket();
+    const left = createMockHubSocket();
+    const switched = createMockHubSocket();
+    const target = {
+      kind: "thread-timeline",
+      threadId: "thread-1",
+      segmentLimit: null,
+      deferContent: false,
+    } as const;
+    for (const socket of [legacy, left, switched]) {
+      hub.subscribe(socket, target);
+    }
+    const subscribers = hub.listThreadTimelineSubscribers(target);
+    hub.unsubscribe(left, target);
+    hub.subscribe(switched, target, "tag-1");
+
+    hub.sendSerializedThreadTimelineSignal(subscribers, {
+      payload: '{"type":"thread-timeline"}',
+      tag: "tag-2",
+      target,
+    });
+
+    expect(legacy.messages).toEqual(['{"type":"thread-timeline"}']);
+    expect(left.messages).toEqual([]);
+    expect(switched.messages).toEqual([]);
+    expect(hub.listThreadTimelineTags("thread-1")).toEqual(new Set(["tag-1"]));
+  });
+
   it("cleans up subscriptions on client disconnect", () => {
     const hub = new NotificationHub();
     const socket = createMockHubSocket();
