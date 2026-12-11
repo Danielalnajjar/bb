@@ -4549,7 +4549,7 @@ interface GetTurnFinalAgentMessageEventRowArgs {
 }
 
 export function getTurnFinalAgentMessageEventRow(
-  db: DbConnection,
+  db: DbQueryConnection,
   args: GetTurnFinalAgentMessageEventRowArgs,
 ): StoredEventRow | null {
   return (
@@ -4641,7 +4641,7 @@ export function listLatestTurnFinalAgentMessageEventRows(
 }
 
 export function getLatestThreadErrorEventRow(
-  db: DbConnection,
+  db: DbQueryConnection,
   args: GetLatestThreadErrorEventRowArgs,
 ): StoredEventRow | null {
   return (
