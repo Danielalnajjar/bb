@@ -256,6 +256,23 @@ describe("claude skill plugins", () => {
     expect(readdirSync(join(filteredPath, "skills"))).toEqual(["other"]);
   });
 
+  it("keeps a root that only looks like a runtime catalog off the shared global-skills link", () => {
+    const pluginsRoot = createClaudeSkillPluginsRoot(baseDir);
+    const hash = "9".repeat(64);
+    const skills = join(baseDir, "runtime", "global-skills", hash, "skills");
+    mkdirSync(join(skills, "demo"), { recursive: true });
+    writeFileSync(join(skills, "demo", "SKILL.md"), "marker\n");
+
+    const pluginPath = ensureClaudeSkillPlugin({
+      pluginsRoot,
+      root: { id: "plugin:lookalike", path: skills },
+    });
+
+    expect(pluginPath).not.toBe(join(pluginsRoot, "global-skills"));
+    expect(readlinkSync(join(pluginPath, "skills"))).toBe(skills);
+    expect(() => lstatSync(join(pluginsRoot, "global-skills-current"))).toThrow();
+  });
+
   it("prunes filtered sets and plugin folders whose skills are gone unless a current root uses them", async () => {
     const pluginsRoot = createClaudeSkillPluginsRoot(baseDir);
     const claudeDir = join(baseDir, "home", ".claude");
