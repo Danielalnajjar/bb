@@ -7,8 +7,10 @@ import {
   listQueuedThreadMessages,
   threads,
 } from "@bb/db";
+import type { QueuedMessageWaitingOn } from "@bb/domain";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ARCHIVE_UNDO_GRACE_MS } from "../../src/constants.js";
 import { runThreadLifecycleSweep } from "../../src/services/system/periodic-sweeps.js";
 import { runQueuedMessageDispatch } from "../../src/services/threads/queued-message-dispatch.js";
 import {
@@ -39,6 +41,39 @@ function seedRunningTerminal(
     status: "running",
     threadId: args.threadId,
     title: "dev server",
+  });
+}
+
+function queueMessage(
+  harness: TestAppHarness,
+  threadId: string,
+  waitingOn: QueuedMessageWaitingOn,
+) {
+  return createQueuedThreadMessage(harness.db, harness.hub, {
+    content: [{ type: "text", text: "queued before archive", mentions: [] }],
+    model: "gpt-5.4",
+    payload: { kind: "inline" },
+    permissionMode: "auto",
+    reasoningLevel: "medium",
+    sendAt: null,
+    senderUserId: null,
+    serviceTier: "default",
+    systemNotice: null,
+    threadId,
+    waitingOn,
+  });
+}
+
+const CONCURRENCY_WAIT: QueuedMessageWaitingOn = {
+  kind: "plugin",
+  pluginId: "concurrency-limit",
+  reason: "2 of 2 running",
+};
+
+function seedIdleQueueThread(harness: TestAppHarness) {
+  return seedThreadFixture(harness, {
+    environment: { path: "/tmp/archive-undo-grace-queue", status: "ready" },
+    thread: { status: "idle" },
   });
 }
 
@@ -215,29 +250,8 @@ describe("archive undo grace", () => {
 
   it("keeps queued messages for the undo grace without fail-marking them, then deletes them on teardown", async () => {
     await withTestHarness(async (harness) => {
-      const { thread } = seedThreadFixture(harness, {
-        environment: { path: "/tmp/archive-undo-grace-queue", status: "ready" },
-        thread: { status: "idle" },
-      });
-      const queued = createQueuedThreadMessage(harness.db, harness.hub, {
-        content: [
-          { type: "text", text: "queued before archive", mentions: [] },
-        ],
-        model: "gpt-5.4",
-        payload: { kind: "inline" },
-        permissionMode: "auto",
-        reasoningLevel: "medium",
-        sendAt: null,
-        senderUserId: null,
-        serviceTier: "default",
-        systemNotice: null,
-        threadId: thread.id,
-        waitingOn: {
-          kind: "plugin",
-          pluginId: "concurrency-limit",
-          reason: "2 of 2 running",
-        },
-      });
+      const { thread } = seedIdleQueueThread(harness);
+      const queued = queueMessage(harness, thread.id, CONCURRENCY_WAIT);
 
       await archiveThread(harness, thread.id);
       await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
@@ -253,6 +267,51 @@ describe("archive undo grace", () => {
       await runThreadLifecycleSweep(harness.deps);
 
       expect(listQueuedThreadMessages(harness.db, thread.id)).toEqual([]);
+    });
+  });
+
+  it("keeps the queue of a thread unarchived inside the grace once the grace has passed", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedIdleQueueThread(harness);
+      const queued = queueMessage(harness, thread.id, CONCURRENCY_WAIT);
+
+      await archiveThread(harness, thread.id);
+      const unarchiveResponse = await harness.app.request(
+        `/api/v1/threads/${thread.id}/unarchive`,
+        { method: "POST" },
+      );
+      expect(unarchiveResponse.status).toBe(200);
+      const afterGrace = Date.now() + ARCHIVE_UNDO_GRACE_MS + 1;
+      const now = vi.spyOn(Date, "now").mockReturnValue(afterGrace);
+      try {
+        await runThreadLifecycleSweep(harness.deps);
+      } finally {
+        now.mockRestore();
+      }
+
+      expect(
+        listQueuedThreadMessages(harness.db, thread.id).map((row) => row.id),
+      ).toEqual([queued.id]);
+    });
+  });
+
+  it("keeps drafts when the teardown sweep deletes an archived thread's queue", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedIdleQueueThread(harness);
+      const draft = queueMessage(harness, thread.id, {
+        kind: "plugin",
+        pluginId: "drafts",
+        reason: "Draft",
+      });
+      queueMessage(harness, thread.id, CONCURRENCY_WAIT);
+
+      await archiveThread(harness, thread.id);
+      expireArchiveUndoGrace(harness.deps, thread.id);
+      await runThreadLifecycleSweep(harness.deps);
+
+      expect(
+        listQueuedThreadMessages(harness.db, thread.id).map((row) => row.id),
+      ).toEqual([draft.id]);
     });
   });
 });

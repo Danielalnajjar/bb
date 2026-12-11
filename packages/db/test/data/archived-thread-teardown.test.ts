@@ -5,7 +5,7 @@ import { upsertHost } from "../../src/data/hosts.js";
 import { createProject } from "../../src/data/projects.js";
 import {
   createQueuedThreadMessage,
-  deleteQueuedThreadMessagesForThread,
+  deleteArchivedThreadQueuedMessages,
   listQueuedThreadMessages,
 } from "../../src/data/queued-thread-messages.js";
 import { createTerminalSession } from "../../src/data/terminal-sessions.js";
@@ -13,11 +13,12 @@ import {
   archiveThread,
   createThread,
   listArchivedThreadsPendingTeardown,
+  unarchiveThread,
 } from "../../src/data/threads.js";
 import { noopNotifier } from "../../src/notifier.js";
 import { threads } from "../../src/schema.js";
 import { createMigratedConnection } from "../../src/testing.js";
-import type { ThreadStatus } from "@bb/domain";
+import type { QueuedMessageWaitingOn, ThreadStatus } from "@bb/domain";
 import type { TerminalSessionStatus } from "@bb/domain";
 
 import { getOwnerUserId } from "../../src/data/users.js";
@@ -44,6 +45,34 @@ function setup(status: ThreadStatus) {
     status,
   });
   return { db, environment, host, thread };
+}
+
+function queue(
+  db: ReturnType<typeof createMigratedConnection>,
+  threadId: string,
+  waitingOn: QueuedMessageWaitingOn | null = null,
+) {
+  return createQueuedThreadMessage(db, noopNotifier, {
+    content: [{ type: "text", text: "queued", mentions: [] }],
+    model: "gpt-5.4",
+    payload: { kind: "inline" },
+    permissionMode: "auto",
+    reasoningLevel: "medium",
+    sendAt: null,
+    serviceTier: "default",
+    senderUserId: null,
+    systemNotice: null,
+    threadId,
+    waitingOn,
+  });
+}
+
+function setArchivedAt(
+  db: ReturnType<typeof createMigratedConnection>,
+  threadId: string,
+  archivedAt: number,
+) {
+  db.update(threads).set({ archivedAt }).where(eq(threads.id, threadId)).run();
 }
 
 function seedTerminal(
@@ -151,29 +180,84 @@ describe("listArchivedThreadsPendingTeardown", () => {
 
   it("returns an archived idle thread while it still has queued messages", () => {
     const { db, thread } = setup("idle");
-    createQueuedThreadMessage(db, noopNotifier, {
-      content: [{ type: "text", text: "queued", mentions: [] }],
-      model: "gpt-5.4",
-      payload: { kind: "inline" },
-      permissionMode: "auto",
-      reasoningLevel: "medium",
-      sendAt: null,
-      serviceTier: "default",
-      senderUserId: null,
-      systemNotice: null,
-      threadId: thread.id,
-      waitingOn: null,
-    });
+    queue(db, thread.id);
     archiveThread(db, noopNotifier, thread.id);
 
     expect(listArchivedThreadsPendingTeardown(db)).toMatchObject([
       { id: thread.id, status: "idle" },
     ]);
 
-    expect(deleteQueuedThreadMessagesForThread(db, noopNotifier, thread.id)).toBe(
-      1,
-    );
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: Date.now(),
+        threadId: thread.id,
+      }),
+    ).toBe(1);
     expect(listQueuedThreadMessages(db, thread.id)).toEqual([]);
     expect(listArchivedThreadsPendingTeardown(db)).toEqual([]);
+  });
+
+  it("keeps drafts when it deletes an archived thread's queue", () => {
+    const { db, thread } = setup("idle");
+    const draft = queue(db, thread.id, {
+      kind: "plugin",
+      pluginId: "drafts",
+      reason: "Draft",
+    });
+    queue(db, thread.id, {
+      kind: "plugin",
+      pluginId: "concurrency-limit",
+      reason: "2 of 2 running",
+    });
+    archiveThread(db, noopNotifier, thread.id);
+
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: Date.now(),
+        threadId: thread.id,
+      }),
+    ).toBe(1);
+    expect(listQueuedThreadMessages(db, thread.id).map((row) => row.id)).toEqual(
+      [draft.id],
+    );
+    expect(listArchivedThreadsPendingTeardown(db)).toEqual([]);
+  });
+
+  it("deletes nothing from a thread unarchived, re-archived inside the grace, or deleted since it was listed", () => {
+    const { db, thread } = setup("idle");
+    archiveThread(db, noopNotifier, thread.id);
+    setArchivedAt(db, thread.id, 1_000);
+    unarchiveThread(db, noopNotifier, thread.id);
+    const queuedAfterUnarchive = queue(db, thread.id);
+
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: 1_000,
+        threadId: thread.id,
+      }),
+    ).toBe(0);
+
+    archiveThread(db, noopNotifier, thread.id);
+    setArchivedAt(db, thread.id, 2_000);
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: 1_999,
+        threadId: thread.id,
+      }),
+    ).toBe(0);
+
+    db.update(threads)
+      .set({ deletedAt: 3_000 })
+      .where(eq(threads.id, thread.id))
+      .run();
+    expect(
+      deleteArchivedThreadQueuedMessages(db, noopNotifier, {
+        archivedAtOrBefore: 2_000,
+        threadId: thread.id,
+      }),
+    ).toBe(0);
+    expect(listQueuedThreadMessages(db, thread.id).map((row) => row.id)).toEqual(
+      [queuedAfterUnarchive.id],
+    );
   });
 });

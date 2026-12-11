@@ -13,6 +13,11 @@ export function archiveUndoGraceKeepsTerminals(
   );
 }
 
+/** The latest archive time whose undo grace has ended by `now`. */
+export function archiveUndoGraceEndedAt(now: number): number {
+  return now - ARCHIVE_UNDO_GRACE_MS;
+}
+
 export function archiveUndoGraceKeepsTurnRunning(
   thread: ArchiveUndoGraceThread,
   now: number,

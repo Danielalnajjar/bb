@@ -31,6 +31,7 @@ import type {
   ThreadFailureKind,
   ThreadOriginKind,
   ThreadParentNotifications,
+  QueuedMessageWaitHolder,
   ThreadSearchSourceKind,
   ThreadStatus,
   ThreadVisibility,
@@ -1762,6 +1763,17 @@ const ARCHIVED_TEARDOWN_THREAD_STATUSES: readonly ThreadStatus[] = [
   "stopping",
 ];
 
+const DRAFTS_WAIT_HOLDER =
+  "plugin:drafts" satisfies QueuedMessageWaitHolder;
+
+/**
+ * The queued rows archive teardown deletes once the undo grace ends: all but
+ * drafts, the user's own unsent text that the built-in drafts plugin holds.
+ * Dispatch never drains an archived thread, so a kept draft waits until the
+ * thread is unarchived or deleted.
+ */
+export const archiveTeardownQueuedMessage = sql`${queuedThreadMessages.waitHolder} IS NOT ${DRAFTS_WAIT_HOLDER}`;
+
 export interface ArchivedTeardownThreadRow {
   archivedAt: number | null;
   environmentId: string | null;
@@ -1824,7 +1836,8 @@ export function listArchivedThreadsPendingTeardown(
               threads.id,
               db
                 .select({ threadId: queuedThreadMessages.threadId })
-                .from(queuedThreadMessages),
+                .from(queuedThreadMessages)
+                .where(archiveTeardownQueuedMessage),
             ),
           ),
         ),
