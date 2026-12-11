@@ -187,6 +187,18 @@ function createInlineDbReadPool(options: DbReadPoolOptions): DbReadPool {
   };
 }
 
+function startWorker(
+  options: DbReadPoolOptions,
+  workerData: DbReadWorkerData,
+): Worker {
+  const execArgv = [...(options.execArgv ?? [])];
+  if (!options.workerUrl.pathname.endsWith(".ts")) {
+    return new Worker(options.workerUrl, { execArgv, workerData });
+  }
+  const loadSource = `import("tsx/esm/api").then(({ register }) => { register(); return import(${JSON.stringify(options.workerUrl.href)}); });`;
+  return new Worker(loadSource, { eval: true, execArgv, workerData });
+}
+
 function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
   const slots: Array<WorkerSlot | null> = Array.from(
     { length: options.size },
@@ -236,10 +248,7 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
   }
 
   function spawn(index: number): WorkerSlot {
-    const worker = new Worker(options.workerUrl, {
-      execArgv: [...(options.execArgv ?? [])],
-      workerData,
-    });
+    const worker = startWorker(options, workerData);
     const slot: WorkerSlot = { pending: new Map(), worker };
     worker.on("message", (reply: DbReadWorkerReply) => receive(slot, reply));
     worker.on("error", (error) => fail(index, slot, error));

@@ -13,7 +13,7 @@ import {
 import { createReadPoolTestHandlers } from "./fixtures/read-pool-handlers.js";
 
 const workerUrl = new URL("./fixtures/read-pool-worker.ts", import.meta.url);
-const execArgv = ["--conditions=source", "--import", "tsx"];
+const execArgv = ["--conditions=source"];
 
 function seed(db: DbConnection): void {
   db.$client.exec(
