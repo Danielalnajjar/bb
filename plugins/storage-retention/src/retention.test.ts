@@ -58,16 +58,16 @@ function fakeThreads(rows: () => ThreadRow[]) {
     return found;
   }
   function cascade(rootId: string, action: "archive" | "delete") {
-    const live = rows().filter((row) => row.deletedAt === null);
     const found = walk(
       rootId,
-      live,
+      rows(),
       action === "archive" ? archiveEdge : deleteEdge,
     );
-    return live
+    return rows()
       .filter(
         (row) =>
           found.has(row.id) &&
+          row.deletedAt === null &&
           row.visibility === "visible" &&
           (action === "delete" || row.archivedAt === null),
       )
@@ -90,6 +90,7 @@ function fakeThreads(rows: () => ThreadRow[]) {
       rows()
         .filter(
           (row) =>
+            row.deletedAt === null &&
             (threadIds === undefined || threadIds.includes(row.id)) &&
             (parentThreadId === undefined ||
               row.parentThreadId === parentThreadId) &&
@@ -1224,6 +1225,48 @@ describe("retention plugin", () => {
           .map((entry) => entry.message)
           .filter((message) => message.startsWith("Did not")),
       ).toEqual(["Did not delete thr_old: it would also delete thr_elsewhere"]);
+    } finally {
+      await host.harness.dispose();
+    }
+  });
+
+  it("does not delete an old archived parent while the server's delete would take a live child, directly or through a deleted thread", async () => {
+    const threads = fakeThreads(() => [
+      makeThreadResponse({ id: "thr_parent", archivedAt: 1 }),
+      makeThreadResponse({ id: "thr_child", parentThreadId: "thr_parent" }),
+      makeThreadResponse({ id: "thr_grandparent", archivedAt: 1 }),
+      makeThreadResponse({
+        id: "thr_deleted",
+        parentThreadId: "thr_grandparent",
+        archivedAt: 1,
+        deletedAt: 2,
+      }),
+      makeThreadResponse({ id: "thr_grandchild", parentThreadId: "thr_deleted" }),
+      makeThreadResponse({ id: "thr_alone", archivedAt: 1 }),
+    ]);
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: { ...threads, delete: async () => ({ ok: true }) },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: null,
+        deleteAfterDays: 30,
+      });
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.delete")).toEqual([
+        [{ threadId: "thr_alone", childThreadsConfirmed: true }],
+      ]);
+      expect(
+        host.harness.logEntries
+          .map((entry) => entry.message)
+          .filter((message) => message.startsWith("Did not")),
+      ).toEqual([
+        "Did not delete thr_grandparent: it would also delete thr_grandchild",
+      ]);
     } finally {
       await host.harness.dispose();
     }
