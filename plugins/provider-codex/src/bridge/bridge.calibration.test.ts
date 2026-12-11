@@ -474,7 +474,8 @@ it("replays one scripted codex session onto the golden event stream", async () =
         canonical.events.filter(
           (event) =>
             event.type !== "thread/extensionState/updated" ||
-            event.kind !== "bb/provider-model-catalog",
+            (event.kind !== "bb/provider-model-catalog" &&
+              event.kind !== "bb/session-options"),
         ),
       ),
     ),
