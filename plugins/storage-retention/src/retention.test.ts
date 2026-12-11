@@ -121,7 +121,9 @@ function fakeThreads(rows: () => ThreadRow[]) {
       includeHidden?: boolean;
     }) => ({
       threads: threadIds.flatMap((threadId) => {
-        if (!rows().some((row) => row.id === threadId && row.deletedAt === null))
+        if (
+          !rows().some((row) => row.id === threadId && row.deletedAt === null)
+        )
           return [];
         const found = walk(
           threadId,
@@ -444,11 +446,16 @@ describe("retention plugin", () => {
       makeThreadResponse({ id: "thr_c", updatedAt: 1 }),
       ...(selected
         ? [
-            makeThreadResponse({ id: "thr_child", parentThreadId: "thr_a" }),
+            makeThreadResponse({
+              id: "thr_child",
+              parentThreadId: "thr_a",
+              updatedAt: Date.now(),
+            }),
             makeThreadResponse({
               id: "thr_side_chat",
               parentThreadId: "thr_b",
               visibility: "hidden",
+              updatedAt: Date.now(),
             }),
           ]
         : []),
@@ -1241,7 +1248,10 @@ describe("retention plugin", () => {
         archivedAt: 1,
         deletedAt: 2,
       }),
-      makeThreadResponse({ id: "thr_grandchild", parentThreadId: "thr_deleted" }),
+      makeThreadResponse({
+        id: "thr_grandchild",
+        parentThreadId: "thr_deleted",
+      }),
       makeThreadResponse({ id: "thr_alone", archivedAt: 1 }),
     ]);
     const host = createFakePluginHost({
