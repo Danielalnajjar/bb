@@ -257,9 +257,22 @@ const settingDescriptorSchema = z.discriminatedUnion("type", [
       type: z.literal("boolean"),
       ...settingsBaseFields,
       experimental_schema: booleanSettingSchemaSchema.optional(),
+      experimental_unsetLabel: z.string().min(1).optional(),
       default: z.boolean().optional(),
     })
-    .strict(),
+    .strict()
+    // A default fills the unset state, so the form could never show it.
+    .refine(
+      (descriptor) =>
+        !(
+          descriptor.experimental_unsetLabel !== undefined &&
+          descriptor.default !== undefined
+        ),
+      {
+        message: "a setting with experimental_unsetLabel cannot have a default",
+        path: ["experimental_unsetLabel"],
+      },
+    ),
   z
     .object({
       type: z.literal("number"),
