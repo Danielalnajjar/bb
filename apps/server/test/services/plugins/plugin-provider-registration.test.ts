@@ -418,6 +418,44 @@ describe("bb.providers.register (server)", () => {
     });
   });
 
+  it("leaves a shipped ACP agent to the plugin that registered its id first, across a restart", async () => {
+    await withTestHarness(
+      { seedFirstPartyProviders: false },
+      async (harness) => {
+        const rootDir = await writePlugin(workDir, {
+          name: "antigravity-provider",
+          serverSource: REGISTER_PROVIDER_SOURCE("acp-antigravity"),
+        });
+        const external = await harness.pluginService.installPath(rootDir);
+        const acp = await harness.pluginService.install(
+          "builtin:provider-acp",
+          { kind: "root" },
+        );
+        const owners = () =>
+          ["acp-antigravity", "acp-grok"].map(
+            (id) => harness.deps.providerRegistry.get(id)?.pluginId,
+          );
+
+        expect(external.status).toBe("running");
+        expect(acp.status).toBe("running");
+        expect(owners()).toEqual([external.id, acp.id]);
+
+        await harness.pluginService.stop();
+        await harness.pluginService.start();
+
+        expect(
+          Object.fromEntries(
+            harness.pluginService
+              .list()
+              .filter((plugin) => [external.id, acp.id].includes(plugin.id))
+              .map((plugin) => [plugin.id, plugin.status]),
+          ),
+        ).toEqual({ [external.id]: "running", [acp.id]: "running" });
+        expect(owners()).toEqual([external.id, acp.id]);
+      },
+    );
+  }, 60_000);
+
   it("rejects a live id claimed by another plugin as a load failure", async () => {
     await withTestHarness(async (harness) => {
       const rootDir = await writePlugin(workDir, {

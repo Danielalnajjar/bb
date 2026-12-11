@@ -27,6 +27,8 @@ const PROBEABLE_ACP_AGENTS = new Map(
 
 const REGISTRY_PROVIDER_IDS_OF_SHIPPED_AGENTS = ["acp-grok-build"];
 
+const PROVIDER_ID_TAKEN = /Provider "[^"]+" is already registered/u;
+
 export default async function acpProvidersPlugin(
   bb: BbPluginApi,
 ): Promise<void> {
@@ -74,6 +76,8 @@ export default async function acpProvidersPlugin(
   });
 
   const registered = new Map<string, { key: string; dispose(): void }>();
+  const knownAgentIds = new Set(KNOWN_ACP_AGENTS.map((agent) => agent.id));
+  const providedElsewhere = new Set<string>();
 
   const narrowed = new Map<string, AcpAgentDefinition>();
   let configuredAgents: readonly AcpAgentDefinition[] = [];
@@ -81,9 +85,10 @@ export default async function acpProvidersPlugin(
   function desiredAgents(): AcpAgentDefinition[] {
     const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
     return [
-      ...KNOWN_ACP_AGENTS.filter((agent) => !configuredIds.has(agent.id)).map(
-        (agent) => narrowed.get(agent.id) ?? agent,
-      ),
+      ...KNOWN_ACP_AGENTS.filter(
+        (agent) =>
+          !configuredIds.has(agent.id) && !providedElsewhere.has(agent.id),
+      ).map((agent) => narrowed.get(agent.id) ?? agent),
       ...configuredAgents,
     ];
   }
@@ -96,6 +101,16 @@ export default async function acpProvidersPlugin(
         dispose,
       });
     } catch (error) {
+      if (
+        knownAgentIds.has(declaration.id) &&
+        PROVIDER_ID_TAKEN.test(String(error))
+      ) {
+        providedElsewhere.add(declaration.id);
+        bb.log.info(
+          `Another plugin provides "${declaration.id}", so the built-in agent stays unregistered.`,
+        );
+        return;
+      }
       bb.log.error(
         `Could not register ACP provider "${declaration.id}": ${String(error)}`,
       );
@@ -203,6 +218,7 @@ export default async function acpProvidersPlugin(
     const shipped = PROBEABLE_ACP_AGENTS.get(thread.providerId);
     if (
       shipped === undefined ||
+      providedElsewhere.has(shipped.id) ||
       thread.environmentId === null ||
       configuredAgents.some((agent) => agent.id === shipped.id)
     ) {

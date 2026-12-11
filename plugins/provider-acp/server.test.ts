@@ -123,6 +123,58 @@ describe("the ACP plugin's registrations", () => {
   });
 });
 
+describe("a shipped agent another plugin provides", () => {
+  it("stays with the plugin that registered its id, without errors, probes or retries", async () => {
+    const external = (
+      await loadPlugin({})
+    ).harness.registrations.providerRegistrations.find(
+      (declaration) => declaration.id === "acp-antigravity",
+    );
+    if (external === undefined)
+      throw new Error("acp-antigravity is not shipped");
+    const host = createFakePluginHost({
+      pluginId: PLUGIN_ID,
+      experimental_declaredIconNames: DECLARED_ICON_NAMES,
+      experimental_callHostRpc: () =>
+        ({ reachable: true, fork: false }) as never,
+    });
+    host.harness.registrations.providerRegistrations.push(external);
+    host.harness.sdk.stub("environments.get", () =>
+      Promise.resolve({ hostId: "host_1" }),
+    );
+
+    await acpProvidersPlugin(host.bb);
+    await host.harness.setSettings({
+      customAgents: customAgents({
+        id: "amp",
+        displayName: "Amp",
+        command: "amp",
+      }),
+    });
+    await vi.waitFor(() => expect(registeredIds(host)).toContain("acp-amp"));
+    await host.harness.emitThreadEvent(
+      "thread.active",
+      activeThread("acp-antigravity"),
+    );
+
+    expect(
+      host.harness.registrations.providerRegistrations.filter(
+        (declaration) => declaration.id === "acp-antigravity",
+      ),
+    ).toEqual([external]);
+    expect(registeredIds(host)).toContain("acp-grok");
+    expect(host.harness.experimental_hostRpcCalls).toEqual([]);
+    expect(
+      host.harness.logEntries.filter((entry) => entry.level === "error"),
+    ).toEqual([]);
+    expect(
+      host.harness.logEntries.filter((entry) =>
+        entry.message.includes('Another plugin provides "acp-antigravity"'),
+      ),
+    ).toHaveLength(1);
+  });
+});
+
 describe("the ACP plugin's registration bookkeeping", () => {
   it("registers the shipped agents before the factory's first await", async () => {
     const host = createFakePluginHost({
