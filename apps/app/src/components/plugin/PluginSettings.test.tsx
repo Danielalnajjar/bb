@@ -269,6 +269,79 @@ describe("PluginSettingsForm", () => {
     });
   });
 
+  it("offers a boolean's unset state as a choice and clears the setting with it", async () => {
+    const view = {
+      ok: true,
+      schema: {
+        memory: {
+          type: "boolean",
+          label: "Memory",
+          experimental_unsetLabel: "Host config",
+        },
+      },
+      values: {},
+    };
+    const requests: RecordedRequest[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        requests.push({ url, init });
+        if (init?.method === "PUT") {
+          const body = JSON.parse(String(init.body)) as {
+            values: Record<string, unknown>;
+          };
+          return jsonOk({
+            ...view,
+            values: Object.fromEntries(
+              Object.entries(body.values).filter(([, value]) => value !== null),
+            ),
+          });
+        }
+        return jsonOk(view);
+      }),
+    );
+    const puts = () =>
+      requests
+        .filter((request) => request.init?.method === "PUT")
+        .map((request) => JSON.parse(String(request.init?.body)));
+    const choose = async (item: string) => {
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Memory" }), {
+        button: 0,
+      });
+      fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+    };
+
+    const { wrapper } = createQueryClientTestHarness();
+    render(<PluginSettingsForm pluginId="demo" />, { wrapper });
+
+    const trigger = await screen.findByRole("button", { name: "Memory" });
+    expect(trigger.textContent).toContain("Host config");
+    expect(screen.queryByRole("switch", { name: "Memory" })).toBeNull();
+
+    await choose("Off");
+    await vi.waitFor(() =>
+      expect(puts()).toEqual([{ values: { memory: false } }]),
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Memory" }).textContent,
+      ).toContain("Off"),
+    );
+
+    await choose("Host config");
+    await vi.waitFor(() =>
+      expect(puts()).toEqual([
+        { values: { memory: false } },
+        { values: { memory: null } },
+      ]),
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Memory" }).textContent,
+      ).toContain("Host config"),
+    );
+  });
+
   it("preserves text typed while an older save is pending", async () => {
     const first = createDeferredPromise<Response>();
     const second = createDeferredPromise<Response>();

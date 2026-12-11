@@ -16,6 +16,7 @@ export default function plugin(bb: BbPluginApi) {
       label: "Codex memory",
       description:
         "Override Codex memory recall and generation for bb threads. When unset, ~/.codex/config.toml governs.",
+      experimental_unsetLabel: "Host config",
     },
     subagentsDisabled: {
       type: "boolean",

@@ -100,6 +100,12 @@ export type PluginSettingDescriptor =
       description?: string;
       /** Synchronously validate without transforming a proposed value. */
       experimental_schema?: StandardSchemaV1<boolean, boolean>;
+      /**
+       * Label for the unset state. The settings form then offers it beside On
+       * and Off, and choosing it clears the setting. Cannot be combined with
+       * `default`.
+       */
+      experimental_unsetLabel?: string;
       default?: boolean;
     }
   | {
