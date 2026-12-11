@@ -18,6 +18,7 @@ const MIGRATIONS = [
   )`,
   "CREATE INDEX cold_threads_stored_at_idx ON cold_threads (stored_at)",
   "ALTER TABLE cold_threads ADD COLUMN linked_thread_ids TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE archive_cleanup ADD COLUMN outcome TEXT",
 ];
 
 export function openPluginDatabase(bb: BbPluginApi) {
