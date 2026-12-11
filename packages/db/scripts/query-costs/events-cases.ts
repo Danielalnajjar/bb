@@ -84,6 +84,7 @@ import {
   listStoredBufferedTextDeltaRowsByItems,
   listStoredClientTurnRequestIdsInRange,
   listStoredClientTurnRequestRowsByKeys,
+  listRecentConversationEvents,
   listStoredConversationOutlineEventRows,
   listStoredDelegatingItemRowsByItemIds,
   listStoredEventRowMetadata,
@@ -1627,6 +1628,16 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
     name: `${EVENTS}#listStoredTurnCompletedKeys`,
     run: (db, fixture) =>
       listStoredTurnCompletedKeys(db, { keys: batchTurnKeys(fixture) }),
+  },
+  {
+    name: `${EVENTS}#listRecentConversationEvents`,
+    run: (db, fixture) =>
+      listRecentConversationEvents(db, {
+        afterSequence: 0,
+        beforeSequence: fixture.latestSequence,
+        limit: 16,
+        threadId: fixture.threadId,
+      }),
   },
   {
     name: `${EVENTS}#listStoredConversationOutlineEventRows`,

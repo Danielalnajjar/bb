@@ -1585,6 +1585,8 @@ export interface ListContextWindowUsageRowsArgs {
 }
 
 export interface GetLatestCompletedThreadContextClearSequenceArgs {
+  scope?: "history" | "session";
+  afterSequence?: number;
   atOrBeforeSequence?: number;
   threadId: string;
 }
@@ -3605,16 +3607,9 @@ export function getStoredConversationOutlineProjectionState(
   };
 }
 
-function prepareStoredConversationOutlineEventRows(
-  db: DbQueryConnection,
-  rootOnly: boolean,
-) {
-  const threadId = placeholder("threadId");
-  const sequenceStart = placeholder("sequenceStart");
-  const rootWhere = rootOnly
-    ? and(
-        isNull(events.parentToolCallId),
-        sql`NOT EXISTS (
+const rootConversationEvent = and(
+  isNull(events.parentToolCallId),
+  sql`NOT EXISTS (
           SELECT 1 FROM events AS nested_turn_started
             INDEXED BY events_thread_turn_type_item_sequence_idx
           WHERE nested_turn_started.thread_id = ${events.threadId}
@@ -3622,8 +3617,55 @@ function prepareStoredConversationOutlineEventRows(
             AND nested_turn_started.type = 'turn/started'
             AND nested_turn_started.parent_tool_call_id IS NOT NULL
         )`,
+);
+
+export function listRecentConversationEvents(
+  db: DbQueryConnection,
+  args: {
+    threadId: string;
+    afterSequence: number;
+    beforeSequence: number;
+    limit: number;
+  },
+) {
+  const select = (type: "client/turn/requested" | "item/completed") =>
+    db
+      .select({
+        sequence: sql<number>`${events.sequence}`,
+        type: sql<ThreadEventType>`${events.type}`,
+        data: sql<
+          string | null
+        >`CASE WHEN octet_length(${events.data}) <= 524288 AND ${rootConversationEvent} THEN ${events.data} END`,
+      })
+      .from(
+        type === "item/completed"
+          ? sql`${events} INDEXED BY events_thread_type_item_kind_sequence_idx`
+          : sql`${events} INDEXED BY events_thread_type_sequence_idx`,
       )
-    : undefined;
+      .where(
+        and(
+          eq(events.threadId, args.threadId),
+          gt(events.sequence, args.afterSequence),
+          lt(events.sequence, args.beforeSequence),
+          eq(events.type, type),
+          type === "item/completed"
+            ? eq(events.itemKind, "agentMessage")
+            : undefined,
+        ),
+      );
+  return unionAll(select("client/turn/requested"), select("item/completed"))
+    .orderBy(desc(events.sequence))
+    .limit(args.limit)
+    .all();
+}
+
+function prepareStoredConversationOutlineEventRows(
+  db: DbQueryConnection,
+  rootOnly: boolean,
+) {
+  const threadId = placeholder("threadId");
+  const sequenceStart = placeholder("sequenceStart");
+  const rootWhere = rootOnly ? rootConversationEvent : undefined;
   const lifecycleRows = db
     .select(storedEventRowFields)
     .from(events)
@@ -4957,7 +4999,7 @@ export function getLatestCompletedThreadContextClearSequence(
   const bounded = args.atOrBeforeSequence !== undefined;
   const row = prepareCachedQueryVariant(
     db,
-    `events.latestContextClear:${bounded}`,
+    `events.latestContextClear:${bounded}:${args.scope ?? "session"}`,
     (connection) => {
       const conditions: SQL[] = [
         eq(events.threadId, placeholder("threadId")),
@@ -4965,20 +5007,27 @@ export function getLatestCompletedThreadContextClearSequence(
         sql`json_extract(${events.data}, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}`,
         sql`json_extract(${events.data}, '$.status') = 'completed'`,
       ];
+      conditions.push(gt(events.sequence, placeholder("afterSequence")));
+      if (args.scope === "history") {
+        conditions.push(
+          sql`json_extract(${events.data}, '$.metadata.previousProviderId') IS NULL`,
+        );
+      }
       if (bounded) {
         conditions.push(
           lte(events.sequence, placeholder("atOrBeforeSequence")),
         );
       }
       return connection
-        .select({ sequence: events.sequence })
-        .from(events)
+        .select({ sequence: sql<number>`${events.sequence}` })
+        .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
         .where(and(...conditions))
         .orderBy(desc(events.sequence))
         .limit(1)
         .prepare();
     },
   ).get({
+    afterSequence: args.afterSequence ?? -1,
     atOrBeforeSequence: args.atOrBeforeSequence,
     threadId: args.threadId,
   });
@@ -5664,10 +5713,14 @@ function listStoredTurnRequestEventRowsByType(
 export function getLastStoredTurnRequestEvent(
   db: DbQueryConnection,
   threadId: string,
+  scope: "all" | "original-input" = "all",
 ): StoredTurnRequestEventRow | null {
   return (
     listStoredTurnRequestEventRowsByType(db, {
-      filter: null,
+      filter:
+        scope === "all"
+          ? null
+          : sql`json_extract(candidate.data, '$.systemMessageKind') IS NULL AND json_extract(candidate.data, '$.retryOfRequestId') IS NULL`,
       limit: 1,
       order: "newest",
       threadId,

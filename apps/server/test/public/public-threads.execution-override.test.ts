@@ -1,8 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { runQueuedMessageDispatch } from "../../src/services/threads/queued-message-dispatch.js";
+import {
+  encodeClientTurnRequestIdNumber,
+  threadScope,
+  turnScope,
+  turnRequestEventDataSchema,
+} from "@bb/domain";
+import { textInput } from "../helpers/prompt-input.js";
+import { describe, expect, it, vi } from "vitest";
 import {
   classifyStoredProviderThreadClaim,
   createPendingInteraction,
   getThread,
+  getActivePendingInteractionForThread,
   getLastStoredProviderThreadId,
   getThreadExecutionOverride,
   getQueuedThreadMessage,
@@ -19,6 +28,7 @@ import { availableModelFixture } from "../helpers/available-models.js";
 import { configuredAcpProvider } from "../helpers/provider-registry.js";
 import { catalogAnswer } from "../helpers/provider-model-catalogs.js";
 import {
+  EMPTY_WORKSPACE_AGENT_CONTEXT,
   registerHostRpcResponder,
   registerProviderHostRpcResponder,
   type HostRpcHandlerResult,
@@ -26,6 +36,7 @@ import {
 import { readJson } from "../helpers/json.js";
 import {
   seedEnvironment,
+  seedEvent,
   seedHostSession,
   seedProjectWithSource,
   seedThread,
@@ -195,6 +206,10 @@ function seedSwitch(
           }),
         ]);
       }
+      if (command.type === "host.read_workspace_agent_context")
+        return { ok: true, result: EMPTY_WORKSPACE_AGENT_CONTEXT };
+      if (command.type === "thread.start")
+        return { ok: true, result: { providerThreadId: "new-session" } };
       if (command.type === "thread.stop" && command.intent === "release") {
         return {
           ok: true,
@@ -428,3 +443,208 @@ it("does not switch an idle row with an open turn", async () => {
     );
   });
 });
+
+it("gives a due scheduled turn only the conversation before the switch and preserves unrelated approvals", async () => {
+  await withTestHarness(async (harness) => {
+    const { thread, responder } = seedSwitch(harness);
+    const threadId = thread.id;
+    const other = seedThread(harness.deps, {
+      projectId: thread.projectId,
+      environmentId: thread.environmentId,
+    });
+    const approval = createPendingInteraction(harness.db, {
+      threadId: other.id,
+      providerId: other.providerId,
+      providerThreadId: "other-session",
+      providerRequestId: "approval",
+      turnId: "unrelated",
+      payload: "{}",
+    });
+    const base = {
+      threadId,
+      providerThreadId: "old-session",
+      scope: turnScope("previous"),
+    };
+    seedTurnStarted(harness.deps, { ...base, turnId: "previous" });
+    seedEvent(harness.deps, {
+      ...base,
+      sequence: 4,
+      type: "turn/input/accepted",
+      data: {
+        providerThreadId: base.providerThreadId,
+        clientRequestId: encodeClientTurnRequestIdNumber({ value: 1 }),
+      },
+    });
+    seedEvent(harness.deps, {
+      ...base,
+      sequence: 5,
+      type: "item/completed",
+      data: {
+        providerThreadId: base.providerThreadId,
+        item: {
+          type: "agentMessage",
+          id: "response",
+          text: "Second choice: marigold",
+        },
+      },
+    });
+    seedEvent(harness.deps, {
+      ...base,
+      sequence: 6,
+      type: "turn/completed",
+      data: { providerThreadId: base.providerThreadId, status: "completed" },
+    });
+    seedQueuedMessage(harness.deps, {
+      threadId,
+      content: textInput("Which was second?"),
+      sendAt: 1,
+      waitingOn: { kind: "time" },
+    });
+    expect(
+      (await patchThread(harness, threadId, { providerId: "codex" })).status,
+    ).toBe(200);
+    await runQueuedMessageDispatch(harness.deps, {
+      kind: "time-reached",
+      now: Date.now(),
+    });
+    await vi.waitFor(() =>
+      expect(responder.requests.map(({ command }) => command.type)).toContain(
+        "thread.start",
+      ),
+    );
+    const start = responder.requests.find(
+      ({ command }) => command.type === "thread.start",
+    )!.command;
+    if (start.type !== "thread.start") throw new Error("Expected thread.start");
+    expect(start.input).toEqual([
+      expect.objectContaining({
+        visibility: "agent-only",
+        text: expect.stringMatching(/Prior task[\s\S]+Second choice: marigold/),
+      }),
+      ...textInput("Which was second?"),
+    ]);
+    expect(getActivePendingInteractionForThread(harness.db, other.id)).toEqual(
+      approval,
+    );
+  });
+});
+
+it.each([false, true])(
+  "quotes the latest reversal without importing cleared, hidden, nested, sensitive or post-switch text (truncated: %s)",
+  async (truncated) => {
+    await withTestHarness(async (harness) => {
+      const { thread, responder } = seedSwitch(harness);
+      const threadId = thread.id;
+      const previous = turnRequestEventDataSchema.parse(
+        JSON.parse(listEvents(harness.db, { threadId })[1]!.data),
+      );
+      seedEvent(harness.deps, {
+        threadId,
+        sequence: 3,
+        scope: threadScope(),
+        type: "system/operation",
+        data: {
+          operation: "context_clear",
+          operationId: "ordinary",
+          status: "completed",
+          message: "Reset",
+        },
+      });
+      seedEvent(harness.deps, {
+        threadId,
+        sequence: 4,
+        scope: threadScope(),
+        type: "client/turn/requested",
+        data: {
+          ...previous,
+          requestId: encodeClientTurnRequestIdNumber({ value: 2 }),
+          input: [
+            {
+              type: "text",
+              text: "injected earlier",
+              visibility: "agent-only",
+              mentions: [],
+            },
+            { type: "localFile", path: "/private/attachment" },
+            ...textInput(
+              "🌻".repeat(truncated ? 25000 : 1) +
+                "\r\nReject blue. Choose green.",
+            ),
+          ],
+        },
+      });
+      const reply = (
+        sequence: number,
+        text: string,
+        parentToolCallId?: string,
+      ) =>
+        seedEvent(harness.deps, {
+          threadId,
+          providerThreadId: "old-session",
+          sequence,
+          type: "item/completed",
+          scope: turnScope("prior"),
+          data: {
+            item: {
+              type: "agentMessage",
+              id: String(sequence),
+              text,
+              parentToolCallId,
+            },
+          },
+        });
+      reply(5, "API_KEY=synthetic-sentinel");
+      reply(6, "nested output", "nested");
+      seedEvent(harness.deps, {
+        threadId,
+        providerThreadId: "old-session",
+        sequence: 7,
+        type: "item/completed",
+        scope: turnScope("prior"),
+        data: {
+          item: {
+            type: "userMessage",
+            id: "echo",
+            content: [{ type: "text", text: "provider echo" }],
+          },
+        },
+      });
+      expect(
+        (await patchThread(harness, threadId, { providerId: "codex" })).status,
+      ).toBe(200);
+      reply(9, "after switch");
+      const response = await harness.app.request(
+        `/api/v1/threads/${threadId}/send`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            input: textInput("Which color?"),
+            mode: "start",
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      await vi.waitFor(() =>
+        expect(responder.requests.map(({ command }) => command.type)).toContain(
+          "thread.start",
+        ),
+      );
+      const command = responder.requests.find(
+        ({ command }) => command.type === "thread.start",
+      )!.command;
+      if (command.type !== "thread.start" || command.input[0]?.type !== "text")
+        throw new Error("Expected text in a fresh session");
+      const history = command.input[0].text;
+      expect(Buffer.byteLength(history)).toBeLessThanOrEqual(80 * 1024);
+      expect(history).toContain("through switch #8");
+      expect(history).toContain(
+        `Older history truncated: ${truncated ? "yes" : "no"}`,
+      );
+      expect(history).toContain("🌻\n> Reject blue. Choose green.");
+      expect(history).not.toMatch(
+        /�|Prior task|injected earlier|attachment|synthetic-sentinel|nested output|provider echo|after switch/,
+      );
+    });
+  },
+);

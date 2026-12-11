@@ -2,15 +2,21 @@ import {
   findStoredEventRow,
   getLastStoredTurnRequestEvent,
   getThread,
+  getLatestCompletedThreadContextClearSequence,
+  getLatestProviderSwitchSequence,
 } from "@bb/db";
 import type { DbQueryConnection } from "@bb/db";
-import type { PromptInput } from "@bb/domain";
+import type { ClientTurnRequestId, PromptInput } from "@bb/domain";
+import {
+  isProviderSwitchHistory,
+  providerSwitchHistory,
+} from "./provider-switch-history.js";
 import { ApiError } from "../../errors.js";
 import { parseStoredTurnRequestEvent } from "./thread-events.js";
 
 export interface DeferredFirstTurnContext {
   input: PromptInput[];
-  requestSequence: number;
+  sequence: number;
 }
 
 export interface PromptWithGroups {
@@ -36,12 +42,68 @@ export function getLeadingAgentOnlyInput(input: PromptInput[]): PromptInput[] {
 export function resolveDeferredFirstTurnContext(
   db: DbQueryConnection,
   threadId: string,
+  retryOf?: ClientTurnRequestId,
 ): DeferredFirstTurnContext | null {
-  const row = getLastStoredTurnRequestEvent(db, threadId);
+  const source = deferredSource(db, threadId, retryOf);
+  if (!source || source.input !== undefined) return source;
+  const { sequence, afterSequence } = source;
+  return {
+    sequence,
+    input: [
+      {
+        type: "text",
+        mentions: [],
+        visibility: "agent-only",
+        text: providerSwitchHistory(db, threadId, afterSequence, sequence),
+      },
+    ],
+  };
+}
+
+function deferredSource(
+  db: DbQueryConnection,
+  threadId: string,
+  retryOf?: ClientTurnRequestId,
+) {
+  const row = getLastStoredTurnRequestEvent(db, threadId, "original-input");
+  const boundary = getLatestCompletedThreadContextClearSequence(db, {
+    threadId,
+    afterSequence: row?.sequence ?? 0,
+  });
+  if (boundary !== null) {
+    if (
+      retryOf !== undefined ||
+      getLatestProviderSwitchSequence(db, threadId, boundary - 1) !== boundary
+    )
+      return null;
+    const afterSequence =
+      getLatestCompletedThreadContextClearSequence(db, {
+        threadId,
+        atOrBeforeSequence: boundary,
+        scope: "history",
+      }) ?? 0;
+    return { sequence: boundary, afterSequence };
+  }
   if (!row || row.type !== "client/turn/requested") {
     return null;
   }
   const request = parseStoredTurnRequestEvent(row);
+  const history = request.input[0];
+  if (history && isProviderSwitchHistory(history)) {
+    if (
+      (retryOf !== undefined
+        ? request.requestId !== retryOf
+        : getThread(db, threadId)?.status !== "error") ||
+      findStoredEventRow(db, {
+        threadId,
+        afterSequence: row.sequence,
+        type: "turn/input/accepted",
+      })
+    )
+      return null;
+    return { input: [history], sequence: row.sequence };
+  }
+  if (retryOf !== undefined) return null;
   const isSeedRequest =
     request.source === "spawn" &&
     request.request.method === "thread/start" &&
@@ -66,7 +128,7 @@ export function resolveDeferredFirstTurnContext(
   ) {
     return null;
   }
-  return { input: context, requestSequence: row.sequence };
+  return { input: context, sequence: row.sequence };
 }
 
 export function prependDeferredFirstTurnContext(
@@ -99,10 +161,10 @@ export function prependDeferredFirstTurnContext(
 
 export function requireDeferredFirstTurnContextCurrent(
   db: DbQueryConnection,
-  args: { requestSequence: number; threadId: string },
+  args: { sequence: number; threadId: string; retryOf?: ClientTurnRequestId },
 ): void {
-  const current = resolveDeferredFirstTurnContext(db, args.threadId);
-  if (current?.requestSequence === args.requestSequence) {
+  const current = deferredSource(db, args.threadId, args.retryOf);
+  if (current?.sequence === args.sequence) {
     return;
   }
   throw new ApiError(

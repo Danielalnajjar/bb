@@ -75,8 +75,11 @@ Ownership:
   --clear-section is also supplied. Children released by environment archiving
   also inherit their former parent's section.
 
-  Changing provider clears context, not history, and resets provider-specific
-  options. Queued messages keep their contents and schedule but use the new
+  Changing provider starts a new session and resets provider-specific options.
+  Scrollback stays visible. The first message brings up to 80 KiB of filtered
+  recent conversation as quoted background, never going back across /clear.
+  Attachments, tools and hidden instructions aren't transferred as history.
+  Queued messages keep their contents and schedule but use the new
   model, reasoning level and default service tier. If the provider does not
   support auto permissions, inherited auto is reduced to accept-edits when
   available. Resolve pending interactions and finish background tasks first.

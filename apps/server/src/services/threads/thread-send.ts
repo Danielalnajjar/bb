@@ -591,8 +591,12 @@ async function sendThreadMessageWithoutContextClear(
     ...(inputGroups !== undefined ? { inputGroups } : {}),
   }));
   const deferredFirstTurnContext =
-    args.retryOf === undefined
-      ? resolveDeferredFirstTurnContext(deps.db, thread.id)
+    args.systemNotice === undefined
+      ? resolveDeferredFirstTurnContext(
+          deps.db,
+          thread.id,
+          args.retryOf?.requestId,
+        )
       : null;
   ({ input, inputGroups } = prependDeferredFirstTurnContext(
     { input, ...(inputGroups !== undefined ? { inputGroups } : {}) },
@@ -604,7 +608,8 @@ async function sendThreadMessageWithoutContextClear(
     args.beforeAppendInTransaction?.({ tx });
     if (deferredFirstTurnContext) {
       requireDeferredFirstTurnContextCurrent(tx, {
-        requestSequence: deferredFirstTurnContext.requestSequence,
+        sequence: deferredFirstTurnContext.sequence,
+        retryOf: args.retryOf?.requestId,
         threadId: thread.id,
       });
     }

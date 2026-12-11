@@ -21,6 +21,7 @@ import type {
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { emitPluginMessageQueued } from "../plugins/plugin-thread-events.js";
+import { isProviderSwitchHistory } from "./provider-switch-history.js";
 import { attemptDispatch } from "./dispatch-attempt.js";
 import { toThreadQueuedMessage } from "./thread-queued-messages.js";
 import {
@@ -195,12 +196,17 @@ function retryInput(
     ...block,
     visibility: "agent-only",
   });
-  const groups = args.failed.request.inputGroups;
+  const { input, inputGroups: groups } = args.failed.request;
+  const offset = isProviderSwitchHistory(input[0]) ? 1 : 0;
   return {
-    input: args.failed.request.input.map(agentOnly),
+    input: input.slice(offset).map(agentOnly),
     ...(groups === undefined
       ? {}
-      : { inputGroups: groups.map((group) => group.map(agentOnly)) }),
+      : {
+          inputGroups: groups.map((group, index) =>
+            group.slice(index === 0 ? offset : 0).map(agentOnly),
+          ),
+        }),
   };
 }
 

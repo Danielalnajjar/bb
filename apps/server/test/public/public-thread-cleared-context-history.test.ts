@@ -110,5 +110,25 @@ it("follows keepHistoryAfterContextClear across cached timeline, outline, and me
 
     expect((await put(defaultAppSettings)).status).toBe(200);
     expect(await read()).toEqual(hidden);
+    seedEvent(harness.deps, {
+      ...common,
+      sequence: 4,
+      type: "system/operation",
+      data: {
+        operation: THREAD_CONTEXT_CLEAR_OPERATION,
+        operationId: "switch",
+        status: "completed",
+        message: "Fresh session",
+        metadata: { previousProviderId: "codex", providerId: "claude-code" },
+      },
+    });
+    expect(await read()).toEqual({
+      ...hidden,
+      rows: [...hidden.rows, "Context cleared"],
+    });
+    expect(
+      (await harness.app.request(`/api/v1/threads/${thread.id}/messages/3`))
+        .status,
+    ).toBe(200);
   });
 });
