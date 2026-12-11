@@ -244,11 +244,11 @@ function runSynchronousWorkFrame<T>(
 ): T {
   const frame = createFrame(label, caller, segment);
   const outerSyncFrame = currentSyncFrame;
-  // A nested frame is only ever kept as its caller's dominant child, whose
-  // context switches are never reported, and process.resourceUsage() sums every
-  // thread of the process: read it for outermost synchronous frames only.
-  const startedUsage =
-    outerSyncFrame === null ? process.resourceUsage() : null;
+  // A frame recorded as its caller's dominant child (the same test
+  // recordSynchronousWork routes on) never has its context switches reported,
+  // and process.resourceUsage() sums every thread of the process: skip it there.
+  const nested = caller !== null && caller === outerSyncFrame;
+  const startedUsage = nested ? null : process.resourceUsage();
   const startedCpu = process.threadCpuUsage();
   const startedAt = performance.now();
   currentSyncFrame = frame;
