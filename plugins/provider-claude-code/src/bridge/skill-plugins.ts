@@ -397,11 +397,6 @@ function hasMissingTarget(dir: string): boolean {
   );
 }
 
-/**
- * Removes filtered sets and plugin folders that no current root uses and
- * whose skills are gone (their catalog was collected). Other sessions of the
- * profile share these folders, so a folder that still resolves stays.
- */
 export function pruneUnusedClaudeSkillPlugins(args: {
   pluginsRoot: string;
   inUse: readonly string[];
