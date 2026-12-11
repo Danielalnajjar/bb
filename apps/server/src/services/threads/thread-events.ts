@@ -970,15 +970,29 @@ export type InheritedThreadExecution =
       serviceTier?: never;
     };
 
-export function getLastExecutionOptions(
-  deps: Pick<AppDeps, "db">,
-  threadId: string,
-): InheritedThreadExecution | null {
-  const row = getLastStoredTurnRequestEvent(deps.db, threadId);
+export function switchedAutoPermissionMode(
+  registry: AppDeps["providerRegistry"],
+  providerId: string,
+): "auto" | "accept-edits" {
+  const modes = registry.getSupportedPermissionModes(providerId);
+  return modes && !modes.includes("auto") && modes.includes("accept-edits")
+    ? "accept-edits"
+    : "auto";
+}
 
+export function getLastExecutionOptions(
+  deps: Pick<AppDeps, "db" | "providerRegistry">,
+  thread: Thread,
+): InheritedThreadExecution | null {
+  const row = getLastStoredTurnRequestEvent(deps.db, thread.id);
   if (!row) return null;
   const execution = parseStoredTurnRequestEvent(row).execution;
-  return getLatestProviderSwitchSequence(deps.db, threadId, row.sequence) !== 0
-    ? { permissionMode: execution.permissionMode }
-    : execution;
+  if (!getLatestProviderSwitchSequence(deps.db, thread.id, row.sequence))
+    return execution;
+  return {
+    permissionMode:
+      execution.permissionMode === "auto"
+        ? switchedAutoPermissionMode(deps.providerRegistry, thread.providerId)
+        : execution.permissionMode,
+  };
 }

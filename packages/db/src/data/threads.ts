@@ -37,6 +37,7 @@ import type {
   ThreadVisibility,
 } from "@bb/domain";
 import {
+  DEFAULT_SERVICE_TIER,
   resolveEnvironmentHostLifecycle,
   threadSearchSourceKindSchema,
 } from "@bb/domain";
@@ -2450,7 +2451,12 @@ export function reorderPinnedThread({
 }
 
 export interface UpdateThreadInput {
-  provider?: ThreadExecutionOverride & { providerId: string };
+  provider?: {
+    providerId: string;
+    modelOverride: string;
+    reasoningLevelOverride: ReasoningLevel;
+    queuedAutoMode: "auto" | "accept-edits";
+  };
   environmentId?: string | null;
   sectionId?: string | null;
   lastReadAt?: number | null;
@@ -2497,7 +2503,23 @@ export function updateThread(
   }
 
   const set: Partial<typeof threads.$inferInsert> = { updatedAt: now };
-  if (input.provider) Object.assign(set, input.provider);
+  if (input.provider) {
+    const { queuedAutoMode, ...provider } = input.provider;
+    Object.assign(set, provider);
+    const queued = db
+      .update(queuedThreadMessages)
+      .set({
+        model: provider.modelOverride,
+        reasoningLevel: provider.reasoningLevelOverride,
+        serviceTier: DEFAULT_SERVICE_TIER,
+        permissionMode: sql`CASE WHEN ${queuedThreadMessages.permissionMode} = 'auto'
+          THEN ${queuedAutoMode} ELSE ${queuedThreadMessages.permissionMode} END`,
+        updatedAt: sql`max(${now}, ${queuedThreadMessages.updatedAt} + 1)`,
+      })
+      .where(eq(queuedThreadMessages.threadId, id))
+      .run();
+    if (queued.changes) changes.push("queue-changed");
+  }
   if ("title" in input) set.title = input.title;
   if ("sectionId" in input) {
     set.sectionId = input.sectionId;

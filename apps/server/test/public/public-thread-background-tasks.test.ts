@@ -125,6 +125,21 @@ function stopRequest(
 }
 
 describe("public thread background tasks", () => {
+  it("refuses a provider switch while an idle thread still owns background work", async () => {
+    await withTestHarness(async (harness) => {
+      const { threadId } = seedBackgroundTaskFixture(harness);
+      const response = await harness.app.request(
+        `/api/v1/threads/${threadId}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ providerId: "codex" }),
+        },
+      );
+      expect(response.status).toBe(409);
+    });
+  });
+
   it("lists only running tasks and says which can be stopped", async () => {
     await withTestHarness(async (harness) => {
       const fixture = seedBackgroundTaskFixture(harness);

@@ -518,6 +518,16 @@ export function recordSentTurnRequestInTransaction(
   return outcome;
 }
 
+export function ensureDispatchProvider(thread: Thread, current: Thread | null) {
+  if (current?.providerId !== thread.providerId) {
+    throw new ApiError(
+      409,
+      "invalid_request",
+      "Thread provider changed; retry the message",
+    );
+  }
+}
+
 export async function sendThreadMessage(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: SendThreadMessageArgs,
@@ -543,13 +553,7 @@ async function sendThreadMessageWithoutContextClear(
 ): Promise<number> {
   const { environment, payload, thread } = args;
   ensureThreadIsWritable(thread);
-  if (getThread(deps.db, thread.id)?.providerId !== thread.providerId) {
-    throw new ApiError(
-      409,
-      "invalid_request",
-      "Thread provider changed; retry the message",
-    );
-  }
+  ensureDispatchProvider(thread, getThread(deps.db, thread.id));
   if (args.trigger === "user") {
     ensureThreadIsNotAwaitingUserInteraction(deps, thread.id);
   }

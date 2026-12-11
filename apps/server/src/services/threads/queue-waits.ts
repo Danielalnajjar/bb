@@ -29,7 +29,10 @@ import {
 } from "../plugins/plugin-thread-events.js";
 import { toThreadQueuedMessage } from "./thread-queued-messages.js";
 import { assertThreadHostAcceptsWork } from "./thread-host-admission.js";
-import { ensureThreadQueueIsWritable } from "./thread-send.js";
+import {
+  ensureDispatchProvider,
+  ensureThreadQueueIsWritable,
+} from "./thread-send.js";
 
 type QueueWaitDeps = { db: DbQueryConnection; hub: DbNotifier };
 
@@ -135,6 +138,7 @@ export function recordQueuedMessageWait(
         if (!currentThread) {
           throw new ApiError(404, "thread_not_found", "Thread not found");
         }
+        ensureDispatchProvider(args.thread, currentThread);
         ensureThreadQueueIsWritable(currentThread);
         assertThreadHostAcceptsWork(tx, args.thread);
         const created = createQueuedThreadMessageInTransaction(tx, {

@@ -5,6 +5,7 @@ import {
   getThread,
   getLastStoredProviderThreadId,
   getThreadExecutionOverride,
+  getQueuedThreadMessage,
   setThreadExecutionOverride,
 } from "@bb/db";
 import { listEvents } from "@bb/db/testing";
@@ -29,6 +30,7 @@ import {
   seedProjectWithSource,
   seedThread,
   seedThreadRuntimeState,
+  seedQueuedMessage,
   seedTurnStarted,
 } from "../helpers/seed.js";
 import { withTestHarness } from "../helpers/test-app.js";
@@ -171,7 +173,7 @@ function seedSwitch(
     environmentId: thread.environmentId,
     providerThreadId: "old-session",
     model: "old-model",
-    permissionMode: "accept-edits",
+    permissionMode: "auto",
     reasoningLevel: "high",
   });
   setThreadExecutionOverride(harness.db, {
@@ -231,6 +233,16 @@ it("switches an idle thread to a registered ACP provider without inheriting opti
       expect(resolvePendingThreadSessionOptions(harness.db, threadId)).toEqual({
         old: true,
       });
+      const scheduled = seedQueuedMessage(harness.deps, {
+        threadId,
+        content: [{ type: "text", text: "later", mentions: [] }],
+        model: "old-model",
+        reasoningLevel: "high",
+        permissionMode: "auto",
+        serviceTier: "fast",
+        sendAt: Date.now() + 3600000,
+        waitingOn: { kind: "time" },
+      });
       const before = listEvents(harness.db, { threadId });
       const providerId = "acp-antigravity";
       const response = await patchThread(harness, threadId, { providerId });
@@ -246,6 +258,15 @@ it("switches an idle thread to a registered ACP provider without inheriting opti
       expect(
         await buildExecutionOptions(harness.deps, {}, { threadId }),
       ).toMatchObject({
+        model: "gemini-test",
+        reasoningLevel: "low",
+        permissionMode: "accept-edits",
+        serviceTier: "default",
+      });
+      expect(getQueuedThreadMessage(harness.db, scheduled.id)).toMatchObject({
+        content: scheduled.content,
+        sendAt: scheduled.sendAt,
+        waitingOn: scheduled.waitingOn,
         model: "gemini-test",
         reasoningLevel: "low",
         permissionMode: "accept-edits",

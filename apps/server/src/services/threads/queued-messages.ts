@@ -62,6 +62,7 @@ import {
 import { recordQueuedMessageDrainFailure } from "./queue-drain-failure.js";
 import {
   countMessageSent,
+  ensureDispatchProvider,
   ensureThreadQueueIsWritable,
   resolveMessageSenderThreadId,
 } from "./thread-send.js";
@@ -216,6 +217,7 @@ export async function createQueuedMessageForThread(
         if (!currentThread) {
           throw new ApiError(404, "thread_not_found", "Thread not found");
         }
+        ensureDispatchProvider(thread, currentThread);
         const { hasProviderSession } = admitQueuedMessage(tx, currentThread);
         const queuedMessage = createQueuedThreadMessageInTransaction(tx, {
           threadId: thread.id,

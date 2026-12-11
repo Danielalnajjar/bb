@@ -80,10 +80,10 @@ interface ExistingThreadExecutionPlan {
 }
 
 function getStoredThreadExecutionOptions(
-  deps: Pick<AppDeps, "db">,
+  deps: Pick<AppDeps, "db" | "providerRegistry">,
   thread: Thread,
 ): InheritedThreadExecution | null {
-  const lastExecution = getLastExecutionOptions(deps, thread.id);
+  const lastExecution = getLastExecutionOptions(deps, thread);
   if (lastExecution !== null || thread.status !== "pending") {
     return lastExecution;
   }
