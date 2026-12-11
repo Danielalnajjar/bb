@@ -475,6 +475,18 @@ describe("settings", () => {
     );
     expect(() =>
       bb.settings.define({
+        memory: {
+          type: "boolean",
+          label: "Memory",
+          experimental_unsetLabel: "Host config",
+          default: true,
+        },
+      }),
+    ).toThrow(
+      'invalid descriptor for setting "memory" (experimental_unsetLabel): a setting with experimental_unsetLabel cannot have a default',
+    );
+    expect(() =>
+      bb.settings.define({
         notes: { type: "string", label: "Notes", experimental_multiline: true },
       }),
     ).not.toThrow();

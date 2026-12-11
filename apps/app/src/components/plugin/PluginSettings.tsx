@@ -56,6 +56,13 @@ function multilineRows(value: string): number {
   return Math.min(MULTILINE_MAX_ROWS, Math.max(MULTILINE_MIN_ROWS, lines + 1));
 }
 
+function hasUnsetChoice(descriptor: PluginSettingFieldDescriptor): boolean {
+  return (
+    descriptor.type === "boolean" &&
+    descriptor.experimental_unsetLabel !== undefined
+  );
+}
+
 function isMultilineSetting(descriptor: PluginSettingFieldDescriptor): boolean {
   return (
     descriptor.type === "string" &&
@@ -135,6 +142,28 @@ function PluginSettingField({
   const projects = useSidebarNavigation({
     enabled: descriptor.type === "project",
   });
+
+  if (descriptor.type === "boolean" && descriptor.experimental_unsetLabel) {
+    const options = [
+      { label: descriptor.experimental_unsetLabel, value: "" },
+      { label: "On", value: "true" },
+      { label: "Off", value: "false" },
+    ];
+    const value = String(draft);
+    return (
+      <SettingOptionPicker
+        ariaDescribedBy={ariaDescribedBy}
+        ariaInvalid={ariaInvalid}
+        ariaLabel={descriptor.label}
+        valueLabel={
+          options.find((option) => option.value === value)?.label ??
+          descriptor.experimental_unsetLabel
+        }
+        options={options}
+        onSelect={onChange}
+      />
+    );
+  }
 
   if (descriptor.type === "boolean") {
     const checked =
@@ -287,6 +316,9 @@ function initialSettingDraft(
   descriptor: PluginSettingFieldDescriptor,
   storedValue: unknown,
 ): string | boolean {
+  if (hasUnsetChoice(descriptor)) {
+    return typeof storedValue === "boolean" ? String(storedValue) : "";
+  }
   if (descriptor.type === "boolean") {
     return typeof storedValue === "boolean" ? storedValue : false;
   }
@@ -331,6 +363,9 @@ function AutosavingPluginSetting({
           throw new Error("Enter a finite number");
         }
         settingValue = trimmed.length === 0 ? null : parsed;
+      }
+      if (hasUnsetChoice(descriptor)) {
+        settingValue = value === "" ? null : value === "true";
       }
       return updatePluginSettings(fetch, pluginId, {
         [settingKey]: settingValue,
@@ -425,7 +460,7 @@ function AutosavingPluginSetting({
           : undefined
       }
       controlPlacement={
-        descriptor.type === "boolean"
+        descriptor.type === "boolean" && !hasUnsetChoice(descriptor)
           ? "trailing"
           : isMultilineSetting(descriptor)
             ? "below"

@@ -2071,6 +2071,24 @@ Docs: `backend-foundation.md`.
 2. **CLI.** `bb plugin config <id>` still lists raw option values, which is
    what `set` accepts; decide whether it should also print labels.
 
+## `PluginSettingDescriptor.experimental_unsetLabel`
+
+A `type: "boolean"` descriptor label for the unset state. The settings form
+renders the setting as a choice of that label, On and Off instead of a switch,
+and choosing the label clears the stored value. A descriptor with both this
+and `default` is refused at define time, because the default fills the unset
+state. First consumers: the Codex and Claude Code `memoryEnabled` settings,
+where unset defers to the host's own config.
+
+Docs: `backend-foundation.md`.
+
+**Audit before stabilizing.**
+
+1. **Shape.** Decide whether booleans should grow this field or a separate
+   tri-state setting type should own the unset choice.
+2. **CLI.** `bb plugin config <id>` shows no label for the unset state; decide
+   whether it should.
+
 ## `bb.server.experimental_dataDir`
 
 **Kept experimental (2026-08-22).** A bare data-directory path does not
