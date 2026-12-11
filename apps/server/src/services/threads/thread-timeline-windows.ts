@@ -245,7 +245,7 @@ export function createThreadTimelineWindows(
     schedule.nextAllowedAt = finishedAt + pauseMs;
     if (schedule.rerun && pushSchedulesByThreadId.get(threadId) === schedule) {
       schedule.rerun = false;
-      schedulePush(threadId);
+      armPush(threadId, schedule);
     }
   }
 
@@ -258,6 +258,11 @@ export function createThreadTimelineWindows(
       timer: null,
     };
     pushSchedulesByThreadId.set(threadId, schedule);
+    schedule.failures = 0;
+    armPush(threadId, schedule);
+  }
+
+  function armPush(threadId: string, schedule: ThreadPushSchedule): void {
     if (schedule.inFlight) {
       schedule.rerun = true;
       return;
