@@ -635,7 +635,6 @@ describe("thread runtime config", () => {
 
       const codex = await build("codex");
       expect(codex.options.providerOptions).toEqual({
-        memoryEnabled: true,
         providerSubagentsEnabled: true,
       });
       expect(codex.options.promptMode).toBeUndefined();
@@ -649,7 +648,6 @@ describe("thread runtime config", () => {
         commandDescriptionsEnabled: false,
         disable1MContext: false,
         fullAccessApprovalsEnabled: false,
-        memoryEnabled: true,
         providerSubagentsEnabled: true,
         sandboxEnabled: true,
         workflowsEnabled: true,
