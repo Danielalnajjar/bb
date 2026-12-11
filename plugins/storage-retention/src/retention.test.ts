@@ -212,6 +212,108 @@ describe("retention plugin", () => {
       await host.harness.dispose();
     }
   });
+  it("reads every thread once per sweep and re-checks each candidate by reading only its own threads", async () => {
+    const rows = Array.from({ length: 1201 }, (_, i) =>
+      makeThreadResponse({
+        id: `thr_${String(i).padStart(4, "0")}`,
+        updatedAt: 1,
+      }),
+    );
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          list: async ({ offset = 0, limit, threadIds }) =>
+            threadIds === undefined
+              ? rows.slice(offset, offset + limit)
+              : rows.filter((row) => threadIds.includes(row.id)),
+          archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: 30,
+        deleteAfterDays: null,
+      });
+      await host.harness.runSchedule("retention");
+      const reads = host.harness.sdk
+        .callsTo("threads.list")
+        .map(([args]) => args as { threadIds?: readonly string[] });
+      expect(reads.filter((args) => args.threadIds === undefined)).toHaveLength(
+        3,
+      );
+      expect(
+        reads.flatMap((args) =>
+          args.threadIds === undefined ? [] : [args.threadIds],
+        ),
+      ).toEqual(rows.slice(0, 50).map((row) => [row.id]));
+      expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(50);
+    } finally {
+      await host.harness.dispose();
+    }
+  });
+  it("skips a candidate whose own threads stopped qualifying after the sweep selected it", async () => {
+    let selected = false;
+    const rows = () => [
+      makeThreadResponse({ id: "thr_root", updatedAt: 1 }),
+      makeThreadResponse({
+        id: "thr_mid",
+        parentThreadId: "thr_root",
+        archivedAt: 1,
+        updatedAt: 1,
+      }),
+      makeThreadResponse({
+        id: "thr_leaf",
+        parentThreadId: "thr_mid",
+        updatedAt: selected ? Date.now() : 1,
+      }),
+      makeThreadResponse({
+        id: "thr_parent",
+        archivedAt: selected ? null : 1,
+        updatedAt: 1,
+      }),
+      makeThreadResponse({
+        id: "thr_child",
+        parentThreadId: "thr_parent",
+        updatedAt: 1,
+      }),
+      makeThreadResponse({ id: "thr_ok", updatedAt: 1 }),
+    ];
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          list: async ({ threadIds }) => {
+            if (threadIds === undefined) {
+              const all = rows();
+              selected = true;
+              return all;
+            }
+            return rows().filter((row) => threadIds.includes(row.id));
+          },
+          archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: 30,
+        deleteAfterDays: null,
+      });
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.archive")).toEqual([
+        [{ threadId: "thr_ok" }],
+      ]);
+      expect(await host.harness.callRpc("state", null)).toMatchObject({
+        lastRun: { archivedCount: 1, failedCount: 0 },
+      });
+    } finally {
+      await host.harness.dispose();
+    }
+  });
   it("moves only old archived threads that nothing else points at to cold storage", () => {
     const result = selectCandidates(
       [

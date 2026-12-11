@@ -21,6 +21,8 @@ export type RetentionThread = Pick<
 interface Candidate {
   rootId: string;
   memberIds: string[];
+  /** Every thread this candidate's selection read; re-reading them re-checks it. */
+  relatedIds: string[];
   oldestAt: number;
 }
 
@@ -94,6 +96,7 @@ export function selectCandidates(
         coldStore.push({
           rootId: thread.id,
           memberIds: [thread.id],
+          relatedIds: [thread.id],
           oldestAt: thread.archivedAt,
         });
       }
@@ -109,9 +112,8 @@ export function selectCandidates(
       !active(root.parentThreadId) &&
       !(root.visibility === "hidden" && active(root.sourceThreadId))
     ) {
-      const group = members(root, archiveEdges).filter(
-        (thread) => thread.archivedAt === null,
-      );
+      const tree = members(root, archiveEdges);
+      const group = tree.filter((thread) => thread.archivedAt === null);
       const cutoff = now - policy.archiveAfterDays * 86400000;
       if (
         group.every(
@@ -127,6 +129,12 @@ export function selectCandidates(
         archive.push({
           rootId: root.id,
           memberIds: group.map((thread) => thread.id),
+          relatedIds: [
+            ...tree.map((thread) => thread.id),
+            ...[root.parentThreadId, root.sourceThreadId].filter(
+              (id): id is string => id !== null,
+            ),
+          ],
           oldestAt: group.reduce(
             (latest, thread) => Math.max(latest, thread.updatedAt),
             0,
@@ -148,6 +156,7 @@ export function selectCandidates(
         deletion.push({
           rootId: root.id,
           memberIds: group.map((thread) => thread.id),
+          relatedIds: group.map((thread) => thread.id),
           oldestAt: group.reduce(
             (latest, thread) => Math.max(latest, thread.archivedAt ?? 0),
             0,
