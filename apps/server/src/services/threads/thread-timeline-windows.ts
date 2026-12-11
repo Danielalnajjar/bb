@@ -132,6 +132,12 @@ export function createThreadTimelineWindows(
     return watchId;
   }
 
+  function isThreadWatched(threadId: string): boolean {
+    return deps.hub
+      .listWatchedTargets("thread-timeline")
+      .some((target) => target.threadId === threadId);
+  }
+
   function resolvePushTargets(threadId: string): ResolvedPushTarget[] {
     return deps.hub
       .listWatchedTargets("thread-timeline")
@@ -286,13 +292,25 @@ export function createThreadTimelineWindows(
     );
   }
 
+  function dropPushSchedule(threadId: string): void {
+    const schedule = pushSchedulesByThreadId.get(threadId);
+    if (schedule?.timer) {
+      clearTimeout(schedule.timer);
+    }
+    pushSchedulesByThreadId.delete(threadId);
+  }
+
   deps.hub.onWatchedTargets(["thread-timeline"], ({ stopped }) => {
     for (const target of stopped) {
+      if (!isThreadWatched(target.threadId)) {
+        dropPushSchedule(target.threadId);
+      }
       const watchId = watchIds.get(target);
       if (watchId === undefined) {
         continue;
       }
       watchIds.delete(target);
+      legacyPushedWatchIds.delete(watchId);
       deps.readPool.post(
         "timeline.unwatch",
         { watchId } satisfies ThreadTimelineUnwatchTask,
@@ -320,11 +338,7 @@ export function createThreadTimelineWindows(
         { threadId: message.id },
         { affinityKey: message.id },
       );
-      const schedule = pushSchedulesByThreadId.get(message.id);
-      if (schedule?.timer) {
-        clearTimeout(schedule.timer);
-      }
-      pushSchedulesByThreadId.delete(message.id);
+      dropPushSchedule(message.id);
       return;
     }
     if (
