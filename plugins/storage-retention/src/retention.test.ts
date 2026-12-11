@@ -44,7 +44,7 @@ function fakeThreads(rows: () => ThreadRow[]) {
     const live = rows().filter((row) => row.deletedAt === null);
     const edge = action === "archive" ? archiveEdge : deleteEdge;
     const found = new Set([rootId]);
-    for (let grew = true; grew; ) {
+    for (let grew = true; grew;) {
       grew = false;
       for (const row of live)
         if (!found.has(row.id) && [...found].some((id) => edge(row, id))) {
@@ -529,7 +529,10 @@ describe("retention plugin", () => {
       makeThreadResponse({ id: "thr_plain", archivedAt: 1 }),
       ...(selected
         ? [
-            makeThreadResponse({ id: "thr_fork", sourceThreadId: "thr_forked" }),
+            makeThreadResponse({
+              id: "thr_fork",
+              sourceThreadId: "thr_forked",
+            }),
             makeThreadResponse({
               id: "thr_side_chat",
               parentThreadId: "thr_chatted",

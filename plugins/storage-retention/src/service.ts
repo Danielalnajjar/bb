@@ -43,10 +43,7 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
       lastRun: lastRun == null ? null : runSchema.parse(lastRun),
     };
   }
-  async function serverCascade(
-    threadId: string,
-    action: "archive" | "delete",
-  ) {
+  async function serverCascade(threadId: string, action: "archive" | "delete") {
     const { threads } = await bb.sdk.threads.experimental_listCascade({
       threadIds: [threadId],
       action,
