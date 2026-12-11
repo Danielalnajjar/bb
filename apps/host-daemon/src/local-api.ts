@@ -76,6 +76,63 @@ interface ResolveOpenPathInTargetArgs {
 const CLIENT_CONFIG_CACHE_TTL_MS = 1_000;
 const WORKSPACE_OPEN_TARGETS_CACHE_TTL_MS = 60_000;
 const EMPTY_CLIENT_CONFIG: ClientConfig = { servers: {} };
+const LOOPBACK_AUTHORITY_HOSTNAMES = new Set([
+  "127.0.0.1",
+  "localhost",
+  "[::1]",
+]);
+
+function parseHostAuthority(
+  host: string,
+): { hostname: string; port: string } | null {
+  if (!/^(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?$/iu.test(host)) {
+    return null;
+  }
+  try {
+    const url = new URL(`http://${host}`);
+    return url.username.length === 0 &&
+      url.password.length === 0 &&
+      url.pathname === "/" &&
+      url.search.length === 0 &&
+      url.hash.length === 0
+      ? { hostname: url.hostname, port: url.port }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeBindHost(bindHost: string): string | null {
+  const formatted =
+    bindHost.includes(":") && !bindHost.startsWith("[")
+      ? `[${bindHost}]`
+      : bindHost;
+  return parseHostAuthority(formatted)?.hostname ?? null;
+}
+
+function isAllowedLocalApiHost(
+  host: string | undefined,
+  boundPort: number | null,
+  allowedBindHost: string | null,
+): boolean {
+  if (boundPort === null || host === undefined) {
+    return false;
+  }
+  const parsed = parseHostAuthority(host);
+  if (parsed === null) {
+    return false;
+  }
+  const hostPort = parsed.port.length > 0 ? Number(parsed.port) : 80;
+  if (hostPort !== boundPort) {
+    return false;
+  }
+  return (
+    LOOPBACK_AUTHORITY_HOSTNAMES.has(parsed.hostname) ||
+    (parsed.hostname.endsWith(".localhost") &&
+      !parsed.hostname.startsWith(".")) ||
+    (allowedBindHost !== null && parsed.hostname === allowedBindHost)
+  );
+}
 
 function isSelfEvidentLocalHostname(hostname: string): boolean {
   if (hostname === "localhost" || hostname.endsWith(".localhost")) {
@@ -249,6 +306,20 @@ export async function startLocalApiServer(
     );
   };
 
+  const allowedBindHost = normalizeBindHost(options.localApiConfig.bindHost);
+  let boundPort: number | null = null;
+
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host");
+    if (!isAllowedLocalApiHost(host, boundPort, allowedBindHost)) {
+      return c.json(
+        { error: `host "${host ?? ""}" is not a local BB daemon host` },
+        403,
+      );
+    }
+    await next();
+  });
+
   app.use(
     "*",
     cors({
@@ -337,7 +408,10 @@ export async function startLocalApiServer(
           port: options.localApiConfig.port,
           hostname: options.localApiConfig.bindHost,
         },
-        (info) => resolve({ server: s, port: info.port }),
+        (info) => {
+          boundPort = info.port;
+          resolve({ server: s, port: info.port });
+        },
       );
       s.on("error", reject);
     });
@@ -351,11 +425,11 @@ export async function startLocalApiServer(
     throw error;
   }
 
-  const { server, port: boundPort } = boundServer;
+  const { server, port: resolvedPort } = boundServer;
 
   return {
     bindHost: options.localApiConfig.bindHost,
-    port: boundPort,
+    port: resolvedPort,
     async close(): Promise<void> {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {

@@ -1,6 +1,9 @@
 import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
+import {
+  connect as connectNet,
+  createServer as createNetServer,
+} from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -178,6 +181,117 @@ describe("local API server", () => {
       }),
     ).toBe(200);
     expect(openInTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects DNS-rebound, malformed, wrong-port, and missing Host headers on GET routes", async () => {
+    const listWorkspaceOpenTargets = vi.fn(async () => [finderTarget]);
+    server = await startLocalApiServer({
+      hostId: "host-1",
+      localApiConfig: createLocalApiConfig({ bindHost: "127.0.0.1" }),
+      serverUrl: "http://server.test",
+      serverPort: 3334,
+      devAppPort: 5173,
+      getConnected: () => true,
+      listWorkspaceOpenTargets,
+    });
+    const { bindHost, port } = server;
+
+    function getWithHost(
+      requestPath: string,
+      host: string,
+    ): Promise<{ status: number; body: string }> {
+      return new Promise((resolve, reject) => {
+        const request = http.request(
+          {
+            host: bindHost,
+            port,
+            path: requestPath,
+            method: "GET",
+            headers: { Host: host },
+          },
+          (response) => {
+            let body = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk) => {
+              body += chunk;
+            });
+            response.on("end", () =>
+              resolve({ status: response.statusCode ?? 0, body }),
+            );
+            response.on("error", reject);
+          },
+        );
+        request.once("error", reject);
+        request.end();
+      });
+    }
+
+    for (const requestPath of [
+      "/status",
+      "/workspace-open-targets",
+      "/health",
+    ]) {
+      const rebound = await getWithHost(requestPath, `rebind.example:${port}`);
+      expect(rebound.status).toBe(403);
+      expect(JSON.parse(rebound.body)).toEqual({
+        error: `host "rebind.example:${port}" is not a local BB daemon host`,
+      });
+    }
+
+    for (const invalidHost of [
+      "127.0.0.1:1",
+      "127.0.0.1",
+      "localhost:0",
+      `.localhost:${port}`,
+      `evil.localhost.example:${port}`,
+    ]) {
+      const response = await getWithHost("/status", invalidHost);
+      expect(response.status, `host=${invalidHost}`).toBe(403);
+    }
+
+    for (const malformedHost of [
+      `user@localhost:${port}`,
+      `localhost:${port}/status`,
+      "localhost:notaport",
+    ]) {
+      const response = await getWithHost("/status", malformedHost);
+      expect([400, 403], `host=${malformedHost}`).toContain(response.status);
+    }
+
+    for (const rawRequest of [
+      "GET /status HTTP/1.0\r\n\r\n",
+      "GET /status HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n",
+    ]) {
+      const rawResponse = await new Promise<string>((resolve, reject) => {
+        const socket = connectNet(port, bindHost, () => {
+          socket.write(rawRequest);
+        });
+        let data = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => {
+          data += chunk;
+        });
+        socket.on("end", () => resolve(data));
+        socket.once("error", reject);
+      });
+      expect(rawResponse).toMatch(/^HTTP\/1\.1 403 Forbidden\r\n/u);
+    }
+    expect(listWorkspaceOpenTargets).not.toHaveBeenCalled();
+
+    for (const validHost of [
+      `127.0.0.1:${port}`,
+      `localhost:${port}`,
+      `LOCALHOST:${port}`,
+      `app.localhost:${port}`,
+      `[::1]:${port}`,
+    ]) {
+      expect((await getWithHost("/status", validHost)).status).toBe(200);
+      expect(
+        (await getWithHost("/workspace-open-targets", validHost)).status,
+      ).toBe(200);
+      expect((await getWithHost("/health", validHost)).status).toBe(200);
+    }
+    expect(listWorkspaceOpenTargets).toHaveBeenCalledTimes(1);
   });
 
   it("explains how to resolve a local API port collision", async () => {
