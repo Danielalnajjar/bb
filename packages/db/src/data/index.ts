@@ -6,11 +6,14 @@ export * from "./environment-hook-operations.js";
 export * from "./environment-variables.js";
 export * from "./environments.js";
 export {
+  adoptThreadEventRewriteGenerations,
   bumpThreadEventRewriteGeneration,
   getDatabaseDataVersion,
   getThreadEventRewriteGeneration,
   getThreadTimelineOrderingGeneration,
+  readThreadEventRewriteGenerations,
 } from "./event-rewrite-generation.js";
+export type { ThreadEventRewriteGenerations } from "./event-rewrite-generation.js";
 export * from "./events.js";
 export * from "./experiments.js";
 export * from "./hosts.js";

@@ -15,6 +15,20 @@ export type {
   QueryPlanAuditor,
   QueryPlanFindingReport,
 } from "./query-plan-guard.js";
+export {
+  createDbReadPool,
+  DbReadTaskError,
+  rawJson,
+  serveDbReadWorker,
+} from "./read-pool.js";
+export type {
+  DbReadHandler,
+  DbReadHandlerContext,
+  DbReadHandlers,
+  DbReadPool,
+  DbReadPoolOptions,
+  RawJson,
+} from "./read-pool.js";
 export { startWalCheckpointer } from "./wal-checkpointer.js";
 export type {
   WalCheckpointer,

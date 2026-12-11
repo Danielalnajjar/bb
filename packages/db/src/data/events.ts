@@ -1982,7 +1982,7 @@ export function listLatestThreadStateEventRowsByThreadIds(
 ): StoredEventRow[] {
   const threadIds = [...new Set(args.threadIds)];
   if (threadIds.length === 0) return [];
-  if (db.$client.inTransaction) {
+  if (db.$client.inTransaction && !db.$client.readonly) {
     return readLatestThreadStates(db, args.kind, threadIds, new Map()).rows;
   }
   let cache = latestThreadStateCaches.get(db);
