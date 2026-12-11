@@ -2533,8 +2533,7 @@ it("waits for storage inventory for detached archives and persists backoff for f
 function archivedStorageHost(
   threads: Map<string, ReturnType<typeof makeThreadResponse>>,
   storageLocation: (threadId: string) => { hostId: string },
-  environmentHost: (environmentId: string) => string | null = () =>
-    "host_test",
+  environmentHost: (environmentId: string) => string | null = () => "host_test",
 ) {
   const notFound = () =>
     new experimental_BbHttpError({
@@ -2728,7 +2727,7 @@ it("retries a persistent machine with no known storage location hourly and clear
 });
 
 it("settles a thread with no known storage location once its machine is not persistent or no longer exists", async () => {
-  const threads = archivedThreads(["thr_cloud", "thr_gone", "thr_no_env"]);
+  const threads = archivedThreads(["thr_cloud", "thr_gone", "thr_unattached"]);
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const { host, discard, start } = archivedStorageHost(
@@ -2759,7 +2758,7 @@ it("settles a thread with no known storage location once its machine is not pers
     ).toEqual([
       { thread_id: "thr_cloud", outcome: "untracked" },
       { thread_id: "thr_gone", outcome: "untracked" },
-      { thread_id: "thr_no_env", outcome: "untracked" },
+      { thread_id: "thr_unattached", outcome: "untracked" },
     ]);
     expect(
       host.harness.inspection.logEntries
@@ -2769,7 +2768,7 @@ it("settles a thread with no known storage location once its machine is not pers
     ).toEqual([
       "Could not clear archived storage for thr_cloud: Storage is only tracked for persistent machines",
       "Could not clear archived storage for thr_gone: The thread's machine no longer exists",
-      "Could not clear archived storage for thr_no_env: The thread's machine no longer exists",
+      "Could not clear archived storage for thr_unattached: The thread's machine no longer exists",
     ]);
   } finally {
     clock.mockRestore();
