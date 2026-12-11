@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS `events_turn_request_lookup_idx` ON `events` (`thread_id`,"data" ->> '$.requestId',`sequence`) WHERE "events"."type" = 'client/turn/requested';

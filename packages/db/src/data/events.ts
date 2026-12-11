@@ -2121,7 +2121,6 @@ export function listStoredClientTurnRequestRowsByKeys(
   db: DbQueryConnection,
   args: ListStoredClientTurnRequestRowsByKeysArgs,
 ): StoredEventRow[] {
-  const requestType = "client/turn/requested" satisfies ThreadEventType;
   const rows = queryInSqliteVariableBatches({
     dedupeKey: (key) => `${key.threadId}\0${key.requestId}`,
     fixedVariableCount: 1,
@@ -2141,11 +2140,11 @@ export function listStoredClientTurnRequestRowsByKeys(
           events,
           sql`${events.id} = (
             SELECT candidate.id
-            FROM ${events} AS candidate INDEXED BY events_thread_type_sequence_idx
+            FROM ${events} AS candidate INDEXED BY events_turn_request_lookup_idx
             WHERE candidate.thread_id = requested.column1
-              AND candidate.type = ${requestType}
+              AND candidate.type = 'client/turn/requested'
+              AND candidate.data ->> '$.requestId' = requested.column2
               AND candidate.sequence < requested.column3
-              AND json_extract(candidate.data, '$.requestId') = requested.column2
             ORDER BY candidate.sequence DESC
             LIMIT 1
           )`,

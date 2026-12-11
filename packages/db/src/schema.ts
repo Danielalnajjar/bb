@@ -1080,6 +1080,13 @@ export const events = sqliteTable(
     index("events_completed_item_truncation_idx")
       .on(table.itemKind, table.createdAt, table.id)
       .where(sql`${table.type} = 'item/completed'`),
+    index("events_turn_request_lookup_idx")
+      .on(
+        table.threadId,
+        sql`${table.data} ->> '$.requestId'`,
+        table.sequence,
+      )
+      .where(sql`${table.type} = 'client/turn/requested'`),
     index("events_thread_state_thread_sequence_idx")
       .on(table.threadId, table.sequence)
       .where(
