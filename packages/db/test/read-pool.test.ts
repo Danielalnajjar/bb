@@ -19,6 +19,18 @@ const brokenWorkerUrl = new URL(
   "./fixtures/read-pool-broken-worker.ts",
   import.meta.url,
 );
+const slowWorkerUrl = new URL(
+  "./fixtures/read-pool-slow-worker.ts",
+  import.meta.url,
+);
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function caught(task: Promise<string>): Promise<unknown> {
+  return task.catch((error: unknown) => error);
+}
 const execArgv = ["--conditions=source"];
 
 function seed(db: DbConnection): void {
@@ -145,7 +157,7 @@ describe("createDbReadPool", () => {
     expect(JSON.parse(json)).toEqual({ notified: "x" });
   });
 
-  it("rejects a crashed worker's tasks, reports the exit and runs inline while it backs off", async () => {
+  it("rejects a crashed worker's tasks and refuses new ones, never running them inline, until it restarts", async () => {
     const exits: Array<{ message: string; exit: DbReadWorkerExit }> = [];
     const pool = open({
       onWorkerExit: (error, exit) =>
@@ -161,10 +173,17 @@ describe("createDbReadPool", () => {
       message: expect.stringMatching(/exited with code 3/),
       reason: "worker-exited",
     });
-    expect(await pool.run("threadId", {}, { affinityKey: "a" })).toBe(
-      String(threadId),
-    );
-    expect(before).not.toBe(String(threadId));
+    await expect(
+      pool.run("threadId", {}, { affinityKey: "a" }),
+    ).rejects.toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      reason: "restarting",
+    });
+    pool.post("append", { value: "refused" }, { affinityKey: "a" });
+    await wait(1_100);
+    const after = await pool.run("threadId", {}, { affinityKey: "a" });
+    expect(after).not.toBe(String(threadId));
+    expect(after).not.toBe(before);
     expect(
       JSON.parse(await pool.run("appended", {}, { affinityKey: "a" })),
     ).toEqual([]);
@@ -213,8 +232,6 @@ describe("createDbReadPool", () => {
   it("rejects a closing pool's pending tasks as unavailable", async () => {
     const pool = open({ size: 1 });
     await pool.run("items", {}, { affinityKey: "a" });
-    const caught = (task: Promise<string>) =>
-      task.catch((error: unknown) => error);
     const slow = caught(pool.run("sleep", { ms: 500 }, { affinityKey: "a" }));
     const queued = caught(pool.run("items", {}, { affinityKey: "a" }));
     await pool.close();
@@ -226,11 +243,9 @@ describe("createDbReadPool", () => {
     }
   });
 
-  it("stops a task past its deadline and fails its worker's other tasks", async () => {
+  it("stops a task past its deadline, fails its worker's other tasks and starts a new worker after backing off", async () => {
     const pool = open({ size: 1, taskDeadlineMs: 5_000 });
     const before = await pool.run("threadId", {}, { affinityKey: "a" });
-    const caught = (task: Promise<string>) =>
-      task.catch((error: unknown) => error);
     const [slow, queued] = await Promise.all([
       caught(pool.run("sleep", { ms: 60_000 }, { affinityKey: "a" })),
       caught(pool.run("items", {}, { affinityKey: "a" })),
@@ -243,9 +258,97 @@ describe("createDbReadPool", () => {
       constructor: DbReadPoolUnavailableError,
       reason: "worker-exited",
     });
-    expect(await pool.run("threadId", {}, { affinityKey: "a" })).not.toBe(
-      before,
+    expect(
+      await caught(pool.run("sleep", { ms: 60_000 }, { affinityKey: "a" })),
+    ).toMatchObject({ reason: "restarting" });
+    await wait(1_100);
+    const after = await pool.run("threadId", {}, { affinityKey: "a" });
+    expect(after).not.toBe(String(threadId));
+    expect(after).not.toBe(before);
+  });
+
+  it("refuses a run once a worker has 32 waiting, and drops a waiting run whose caller aborted", async () => {
+    const pool = open({ size: 1 });
+    await pool.run("items", {}, { affinityKey: "a" });
+    await expect(
+      pool.run("items", {}, { affinityKey: "a", signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ reason: "aborted" });
+    const busy = pool.run("sleep", { ms: 500 }, { affinityKey: "a" });
+    const controller = new AbortController();
+    const aborted = caught(
+      pool.run(
+        "append",
+        { value: "aborted" },
+        { affinityKey: "a", signal: controller.signal },
+      ),
     );
+    const waiting = Array.from({ length: 31 }, () =>
+      pool.run("items", {}, { affinityKey: "a" }),
+    );
+    pool.post("append", { value: "posted" }, { affinityKey: "a" });
+    expect(
+      await caught(pool.run("items", {}, { affinityKey: "a" })),
+    ).toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      reason: "busy",
+    });
+    controller.abort();
+    expect(await aborted).toMatchObject({
+      constructor: DbReadPoolUnavailableError,
+      reason: "aborted",
+    });
+    waiting.push(pool.run("items", {}, { affinityKey: "a" }));
+    expect(await busy).toBe("null");
+    expect(await Promise.all(waiting)).toHaveLength(32);
+    expect(
+      JSON.parse(await pool.run("appended", {}, { affinityKey: "a" })),
+    ).toEqual(["posted"]);
+  });
+
+  it(
+    "gives the first task its whole deadline after a slow worker start",
+    {
+      timeout: 30_000,
+    },
+    async () => {
+      const exits: unknown[] = [];
+      const pool = open({
+        onWorkerExit: (_error, exit) => exits.push(exit),
+        size: 1,
+        taskDeadlineMs: 8_000,
+        workerUrl: slowWorkerUrl,
+      });
+      expect(await pool.run("sleep", { ms: 5_500 }, { affinityKey: "a" })).toBe(
+        "null",
+      );
+      expect(await pool.run("threadId", {}, { affinityKey: "a" })).not.toBe(
+        String(threadId),
+      );
+      expect(exits).toEqual([]);
+    },
+  );
+
+  it("reports a worker that cannot be constructed and serves inline while it backs off", async () => {
+    const failures: Array<{ message: string; exit: DbReadWorkerExit }> = [];
+    const pool = open({
+      execArgv: ["--not-a-node-option"],
+      onWorkerExit: (error, exit) =>
+        failures.push({ message: error.message, exit }),
+      size: 1,
+    });
+    expect(await pool.run("threadId", {}, { affinityKey: "a" })).toBe(
+      String(threadId),
+    );
+    pool.post("append", { value: "inline" }, { affinityKey: "a" });
+    expect(
+      JSON.parse(await pool.run("appended", {}, { affinityKey: "a" })),
+    ).toEqual(["inline"]);
+    expect(failures).toEqual([
+      {
+        message: expect.stringMatching(/invalid execArgv/),
+        exit: { retryInMs: 1_000, started: false },
+      },
+    ]);
   });
 
   it("serves tasks inline and reports the exit when its worker cannot start", async () => {
