@@ -1629,3 +1629,77 @@ describe("pooled provider retry integration", () => {
     }
   });
 });
+
+it.each(["unaccepted", "accepted", "cleared"])(
+  "keeps switch history out of queued retries and sends it only when still needed (%s)",
+  async (state) => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment } = seedFailableThread(
+        harness,
+        "host-switch",
+      );
+      const threadId = thread.id;
+      moveThreadStatus(harness.deps, { move: "run.succeeded", threadId });
+      const clear = (switching: boolean) =>
+        seedEvent(harness.deps, {
+          threadId,
+          sequence: getLatestThreadSequence(harness.db, { threadId }) + 1,
+          type: "system/operation",
+          scope: { kind: "thread" },
+          data: {
+            operation: "context_clear",
+            operationId: "reset",
+            status: "completed",
+            message: "Fresh",
+            ...(switching
+              ? {
+                  metadata: {
+                    previousProviderId: "claude-code",
+                    providerId: thread.providerId,
+                  },
+                }
+              : {}),
+          },
+        });
+      clear(true);
+      setThreadExecutionOverride(harness.db, {
+        threadId,
+        modelOverride: "gpt-5",
+        reasoningLevelOverride: "medium",
+      });
+      await sendUserMessage(harness, threadId, "Which one?");
+      const first = lastTurnRequest(harness, threadId);
+      expect(first.input[0]?.text).toContain("Do the thing");
+      const start = await waitForQueuedCommand(
+        harness,
+        ({ command }) =>
+          command.type === "thread.start" && command.threadId === threadId,
+      );
+      await reportQueuedCommandError(harness, start, {
+        errorCode: "provider_timeout",
+        errorMessage: "Transport failed",
+      });
+      if (state === "accepted")
+        seedInputAccepted(harness, {
+          threadId,
+          environmentId: environment.id,
+          requestId: first.requestId,
+        });
+      await scheduleRetry(harness, { threadId, requestId: first.requestId });
+      expect(
+        JSON.stringify(onlyQueuedRow(harness, threadId).content),
+      ).not.toContain("Do the thing");
+      if (state === "cleared") clear(false);
+      await sweepPastResume(harness);
+      const retry = lastTurnRequest(harness, threadId);
+      expect(retry.retryOfRequestId).toBe(first.requestId);
+      expect(retry.input.map((part) => part.text)).toEqual(
+        state === "accepted"
+          ? ["Please continue."]
+          : state === "cleared"
+            ? ["Which one?"]
+            : [first.input[0]?.text, "Which one?"],
+      );
+    });
+  },
+);

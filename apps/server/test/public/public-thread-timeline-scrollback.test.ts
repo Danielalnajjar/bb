@@ -598,3 +598,39 @@ describe.each(["refetch", "push"] as const)(
     });
   },
 );
+
+it("pages back through provider switches but stops at the last ordinary clear", async () => {
+  await withTestHarness(SMALL_WINDOW, async (harness) => {
+    const script = createThreadScript(harness);
+    for (let turn = 1; turn <= 4; turn++) {
+      script.finishedTurn(turn);
+      if (turn === 4) break;
+      script.append("system/operation", threadScope(), {
+        operation: "context_clear",
+        operationId: String(turn),
+        status: "completed",
+        message: "Reset",
+        ...(turn === 1
+          ? {}
+          : {
+              metadata: {
+                previousProviderId: turn === 2 ? "codex" : "claude-code",
+                providerId: turn === 2 ? "claude-code" : "codex",
+              },
+            }),
+      });
+    }
+    const client = await openThread(harness, script.threadId);
+    expect(await walkToStart(harness, client, script.threadId)).toBeGreaterThan(
+      0,
+    );
+    expectUniqueIds(client.loaded.rows);
+    expect(
+      client.loaded.rows.flatMap((row) =>
+        row.kind === "conversation" && row.text.startsWith("User message")
+          ? [row.text]
+          : [],
+      ),
+    ).toEqual(["User message 2", "User message 3", "User message 4"]);
+  });
+});

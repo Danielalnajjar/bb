@@ -1519,6 +1519,7 @@ function buildThreadTimelineInternal(
   const includeNestedRows = options.includeNestedRows ?? false;
   const includeDiagnosticOperations = options.includeDiagnosticOperations;
   const contextBoundarySeq = getLatestCompletedThreadContextClearSequence(db, {
+    scope: "history",
     atOrBeforeSequence: snapshot.maxSeq,
     threadId: thread.id,
   });
@@ -1973,6 +1974,7 @@ function resolveConversationHistorySequenceStart(
   if (options.includeClearedContextHistory) return 0;
   return (
     getLatestCompletedThreadContextClearSequence(db, {
+      scope: "history",
       atOrBeforeSequence: options.maxSeq,
       threadId: thread.id,
     }) ?? 0
