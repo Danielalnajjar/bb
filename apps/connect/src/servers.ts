@@ -3,6 +3,7 @@ import {
   SERVER_CREDENTIAL_CACHE_TTL_MS,
   SERVER_OFFLINE_AFTER_MS,
   ServerCredentialCache,
+  isInteractiveMachineKind,
   isLive,
   server,
   sha256Hex,
@@ -15,6 +16,7 @@ import { openGateDb } from "./connect-db.js";
 import {
   parseCookie,
   verifyMachineCredential,
+  verifyMachineCredentialDetails,
   verifySessionCookieDetails,
 } from "./session.js";
 import {
@@ -198,6 +200,60 @@ export async function handleDisconnectServer(
   return Response.json({ ok: true });
 }
 
+export type DesktopSessionAccountResolution =
+  | { ok: true; account: DesktopSessionAccount }
+  | { ok: false; status: 401 | 403; error: "unauthorized" | "forbidden" };
+
+export async function resolveDesktopSessionAccount(
+  request: Request,
+  secret: string,
+  db: ConnectDb,
+  sessionCookieName: string,
+): Promise<DesktopSessionAccountResolution> {
+  const presented = request.headers.get(MACHINE_CREDENTIAL_HEADER) ?? "";
+  if (presented) {
+    const verifiedMachine = await verifyMachineCredentialDetails(presented, db);
+    if (verifiedMachine) {
+      if (!isInteractiveMachineKind(verifiedMachine.kind)) {
+        return { ok: false, status: 403, error: "forbidden" };
+      }
+      return {
+        ok: true,
+        account: {
+          userId: verifiedMachine.userId,
+          grant: {
+            kind: "machine",
+            credentialHash: await sha256Hex(presented),
+          },
+        },
+      };
+    }
+    const serverUserId = await verifyServerCredential(presented, db);
+    if (serverUserId) {
+      return {
+        ok: true,
+        account: {
+          userId: serverUserId,
+          grant: { kind: "server", credentialHash: await sha256Hex(presented) },
+        },
+      };
+    }
+  }
+
+  const cookie = parseCookie(request.headers.get("cookie"), sessionCookieName);
+  if (!cookie) return { ok: false, status: 401, error: "unauthorized" };
+  const verified = await verifySessionCookieDetails(cookie, secret, db);
+  return verified
+    ? {
+        ok: true,
+        account: {
+          userId: verified.userId,
+          grant: { kind: "session", sessionId: verified.sessionId },
+        },
+      }
+    : { ok: false, status: 401, error: "unauthorized" };
+}
+
 export async function handleCreateDesktopSession(
   request: Request,
   env: Env,
@@ -205,10 +261,18 @@ export async function handleCreateDesktopSession(
   if (request.method !== "POST") {
     return methodNotAllowed("POST");
   }
-  const { account, db, runtime } = await resolveRequestAccount(request, env);
-  if (!account) {
-    return jsonResponse({ error: "unauthorized" }, 401);
+  const { db } = openGateDb(env);
+  const runtime = resolveConnectRuntime(env);
+  const resolved = await resolveDesktopSessionAccount(
+    request,
+    env.BETTER_AUTH_SECRET,
+    db,
+    runtime.sessionCookieName,
+  );
+  if (!resolved.ok) {
+    return jsonResponse({ error: resolved.error }, resolved.status);
   }
+  const { account } = resolved;
   await recordDesktopSessionUse(account.grant, db);
   const cookie = await issueDesktopSessionCookie(account, {
     baseDomain: env.BASE_DOMAIN,

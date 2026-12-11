@@ -147,10 +147,13 @@ export class HostedConnectApi {
     return parsed.data;
   }
 
-  async createMachineCode(signal?: AbortSignal): Promise<MachineCode> {
+  async createMachineCode(
+    signal?: AbortSignal,
+    options?: { kind?: "host" },
+  ): Promise<MachineCode> {
     const result = await this.sendMachineCodeRequest(
       "/api/connect/machine-code",
-      null,
+      options?.kind ? { kind: options.kind } : null,
       signal,
     );
     if (result.status === 409) throw new MachineCodeError("machine_limit");

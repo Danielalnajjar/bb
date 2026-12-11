@@ -105,6 +105,15 @@ export const MAX_PER_ACCOUNT = 500;
 export const MACHINE_KINDS = ["desktop", "mobile", "host"] as const;
 export type MachineKind = (typeof MACHINE_KINDS)[number];
 
+export const INTERACTIVE_MACHINE_KINDS = ["desktop", "mobile"] as const;
+export type InteractiveMachineKind = (typeof INTERACTIVE_MACHINE_KINDS)[number];
+
+export function isInteractiveMachineKind(
+  kind: MachineKind | null | undefined,
+): kind is InteractiveMachineKind {
+  return kind === "desktop" || kind === "mobile";
+}
+
 export const MACHINE_UNUSED_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 
 export const CONNECT_CODE_TTL_MS = 10 * 60 * 1000;

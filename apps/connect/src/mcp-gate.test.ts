@@ -142,6 +142,7 @@ beforeEach(async () => {
   vi.mocked(verifyMachineCredentialDetails).mockResolvedValue({
     machineId: "machine-owner",
     userId: OWNER,
+    kind: "host",
     lastSeenAt: null,
   });
 });

@@ -14,7 +14,8 @@ export function createServerAccessCloud(
   hosted: HostedConnectApi,
 ): ServerAccessCloud {
   return {
-    createMachineCode: (signal) => hosted.createMachineCode(signal),
+    createMachineCode: (signal) =>
+      hosted.createMachineCode(signal, { kind: "host" }),
     lookupMachineCode: (code, signal) => hosted.lookupMachineCode(code, signal),
     revokeMachine: (machineId, signal) =>
       hosted.revokeMachine(machineId, signal),

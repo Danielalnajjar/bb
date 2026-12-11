@@ -5,10 +5,12 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import {
   HOST_NAME_LOOKUP_TIMEOUT_MS,
+  createServerAccessCloud,
   createServerAccessRecheck,
   registerServerAccess,
   type ServerAccessCloud,
 } from "./server-access.js";
+import type { HostedConnectApi } from "./hosted.js";
 
 const SERVER_URL = "https://test.getbb.app";
 const request = {
@@ -554,4 +556,22 @@ it("keeps an unexpired acquisition intent until a late redemption can be ruled o
     expect.any(AbortSignal),
   );
   expect(await host.bb.storage.kv.get(key)).toBeUndefined();
+});
+
+it("requests host-scoped machine codes when creating server access cloud", async () => {
+  const createMachineCode = vi.fn(async () => ({
+    code: "HOST-CODE",
+    expiresAt: Date.now() + 600_000,
+    serverUrl: SERVER_URL,
+  }));
+  const cloud = createServerAccessCloud({
+    createMachineCode,
+    lookupMachineCode: vi.fn(),
+    revokeMachine: vi.fn(),
+  } as unknown as HostedConnectApi);
+  const signal = new AbortController().signal;
+
+  await cloud.createMachineCode(signal);
+
+  expect(createMachineCode).toHaveBeenCalledWith(signal, { kind: "host" });
 });

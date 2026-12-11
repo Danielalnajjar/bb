@@ -1,7 +1,8 @@
-import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
 import {
   CONNECT_SESSION_EXPIRES_IN_SECONDS,
   CONNECT_SESSION_UPDATE_AGE_SECONDS,
+  INTERACTIVE_MACHINE_KINDS,
   machine,
   server,
   session,
@@ -68,6 +69,7 @@ export async function recordDesktopSessionUse(
       and(
         eq(machine.credentialHash, grant.credentialHash),
         isNull(machine.revokedAt),
+        inArray(machine.kind, [...INTERACTIVE_MACHINE_KINDS]),
         or(
           isNull(machine.lastSeenAt),
           lt(machine.lastSeenAt, new Date(now - DESKTOP_SESSION_USE_WRITE_MS)),
@@ -233,6 +235,7 @@ async function lookupGrantOwner(
             and(
               eq(machine.credentialHash, grant.credentialHash),
               isNull(machine.revokedAt),
+              inArray(machine.kind, [...INTERACTIVE_MACHINE_KINDS]),
             ),
           )
           .limit(1),

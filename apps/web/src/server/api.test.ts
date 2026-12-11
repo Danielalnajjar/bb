@@ -781,6 +781,60 @@ describe("server-authenticated machine-code round trip", () => {
       createMachineCodeForServerCredential(deps, "bbcred_bogus"),
     ).resolves.toEqual({ error: "unauthorized", status: 401 });
   });
+
+  it("binds host-pair machine codes to kind=host and rejects interactive kinds", async () => {
+    await seedUser("u1");
+    await claimHandle(deps, "u1", "sawyer");
+    const serverCredential = "bbcred_host_pair_server";
+    await db
+      .update(server)
+      .set({
+        credentialHash: await sha256Hex(serverCredential),
+        revokedAt: null,
+      })
+      .where(eq(server.subdomain, "sawyer"));
+
+    const minted = await createMachineCodeForServerCredential(
+      deps,
+      serverCredential,
+      { kind: "host" },
+    );
+    if ("status" in minted) throw new Error(minted.error);
+
+    expect(
+      await lookupMachineCodeForServerCredential(
+        deps,
+        serverCredential,
+        minted.code,
+      ),
+    ).toEqual({ consumed: false, machineId: null });
+
+    for (const kind of ["desktop", "mobile"] as const) {
+      await expect(
+        redeemMachineCode(deps, minted.code, { name: "attacker", kind }),
+      ).resolves.toEqual({ error: "kind-not-allowed", status: 403 });
+    }
+
+    const redeemed = await redeemMachineCode(deps, minted.code, {
+      name: "worker-box",
+      kind: null,
+    });
+    if ("error" in redeemed) throw new Error(redeemed.error);
+    expect(
+      await lookupMachineCodeForServerCredential(
+        deps,
+        serverCredential,
+        minted.code,
+      ),
+    ).toEqual({ consumed: true, machineId: redeemed.machineId });
+    expect((await getAccountState(deps, "u1")).machines).toEqual([
+      expect.objectContaining({
+        id: redeemed.machineId,
+        name: "worker-box",
+        kind: "host",
+      }),
+    ]);
+  });
 });
 
 describe("dashboard machine recovery", () => {

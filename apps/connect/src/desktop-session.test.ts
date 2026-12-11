@@ -3,15 +3,25 @@ import {
   type TestConnectDb,
   createTestConnectDb,
 } from "@bb/connect-db-pg/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   machine,
   type ConnectDb,
+  type MachineKind,
   server,
   session,
   sha256Hex,
   user,
 } from "@bb/connect-db";
+
+const holder = vi.hoisted(() => ({ db: null as ConnectDb | null }));
+
+vi.mock("./connect-db.js", () => ({
+  openGateDb: () => ({
+    db: holder.db,
+    close: async () => {},
+  }),
+}));
 
 import {
   DESKTOP_SESSION_TTL_MS,
@@ -21,8 +31,13 @@ import {
   verifyDesktopSessionCookie,
   type DesktopSessionAccount,
 } from "./desktop-session.js";
-import { resolveAccount, revokeServerCredential } from "./servers.js";
+import {
+  resolveAccount,
+  resolveDesktopSessionAccount,
+  revokeServerCredential,
+} from "./servers.js";
 import { SECURE_SESSION_COOKIE } from "./cloud-dev.js";
+import worker from "./worker.js";
 
 const SECRET = "test-secret";
 const HOUR_MS = 60 * 60 * 1000;
@@ -34,9 +49,11 @@ let db: ConnectDb;
 beforeEach(async () => {
   database = await createTestConnectDb();
   db = database.db;
+  holder.db = db;
 });
 
 afterEach(async () => {
+  holder.db = null;
   await database.close();
 });
 
@@ -51,16 +68,21 @@ async function seedUser(id: string): Promise<void> {
   });
 }
 
-async function seedMachine(userId: string): Promise<DesktopSessionAccount> {
+async function seedMachine(
+  userId: string,
+  kind: MachineKind | null = "desktop",
+): Promise<DesktopSessionAccount & { credential: string }> {
   await seedUser(userId);
-  const credentialHash = await sha256Hex(`bbcm_${crypto.randomUUID()}`);
+  const credential = `bbcm_${crypto.randomUUID()}`;
+  const credentialHash = await sha256Hex(credential);
   await db.insert(machine).values({
     id: `machine-${userId}`,
     userId,
+    kind,
     credentialHash,
     createdAt: new Date(0),
   });
-  return { userId, grant: { kind: "machine", credentialHash } };
+  return { credential, userId, grant: { kind: "machine", credentialHash } };
 }
 
 async function signedSessionCookie(token: string): Promise<string> {
@@ -332,5 +354,229 @@ describe("desktop session cookie", () => {
     await expect(
       verifyDesktopSessionCookie(overlong, SECRET, db, issuedAt),
     ).resolves.toBeNull();
+  });
+
+  it.each(["desktop", "mobile"] as const)(
+    "allows %s machines to resolve desktop session accounts and verify cookies",
+    async (kind) => {
+      const account = await seedMachine(`acct-${kind}`, kind);
+      const resolved = await resolveDesktopSessionAccount(
+        new Request("https://sawyer.getbb.app/api/connect/desktop-session", {
+          method: "POST",
+          headers: { "x-bb-connect-machine": account.credential },
+        }),
+        SECRET,
+        db,
+        SECURE_SESSION_COOKIE,
+      );
+      expect(resolved).toEqual({
+        ok: true,
+        account: { userId: account.userId, grant: account.grant },
+      });
+
+      const mintedAt = Date.now();
+      const value = await createDesktopSessionCookie(
+        account,
+        SECRET,
+        mintedAt + DESKTOP_SESSION_TTL_MS,
+      );
+      await expect(
+        verifyDesktopSessionCookie(value, SECRET, db, mintedAt),
+      ).resolves.toMatchObject({ userId: account.userId });
+    },
+  );
+
+  it.each(["host", null] as const)(
+    "rejects %s machines from minting or verifying desktop session cookies",
+    async (kind) => {
+      const account = await seedMachine(`acct-${kind ?? "null"}`, kind);
+      const resolved = await resolveDesktopSessionAccount(
+        new Request("https://sawyer.getbb.app/api/connect/desktop-session", {
+          method: "POST",
+          headers: { "x-bb-connect-machine": account.credential },
+        }),
+        SECRET,
+        db,
+        SECURE_SESSION_COOKIE,
+      );
+      expect(resolved).toEqual({
+        ok: false,
+        status: 403,
+        error: "forbidden",
+      });
+
+      const mintedAt = Date.now();
+      const preExistingCookie = await createDesktopSessionCookie(
+        account,
+        SECRET,
+        mintedAt + DESKTOP_SESSION_TTL_MS,
+      );
+      await expect(
+        verifyDesktopSessionCookie(preExistingCookie, SECRET, db, mintedAt),
+      ).resolves.toBeNull();
+    },
+  );
+
+  it("blocks host privilege escalation through worker.fetch while keeping interactive desktop/mobile and GET /api/connect/servers working", async () => {
+    await seedUser("acct-e2e");
+    await db.insert(server).values({
+      id: "srv-verifybox",
+      userId: "acct-e2e",
+      name: "verifybox",
+      subdomain: "verifybox",
+      credentialHash: await sha256Hex("bbcred_verifybox"),
+      lastSeenAt: new Date(),
+      createdAt: new Date(0),
+    });
+
+    const hostCredential = `bbcm_${crypto.randomUUID()}`;
+    const hostHash = await sha256Hex(hostCredential);
+    const desktopCredential = `bbcm_${crypto.randomUUID()}`;
+    const mobileCredential = `bbcm_${crypto.randomUUID()}`;
+    const nullCredential = `bbcm_${crypto.randomUUID()}`;
+
+    await db.insert(machine).values([
+      {
+        id: "machine-e2e-host",
+        userId: "acct-e2e",
+        kind: "host",
+        credentialHash: hostHash,
+        createdAt: new Date(0),
+      },
+      {
+        id: "machine-e2e-desktop",
+        userId: "acct-e2e",
+        kind: "desktop",
+        credentialHash: await sha256Hex(desktopCredential),
+        createdAt: new Date(0),
+      },
+      {
+        id: "machine-e2e-mobile",
+        userId: "acct-e2e",
+        kind: "mobile",
+        credentialHash: await sha256Hex(mobileCredential),
+        createdAt: new Date(0),
+      },
+      {
+        id: "machine-e2e-null",
+        userId: "acct-e2e",
+        kind: null,
+        credentialHash: await sha256Hex(nullCredential),
+        createdAt: new Date(0),
+      },
+    ]);
+
+    const captured: Request[] = [];
+    const env = {
+      TUNNEL_DO: {
+        idFromName: (name: string) => ({ name }),
+        get: () => ({
+          fetch: (req: Request) => {
+            if (new URL(req.url).pathname === "/__control/status") {
+              return Promise.resolve(Response.json({ connected: true }));
+            }
+            captured.push(req);
+            return Promise.resolve(new Response("origin"));
+          },
+        }),
+      },
+      HYPERDRIVE: {} as Hyperdrive,
+      BASE_DOMAIN: "getbb.app",
+      BETTER_AUTH_SECRET: SECRET,
+      GATE_EVENTS: { writeDataPoint: vi.fn() },
+    };
+    const ctx = {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+
+    const baselineRes = await worker.fetch(
+      new Request("https://verifybox.getbb.app/api/v1/hosts/join-codes", {
+        method: "POST",
+        headers: {
+          host: "verifybox.getbb.app",
+          "x-bb-connect-machine": hostCredential,
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(baselineRes.status).toBe(403);
+
+    const hostMintRes = await worker.fetch(
+      new Request("https://verifybox.getbb.app/api/connect/desktop-session", {
+        method: "POST",
+        headers: {
+          host: "verifybox.getbb.app",
+          "x-bb-connect-machine": hostCredential,
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(hostMintRes.status).toBe(403);
+
+    const nullMintRes = await worker.fetch(
+      new Request("https://verifybox.getbb.app/api/connect/desktop-session", {
+        method: "POST",
+        headers: {
+          host: "verifybox.getbb.app",
+          "x-bb-connect-machine": nullCredential,
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(nullMintRes.status).toBe(403);
+
+    const preExistingHostCookie = await createDesktopSessionCookie(
+      {
+        userId: "acct-e2e",
+        grant: { kind: "machine", credentialHash: hostHash },
+      },
+      SECRET,
+      Date.now() + DESKTOP_SESSION_TTL_MS,
+    );
+    const replayRes = await worker.fetch(
+      new Request("https://verifybox.getbb.app/api/v1/hosts/join-codes", {
+        method: "POST",
+        headers: {
+          host: "verifybox.getbb.app",
+          cookie: `__Secure-bb-connect.desktop_session=${preExistingHostCookie}`,
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(replayRes.status).toBe(401);
+    expect(captured).toHaveLength(0);
+
+    for (const interactiveCredential of [desktopCredential, mobileCredential]) {
+      const mintRes = await worker.fetch(
+        new Request("https://verifybox.getbb.app/api/connect/desktop-session", {
+          method: "POST",
+          headers: {
+            host: "verifybox.getbb.app",
+            "x-bb-connect-machine": interactiveCredential,
+          },
+        }),
+        env as never,
+        ctx,
+      );
+      expect(mintRes.status).toBe(200);
+    }
+
+    const listServersRes = await worker.fetch(
+      new Request("https://verifybox.getbb.app/api/connect/servers", {
+        method: "GET",
+        headers: {
+          host: "verifybox.getbb.app",
+          "x-bb-connect-machine": hostCredential,
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(listServersRes.status).toBe(200);
   });
 });

@@ -945,6 +945,7 @@ describe("machine credential presence", () => {
     ).resolves.toEqual({
       machineId: "machine-presence",
       userId: "acct-machine",
+      kind: null,
       lastSeenAt: null,
     });
     expect(await markMachineSeen(presence, db, 10_000)).toBe(true);
@@ -1052,6 +1053,7 @@ describe("machine credential cache", () => {
     expect(verified).toEqual({
       machineId: "machine-repeat",
       userId: "acct-machine-repeat",
+      kind: null,
       lastSeenAt: null,
     });
   });
@@ -1066,6 +1068,7 @@ describe("machine credential cache", () => {
     ).resolves.toEqual({
       machineId: "machine-stalled",
       userId: "acct-machine-stalled",
+      kind: null,
       lastSeenAt: null,
     });
   });
@@ -1090,6 +1093,7 @@ describe("machine credential cache", () => {
     expect(await verifyMachineCredentialDetails(credential, db)).toEqual({
       machineId: "machine-revoked",
       userId: "acct-machine-revoked",
+      kind: null,
       lastSeenAt: null,
     });
 
@@ -1125,8 +1129,47 @@ describe("machine credential cache", () => {
     ).resolves.toEqual({
       machineId: "machine-flaky",
       userId: "acct-machine-flaky",
+      kind: null,
       lastSeenAt: null,
     });
     expect(flaky.counts.select).toBe(2);
+  });
+
+  it("loads and caches machine kind", async () => {
+    const credential = `bbcm_${crypto.randomUUID()}`;
+    await db.insert(user).values({
+      id: "acct-machine-kind",
+      name: "acct-machine-kind",
+      email: "acct-machine-kind@example.com",
+      emailVerified: true,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    });
+    await db.insert(machine).values({
+      id: "machine-kind",
+      userId: "acct-machine-kind",
+      kind: "host",
+      credentialHash: await sha256Hex(credential),
+      createdAt: new Date(0),
+    });
+    const counted = countingDb(db);
+
+    await expect(
+      verifyMachineCredentialDetails(credential, counted.db),
+    ).resolves.toEqual({
+      machineId: "machine-kind",
+      userId: "acct-machine-kind",
+      kind: "host",
+      lastSeenAt: null,
+    });
+    await expect(
+      verifyMachineCredentialDetails(credential, counted.db),
+    ).resolves.toEqual({
+      machineId: "machine-kind",
+      userId: "acct-machine-kind",
+      kind: "host",
+      lastSeenAt: null,
+    });
+    expect(counted.counts.select).toBe(1);
   });
 });

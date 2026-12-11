@@ -373,6 +373,61 @@ describe("POST /api/connect/desktop-session", () => {
     expect(mockHandleCreateDesktopSession).toHaveBeenCalledTimes(1);
     expect(captured).toHaveLength(0);
   });
+
+  it("propagates 403 when a non-interactive machine credential attempts to mint a desktop session and never forwards x-bb-gate-auth: session", async () => {
+    mockResolveLabel.mockResolvedValue(resolvedServer());
+    mockHandleCreateDesktopSession.mockResolvedValue(
+      Response.json({ error: "forbidden" }, { status: 403 }),
+    );
+    mockVerifyMachine.mockResolvedValue({
+      machineId: "machine-host",
+      userId: OWNER,
+      kind: "host",
+      lastSeenAt: null,
+    });
+    mockVerifyDesktopSession.mockResolvedValue(null);
+    mockParseCookie.mockImplementation((header, name) =>
+      name === "__Secure-bb-connect.desktop_session" &&
+      header?.includes("forged-host-cookie")
+        ? "forged-host-cookie"
+        : null,
+    );
+
+    const { env, ctx, captured } = makeEnv(() => new Response("origin"));
+
+    const baselineRes = await worker.fetch(
+      visitorRequest("sawyer.getbb.app", "/api/v1/hosts/join-codes", {
+        method: "POST",
+        headers: { "x-bb-connect-machine": "host-cred" },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(baselineRes.status).toBe(403);
+
+    const mintRes = await worker.fetch(
+      visitorRequest("sawyer.getbb.app", "/api/connect/desktop-session", {
+        method: "POST",
+        headers: { "x-bb-connect-machine": "host-cred" },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(mintRes.status).toBe(403);
+
+    const replayRes = await worker.fetch(
+      visitorRequest("sawyer.getbb.app", "/api/v1/hosts/join-codes", {
+        method: "POST",
+        headers: {
+          cookie: "__Secure-bb-connect.desktop_session=forged-host-cookie",
+        },
+      }),
+      env as never,
+      ctx,
+    );
+    expect(replayRes.status).toBe(401);
+    expect(captured).toHaveLength(0);
+  });
 });
 
 describe("POST /api/connect/disconnect", () => {
@@ -580,6 +635,7 @@ describe("machine gate auth", () => {
     mockVerifyMachine.mockResolvedValueOnce(null).mockResolvedValueOnce({
       machineId: "machine-other",
       userId: OTHER,
+      kind: "host",
       lastSeenAt: null,
     });
     const bogus = await worker.fetch(
@@ -605,6 +661,7 @@ describe("machine gate auth", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
     const { env, ctx, captured } = makeEnv(
@@ -689,11 +746,13 @@ describe("machine gate auth", () => {
       .mockResolvedValueOnce({
         machineId: "machine-other",
         userId: OTHER,
+        kind: "host",
         lastSeenAt: null,
       })
       .mockResolvedValue({
         machineId: "machine-owner",
         userId: OWNER,
+        kind: "host",
         lastSeenAt: null,
       });
     const { env, ctx, captured } = makeEnv(() =>
@@ -760,6 +819,7 @@ describe("machine gate auth", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
     const { env, ctx, captured } = makeEnv(() => new Response("origin"));
@@ -779,6 +839,7 @@ describe("machine gate auth", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
     const { env, ctx, captured } = makeEnv(() => new Response("origin"));
@@ -860,6 +921,7 @@ describe("gate replays through a tunnel object restart", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
   });
@@ -1042,6 +1104,7 @@ describe("gate request deadline", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
   });
@@ -2186,6 +2249,7 @@ describe("gate worker share hosts", () => {
     mockVerifyMachine.mockResolvedValue({
       machineId: "machine-owner",
       userId: OWNER,
+      kind: "host",
       lastSeenAt: null,
     });
     const { env, ctx, captured } = makeEnv(() => new Response("ok"));

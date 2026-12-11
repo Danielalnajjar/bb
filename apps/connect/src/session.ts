@@ -3,6 +3,7 @@ import {
   CONNECT_SESSION_EXPIRES_IN_SECONDS,
   CONNECT_SESSION_UPDATE_AGE_SECONDS,
   type ConnectDb,
+  type MachineKind,
   labelClaim,
   machine,
   machineRoutingKey,
@@ -498,6 +499,7 @@ export async function verifyMachineCredential(
 interface VerifiedMachine {
   machineId: string;
   userId: string;
+  kind: MachineKind | null;
   lastSeenAt: Date | null;
 }
 
@@ -530,6 +532,7 @@ async function lookupMachineCredential(
       .select({
         machineId: machine.id,
         userId: machine.userId,
+        kind: machine.kind,
         lastSeenAt: machine.lastSeenAt,
       })
       .from(machine)

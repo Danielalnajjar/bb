@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import {
   CONNECT_CODE_TTL_MS,
   MACHINE_UNUSED_AFTER_MS,
@@ -90,6 +90,9 @@ async function findServerByCredential(
     : undefined;
 }
 
+const MACHINE_PAIR_PURPOSES = ["machine-pair", "host-pair"] as const;
+type MachinePairPurpose = (typeof MACHINE_PAIR_PURPOSES)[number];
+
 async function insertConnectCode(
   db: ConnectDb,
   {
@@ -99,7 +102,7 @@ async function insertConnectCode(
   }: {
     userId: string;
     serverId: string;
-    purpose: "server-pair" | "machine-pair";
+    purpose: "server-pair" | MachinePairPurpose;
   },
 ): Promise<string> {
   const code = generateConnectCode();
@@ -690,6 +693,7 @@ async function createMachineCode(
   deps: Deps,
   userId: string,
   serverId?: string,
+  options?: { kind?: MachineKind },
 ): Promise<
   { code: string; expiresInMs: number; serverUrl: string } | { error: string }
 > {
@@ -704,10 +708,12 @@ async function createMachineCode(
     return { error: "machine-limit" };
   }
 
+  const purpose: MachinePairPurpose =
+    options?.kind === "host" ? "host-pair" : "machine-pair";
   const code = await insertConnectCode(db, {
     userId,
     serverId: srv.id,
-    purpose: "machine-pair",
+    purpose,
   });
   return {
     code,
@@ -719,13 +725,14 @@ async function createMachineCode(
 export async function createMachineCodeForServerCredential(
   deps: Deps,
   credential: string,
+  options?: { kind?: MachineKind },
 ): Promise<
   | { code: string; expiresInMs: number; serverUrl: string }
   | { error: string; status: number }
 > {
   const srv = await findServerByCredential(deps.db, credential);
   if (!srv) return { error: "unauthorized", status: 401 };
-  const result = await createMachineCode(deps, srv.userId, srv.id);
+  const result = await createMachineCode(deps, srv.userId, srv.id, options);
   if ("error" in result) {
     return {
       error: result.error,
@@ -908,7 +915,7 @@ export async function lookupMachineCodeForServerCredential(
           eq(connectCode.code, code.trim().toUpperCase()),
           eq(connectCode.serverId, srv.id),
           eq(connectCode.userId, srv.userId),
-          eq(connectCode.purpose, "machine-pair"),
+          inArray(connectCode.purpose, [...MACHINE_PAIR_PURPOSES]),
         ),
       )
       .limit(1),
@@ -954,12 +961,23 @@ export async function redeemMachineCode(
       .where(eq(connectCode.code, normalized))
       .limit(1),
   );
-  if (!row || row.purpose !== "machine-pair" || row.userId === null)
+  if (
+    !row ||
+    (row.purpose !== "machine-pair" && row.purpose !== "host-pair") ||
+    row.userId === null
+  )
     return { error: "invalid-code", status: 404 };
   const ownerId = row.userId;
   if (row.consumedAt != null) return { error: "already-used", status: 409 };
   if (row.expiresAt.getTime() < Date.now())
     return { error: "expired", status: 410 };
+  if (
+    row.purpose === "host-pair" &&
+    device.kind !== null &&
+    device.kind !== "host"
+  ) {
+    return { error: "kind-not-allowed", status: 403 };
+  }
 
   if (!(await hasMachineCapacity(db, ownerId))) {
     return { error: "machine-limit", status: 409 };
@@ -970,10 +988,12 @@ export async function redeemMachineCode(
 
   const credential = generateToken("bbcm_");
   const machineId = await machineIdForCode(ownerId, normalized);
+  const resolvedKind: MachineKind | null =
+    row.purpose === "host-pair" ? "host" : device.kind;
   await db.insert(machine).values({
     id: machineId,
     name: device.name,
-    kind: device.kind,
+    kind: resolvedKind,
     userId: ownerId,
     credentialHash: await sha256Hex(credential),
     createdAt: new Date(),
