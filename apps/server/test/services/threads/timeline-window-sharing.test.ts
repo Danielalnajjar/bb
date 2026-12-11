@@ -9,10 +9,8 @@ import {
   type TimelinePaginationCursor,
   type TimelineRow,
 } from "@bb/server-contract";
-import {
-  createThreadTimelineWindows,
-  type ThreadTimelineWindowRequest,
-} from "../../../src/services/threads/thread-timeline-windows.js";
+import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
+import { createTestThreadTimelineWindows } from "../../helpers/thread-timeline-windows.js";
 import type { ThreadTimelineBuildProfile } from "../../../src/services/threads/timeline.js";
 import { clearTimelineOrderingContextCache } from "../../../src/services/threads/timeline-context-order.js";
 import { seedEvent, seedThreadFixture } from "../../helpers/seed.js";
@@ -87,15 +85,15 @@ function stagesOfLastBuild(): Set<string> {
   return new Set(profile.stageTimings.map((timing) => timing.stage));
 }
 
-function freshRead(
+async function freshRead(
   harness: TestAppHarness,
   threadId: string,
   request: ThreadTimelineWindowRequest,
-): ThreadTimelineResponse {
+): Promise<ThreadTimelineResponse> {
   clearCrossBuildTimelineCaches(harness.deps.db);
   clearTimelineOrderingContextCache(harness.deps.db);
   return full(
-    createThreadTimelineWindows(harness.deps).read(
+    await createTestThreadTimelineWindows(harness.deps).read(
       requireThread(harness, threadId),
       request,
       undefined,
@@ -254,8 +252,8 @@ describe("timeline window caches", () => {
         sequences: [1, 3],
         threadId: thread.id,
       });
-      const windows = createThreadTimelineWindows(harness.deps);
-      const before = full(windows.read(thread, desktop, undefined));
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      const before = full(await windows.read(thread, desktop, undefined));
       expect(JSON.stringify(before.rows)).not.toContain("message 2");
 
       seedUserMessages(harness, {
@@ -263,10 +261,10 @@ describe("timeline window caches", () => {
         sequences: [2],
         threadId: thread.id,
       });
-      const after = full(windows.read(thread, desktop, undefined));
+      const after = full(await windows.read(thread, desktop, undefined));
       expect(after.maxSeq).toBe(before.maxSeq);
       expect(JSON.stringify(after.rows)).toContain("message 2");
-      expect(after).toEqual(freshRead(harness, thread.id, desktop));
+      expect(after).toEqual(await freshRead(harness, thread.id, desktop));
     });
   });
 
@@ -282,13 +280,13 @@ describe("timeline window caches", () => {
           sequences: [1, 2, 4, 5, 6, 7, 8],
           threadId: thread.id,
         });
-        const windows = createThreadTimelineWindows(harness.deps);
+        const windows = createTestThreadTimelineWindows(harness.deps);
         const cursors: TimelinePaginationCursor[] = [];
-        let page = full(windows.read(thread, desktop, undefined));
+        let page = full(await windows.read(thread, desktop, undefined));
         while (page.timelinePage.olderCursor !== null) {
           cursors.push(page.timelinePage.olderCursor);
           page = full(
-            windows.read(
+            await windows.read(
               thread,
               olderPageRequest(page.timelinePage.olderCursor),
               undefined,
@@ -296,8 +294,12 @@ describe("timeline window caches", () => {
           );
         }
         expect(cursors.length).toBeGreaterThan(1);
-        const olderPages = cursors.map((cursor) =>
-          full(windows.read(thread, olderPageRequest(cursor), undefined)),
+        const olderPages = await Promise.all(
+          cursors.map(async (cursor) =>
+            full(
+              await windows.read(thread, olderPageRequest(cursor), undefined),
+            ),
+          ),
         );
 
         seedUserMessages(harness, {
@@ -306,10 +308,14 @@ describe("timeline window caches", () => {
           threadId: thread.id,
         });
         const grown = requireThread(harness, thread.id);
-        full(windows.read(grown, desktop, undefined));
+        full(await windows.read(grown, desktop, undefined));
         const buildsBeforeOlderReads = builds.profiles.length;
-        const afterAppend = cursors.map((cursor) =>
-          full(windows.read(grown, olderPageRequest(cursor), undefined)),
+        const afterAppend = await Promise.all(
+          cursors.map(async (cursor) =>
+            full(
+              await windows.read(grown, olderPageRequest(cursor), undefined),
+            ),
+          ),
         );
         expect(builds.profiles.length).toBe(buildsBeforeOlderReads);
         expect(afterAppend).toEqual(olderPages);
@@ -319,17 +325,23 @@ describe("timeline window caches", () => {
           sequences: [3],
           threadId: thread.id,
         });
-        const afterRewrite = cursors.map((cursor) =>
-          full(windows.read(grown, olderPageRequest(cursor), undefined)),
+        const afterRewrite = await Promise.all(
+          cursors.map(async (cursor) =>
+            full(
+              await windows.read(grown, olderPageRequest(cursor), undefined),
+            ),
+          ),
         );
         expect(builds.profiles.length).toBe(
           buildsBeforeOlderReads + cursors.length,
         );
-        expect(afterRewrite).toEqual(
-          cursors.map((cursor) =>
-            freshRead(harness, thread.id, olderPageRequest(cursor)),
-          ),
-        );
+        const freshOlderPages: ThreadTimelineResponse[] = [];
+        for (const cursor of cursors) {
+          freshOlderPages.push(
+            await freshRead(harness, thread.id, olderPageRequest(cursor)),
+          );
+        }
+        expect(afterRewrite).toEqual(freshOlderPages);
       },
     );
   });
@@ -353,14 +365,14 @@ describe("timeline window caches", () => {
           turnId: `turn-${turn}`,
         });
       }
-      const windows = createThreadTimelineWindows(harness.deps);
-      full(windows.read(thread, desktop, undefined));
-      const phoneWindow = full(windows.read(thread, phone, undefined));
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      full(await windows.read(thread, desktop, undefined));
+      const phoneWindow = full(await windows.read(thread, phone, undefined));
       const phoneStages = stagesOfLastBuild();
       expect(phoneStages.has("group-context-query")).toBe(false);
       expect(phoneStages.has("thread-view-projection")).toBe(false);
       expect(phoneStages.has("thread-view-rows")).toBe(false);
-      expect(phoneWindow).toEqual(freshRead(harness, thread.id, phone));
+      expect(phoneWindow).toEqual(await freshRead(harness, thread.id, phone));
 
       seedTurn(harness, {
         environmentId: environment.id,
@@ -369,11 +381,13 @@ describe("timeline window caches", () => {
         turnId: "turn-4",
       });
       const grown = requireThread(harness, thread.id);
-      const desktopAfter = full(windows.read(grown, desktop, undefined));
-      const phoneAfter = full(windows.read(grown, phone, undefined));
+      const desktopAfter = full(await windows.read(grown, desktop, undefined));
+      const phoneAfter = full(await windows.read(grown, phone, undefined));
       expect(stagesOfLastBuild().has("thread-view-rows")).toBe(false);
-      expect(desktopAfter).toEqual(freshRead(harness, thread.id, desktop));
-      expect(phoneAfter).toEqual(freshRead(harness, thread.id, phone));
+      expect(desktopAfter).toEqual(
+        await freshRead(harness, thread.id, desktop),
+      );
+      expect(phoneAfter).toEqual(await freshRead(harness, thread.id, phone));
     });
   });
 
@@ -393,20 +407,22 @@ describe("timeline window caches", () => {
         threadId: thread.id,
         turnId: "turn-1",
       });
-      const windows = createThreadTimelineWindows(harness.deps);
-      full(windows.read(thread, desktop, undefined));
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      full(await windows.read(thread, desktop, undefined));
       const rowShape = (request: ThreadTimelineWindowRequest) =>
         `${request.includeNestedRows}:${request.deferContent}`;
       const materializedShapes = new Set([rowShape(desktop)]);
       for (const [name, request] of Object.entries(variants)) {
-        const response = full(windows.read(thread, request, undefined));
+        const response = full(await windows.read(thread, request, undefined));
         const stages = stagesOfLastBuild();
         expect(stages.has("thread-view-projection"), name).toBe(false);
         expect(stages.has("thread-view-rows"), name).toBe(
           !materializedShapes.has(rowShape(request)),
         );
         materializedShapes.add(rowShape(request));
-        expect(response, name).toEqual(freshRead(harness, thread.id, request));
+        expect(response, name).toEqual(
+          await freshRead(harness, thread.id, request),
+        );
       }
     });
   });
@@ -433,13 +449,17 @@ describe("timeline window caches", () => {
         threadId: thread.id,
         turnId: "turn-1",
       });
-      const windows = createThreadTimelineWindows(harness.deps);
-      const app = full(windows.read(thread, desktop, undefined));
-      const cliLog = full(windows.read(thread, variants.cliLog!, undefined));
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      const app = full(await windows.read(thread, desktop, undefined));
+      const cliLog = full(
+        await windows.read(thread, variants.cliLog!, undefined),
+      );
       expect(stagesOfLastBuild().has("thread-view-projection")).toBe(false);
       expect(delegationChildRows(app)).toEqual([null]);
       expect(delegationChildRows(cliLog)).toEqual([1]);
-      expect(cliLog).toEqual(freshRead(harness, thread.id, variants.cliLog!));
+      expect(cliLog).toEqual(
+        await freshRead(harness, thread.id, variants.cliLog!),
+      );
     });
   });
 
@@ -451,13 +471,13 @@ describe("timeline window caches", () => {
         sequences: [1],
         threadId: thread.id,
       });
-      const windows = createThreadTimelineWindows(harness.deps);
-      windows.read(thread, desktop, undefined);
+      const windows = createTestThreadTimelineWindows(harness.deps);
+      await windows.read(thread, desktop, undefined);
       const cachedBuilds = builds.profiles.length;
-      windows.read(thread, desktop, undefined);
+      await windows.read(thread, desktop, undefined);
       expect(builds.profiles.length).toBe(cachedBuilds);
       harness.deps.hub.notifyThread(thread.id, ["thread-deleted"]);
-      windows.read(thread, desktop, undefined);
+      await windows.read(thread, desktop, undefined);
       expect(builds.profiles.length).toBe(cachedBuilds + 1);
     });
   });

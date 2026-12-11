@@ -750,18 +750,32 @@ export class NotificationHub implements DbNotifier {
     subscribers: readonly ThreadTimelineSubscriber[],
     signal: ThreadTimelineSignal,
   ): number {
+    return this.sendSerializedThreadTimelineSignal(subscribers, {
+      payload: JSON.stringify(signal),
+      tag: signal.timeline.tag,
+      target: signal.target,
+    });
+  }
+
+  sendSerializedThreadTimelineSignal(
+    subscribers: readonly ThreadTimelineSubscriber[],
+    signal: {
+      payload: string;
+      tag: string;
+      target: ThreadTimelineSubscriptionTarget;
+    },
+  ): number {
     const key = subscriptionKey(signal.target);
-    const payload = JSON.stringify(signal);
     for (const { baseline, socket } of subscribers) {
       if (baseline.kind !== "legacy") {
-        this.timelineTagsBySocket.get(socket)?.set(key, signal.timeline.tag);
+        this.timelineTagsBySocket.get(socket)?.set(key, signal.tag);
       }
     }
     this.notifyClientsByKeySet(
       subscribers.map(({ socket }) => socket),
-      payload,
+      signal.payload,
     );
-    return payload.length;
+    return signal.payload.length;
   }
 
   recordDaemonSessionPlatform(sessionId: string, platform: HostPlatform): void {
@@ -880,6 +894,14 @@ export class NotificationHub implements DbNotifier {
       return null;
     }
     return this.daemonSessions.get(sessionId)?.connectedAt ?? null;
+  }
+
+  listDaemonSessionIdsByHost(): Record<string, string> {
+    return Object.fromEntries(
+      [...this.daemonSessionIdsByHost].filter(([, sessionId]) =>
+        this.daemonSessions.has(sessionId),
+      ),
+    );
   }
 
   getDaemonSessionIdForHost(hostId: string): string | null {

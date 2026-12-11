@@ -11,10 +11,11 @@ import {
 } from "@bb/server-contract";
 import { validatePluginProviderDeclaration } from "@get-bb/plugin-sdk/internal/host-policy";
 import { buildPluginProviderRegistration } from "../../../src/services/providers/plugin-provider-registration.js";
+import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
 import {
-  createThreadTimelineWindows,
-  type ThreadTimelineWindowRequest,
-} from "../../../src/services/threads/thread-timeline-windows.js";
+  createTestThreadTimelineWindows,
+  type TestThreadTimelineWindows,
+} from "../../helpers/thread-timeline-windows.js";
 import { seedEvent, seedThreadFixture } from "../../helpers/seed.js";
 import {
   withTestHarness,
@@ -38,14 +39,14 @@ function full(response: ThreadTimelineReadResponse): ThreadTimelineResponse {
   return response;
 }
 
-function readLatest(
+async function readLatest(
   harness: TestAppHarness,
-  windows: ReturnType<typeof createThreadTimelineWindows>,
+  windows: TestThreadTimelineWindows,
   threadId: string,
-): ThreadTimelineResponse {
+): Promise<ThreadTimelineResponse> {
   const thread = getThread(harness.deps.db, threadId);
   if (thread === null) throw new Error(`missing thread ${threadId}`);
-  return full(windows.read(thread, desktop, undefined));
+  return full(await windows.read(thread, desktop, undefined));
 }
 
 function commandAvailability(
@@ -156,19 +157,19 @@ describe("timeline window cache inputs", () => {
           },
         },
       });
-      const windows = createThreadTimelineWindows(harness.deps);
+      const windows = createTestThreadTimelineWindows(harness.deps);
 
-      const before = readLatest(harness, windows, thread.id);
+      const before = await readLatest(harness, windows, thread.id);
       expect(commandAvailability(before.rows, "cmd-retained")).toBe(
         "available",
       );
-      expect(readLatest(harness, windows, thread.id)).toBe(before);
+      expect(await readLatest(harness, windows, thread.id)).toEqual(before);
 
       const now = vi.spyOn(Date, "now").mockReturnValue(truncatedAt);
       try {
         expect(
           commandAvailability(
-            readLatest(harness, windows, thread.id).rows,
+            (await readLatest(harness, windows, thread.id)).rows,
             "cmd-retained",
           ),
         ).toBe("retention-expired");
@@ -201,16 +202,18 @@ describe("timeline window cache inputs", () => {
         scope: threadScope(),
         data: { kind: GOAL_KIND, payload: { status: "active" } },
       });
-      const windows = createThreadTimelineWindows(harness.deps);
+      const windows = createTestThreadTimelineWindows(harness.deps);
 
-      expect(readLatest(harness, windows, thread.id).extensionStates).toEqual(
-        {},
-      );
+      expect(
+        (await readLatest(harness, windows, thread.id)).extensionStates,
+      ).toEqual({});
 
       withoutGoalState.dispose();
       registerGoalsProvider(harness, true);
 
-      expect(readLatest(harness, windows, thread.id).extensionStates).toEqual({
+      expect(
+        (await readLatest(harness, windows, thread.id)).extensionStates,
+      ).toEqual({
         [GOAL_KIND]: { status: "active" },
       });
     });

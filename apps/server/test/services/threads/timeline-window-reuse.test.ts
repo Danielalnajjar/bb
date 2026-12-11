@@ -7,10 +7,8 @@ import {
   type ThreadTimelineResponse,
   type TimelineRow,
 } from "@bb/server-contract";
-import {
-  createThreadTimelineWindows,
-  type ThreadTimelineWindowRequest,
-} from "../../../src/services/threads/thread-timeline-windows.js";
+import type { ThreadTimelineWindowRequest } from "../../../src/services/threads/thread-timeline-window-state.js";
+import { createTestThreadTimelineWindows } from "../../helpers/thread-timeline-windows.js";
 import { reuseUnchangedTimelineWindowParts } from "../../../src/services/threads/timeline-window-reuse.js";
 import {
   createTestAppHarness,
@@ -18,7 +16,7 @@ import {
 } from "../../helpers/test-app.js";
 import {
   appendRows,
-  withTestThread,
+  withAsyncTestThread,
   type RowSpec,
 } from "../../helpers/timeline-cache-fixture.js";
 
@@ -77,10 +75,10 @@ function full(response: ThreadTimelineReadResponse): ThreadTimelineResponse {
   return response;
 }
 
-function readLatest(db: DbConnection, threadId: string) {
+async function readLatest(db: DbConnection, threadId: string) {
   const thread = getThread(db, threadId) as Thread;
   return full(
-    createThreadTimelineWindows({ ...harness.deps, db }).read(
+    await createTestThreadTimelineWindows({ ...harness.deps, db }).read(
       thread,
       request,
       undefined,
@@ -89,29 +87,34 @@ function readLatest(db: DbConnection, threadId: string) {
 }
 
 describe("timeline window reuse", () => {
-  it("keeps unchanged rows from the previous window and serializes like a fresh build", () => {
-    withTestThread((testThread) => {
+  it("keeps unchanged rows from the previous window and serializes like a fresh build", async () => {
+    await withAsyncTestThread(async (testThread) => {
       const { coldDb, db, thread } = testThread;
       appendRows(testThread, [
         { type: "turn/started", turnId: "turn-1" },
         ...command("command-1", "one"),
         ...command("command-2", "two"),
       ]);
-      const windows = createThreadTimelineWindows({ ...harness.deps, db });
-      const read = () =>
+      const windows = createTestThreadTimelineWindows({ ...harness.deps, db });
+      const read = async () =>
         full(
-          windows.read(getThread(db, thread.id) as Thread, request, undefined),
+          await windows.read(
+            getThread(db, thread.id) as Thread,
+            request,
+            undefined,
+          ),
         );
-      const first = read();
+      const first = await read();
       appendRows(testThread, command("command-3", "three"));
-      const second = read();
+      const second = await read();
 
       expect(second.tag).not.toBe(first.tag);
       expect(JSON.stringify(second)).toBe(
-        JSON.stringify(readLatest(coldDb, thread.id)),
+        JSON.stringify(await readLatest(coldDb, thread.id)),
       );
+      const reused = reuseUnchangedTimelineWindowParts(second, first);
       const previousById = new Map(first.rows.map((row) => [row.id, row]));
-      const kept = second.rows.filter(
+      const kept = reused.rows.filter(
         (row) => previousById.get(row.id) === row,
       );
       expect(kept.map((row) => row.id)).toEqual(
@@ -129,14 +132,14 @@ describe("timeline window reuse", () => {
     });
   });
 
-  it("reuses a row only when it serializes to the same JSON", () => {
-    withTestThread((testThread) => {
+  it("reuses a row only when it serializes to the same JSON", async () => {
+    await withAsyncTestThread(async (testThread) => {
       const { db, thread } = testThread;
       appendRows(testThread, [
         { type: "turn/started", turnId: "turn-1" },
         ...command("command-1", "one"),
       ]);
-      const previous = readLatest(db, thread.id);
+      const previous = await readLatest(db, thread.id);
       const row = previous.rows.find(
         (candidate): candidate is Extract<TimelineRow, { kind: "work" }> =>
           candidate.kind === "work",

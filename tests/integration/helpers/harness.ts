@@ -33,6 +33,7 @@ import {
 } from "@bb/host-daemon/test";
 import { createLifecycleDedupers } from "../../../apps/server/src/lifecycle-dedupers.js";
 import { createApp } from "../../../apps/server/src/server.js";
+import { createThreadReadPool } from "../../../apps/server/src/thread-read-pool.js";
 import {
   createAccessService,
   readOrCreateAccessSigningKey,
@@ -219,6 +220,12 @@ async function startIntegrationServer(
 
   const db = createMigratedConnection();
   const walCheckpointer = startWalCheckpointer({ logger: testLogger });
+  const readPool = createThreadReadPool({
+    databasePath: ":memory:",
+    db,
+    logger: testLogger,
+    size: 0,
+  });
   ensurePersonalProject(db);
   if (options.experiments !== undefined) {
     setExperiments(db, options.experiments);
@@ -365,6 +372,7 @@ async function startIntegrationServer(
     projectSkillIndexes: createProjectSkillIndexCache(),
     providerLiveCommands: createProviderLiveCommandsCache(),
     pluginHostArtifacts,
+    readPool,
     aiServices,
     config,
     db,
@@ -448,6 +456,7 @@ async function startIntegrationServer(
       });
       await closeWebSockets();
       await closed;
+      await readPool.close();
       await walCheckpointer.stop();
     },
   };

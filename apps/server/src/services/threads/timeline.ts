@@ -102,7 +102,6 @@ import {
   listStoredTurnStartedRowsByTurnIdsUpToSequence,
   listTimelineWindowHintsDescending,
   scopedItemRefKey,
-  upsertThreadConversationOutlineRecord,
 } from "@bb/db";
 import type {
   DbConnection,
@@ -1903,7 +1902,14 @@ interface BuildThreadConversationOutlineOptions {
   providerDisplayName?: string;
 }
 
+export interface ThreadConversationOutlineMaterialization {
+  itemsJson: string;
+  projectionKey: string;
+  threadId: string;
+}
+
 interface LoadThreadConversationOutlineOptions extends BuildThreadConversationOutlineOptions {
+  materialize(record: ThreadConversationOutlineMaterialization): void;
   outlineSequence: number;
 }
 
@@ -2292,7 +2298,7 @@ export function loadThreadConversationOutline(
     },
   );
   if (shouldMaterializeThreadConversationOutline(thread)) {
-    upsertThreadConversationOutlineRecord(db, {
+    options.materialize({
       itemsJson: JSON.stringify(response.items),
       projectionKey,
       threadId: thread.id,

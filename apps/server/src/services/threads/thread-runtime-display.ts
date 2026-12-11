@@ -11,7 +11,10 @@ import {
   type StoredEventRow,
   type ThreadWithPendingInteractionState,
 } from "@bb/db";
-import { LEGACY_CODEX_GOAL_EXTENSION_KIND } from "@bb/domain";
+import {
+  LEGACY_CODEX_GOAL_EXTENSION_KIND,
+  type ProviderInfo,
+} from "@bb/domain";
 import type {
   Thread,
   ThreadActivityState,
@@ -29,7 +32,10 @@ import {
 import type { ThreadResponse } from "@bb/server-contract";
 import type { NotificationHub } from "../../ws/hub.js";
 import { isHostDisconnectHidden } from "../hosts/host-disconnect-display.js";
-import { resolveProviderPlanCommand } from "../providers/provider-plan-command.js";
+import {
+  resolveProviderPlanCommand,
+  type ProviderComposerActionsSource,
+} from "../providers/provider-plan-command.js";
 import type { ProviderRegistryService } from "../providers/provider-registry.js";
 import { listQueuedThreadMessageCountsByThreadIds } from "@bb/db";
 import { resolveEnvironmentWorkspaceDisplayKind } from "../environments/environment-response.js";
@@ -55,7 +61,12 @@ interface ThreadRuntimeDisplayDeps {
 }
 
 interface ThreadPromptBannerDeps extends ThreadRuntimeDisplayDeps {
-  providerRegistry: ProviderRegistryService;
+  providerRegistry: ProviderComposerActionsSource;
+}
+
+export interface ThreadListDisplayState {
+  composerActionsByProviderId: Record<string, ProviderInfo["composerActions"]>;
+  daemonSessionIdsByHostId: Record<string, string>;
 }
 
 interface ResolveThreadRuntimeStateArgs {
@@ -601,6 +612,73 @@ function buildThreadQueuedWorkByThreadId(
     }
   }
   return result;
+}
+
+const composerActionsByRegistry = new WeakMap<
+  Pick<ProviderRegistryService, "getRegistrationRevision" | "list">,
+  {
+    composerActionsByProviderId: ThreadListDisplayState["composerActionsByProviderId"];
+    revision: number;
+  }
+>();
+
+function listComposerActionsByProviderId(
+  registry: Pick<ProviderRegistryService, "getRegistrationRevision" | "list">,
+): ThreadListDisplayState["composerActionsByProviderId"] {
+  const revision = registry.getRegistrationRevision();
+  const cached = composerActionsByRegistry.get(registry);
+  if (cached?.revision === revision) {
+    return cached.composerActionsByProviderId;
+  }
+  const composerActionsByProviderId = Object.fromEntries(
+    registry
+      .list()
+      .map((registration) => [
+        registration.info.id,
+        registration.info.composerActions,
+      ]),
+  );
+  composerActionsByRegistry.set(registry, {
+    composerActionsByProviderId,
+    revision,
+  });
+  return composerActionsByProviderId;
+}
+
+export function readThreadListDisplayState(deps: {
+  hub: Pick<NotificationHub, "listDaemonSessionIdsByHost">;
+  providerRegistry: Pick<
+    ProviderRegistryService,
+    "getRegistrationRevision" | "list"
+  >;
+}): ThreadListDisplayState {
+  return {
+    composerActionsByProviderId: listComposerActionsByProviderId(
+      deps.providerRegistry,
+    ),
+    daemonSessionIdsByHostId: deps.hub.listDaemonSessionIdsByHost(),
+  };
+}
+
+export function threadListDisplayDeps(
+  db: DbConnection,
+  state: ThreadListDisplayState,
+): ThreadPromptBannerDeps {
+  return {
+    db,
+    hub: {
+      getDaemonSessionIdForHost: (hostId) =>
+        state.daemonSessionIdsByHostId[hostId] ?? null,
+    },
+    providerRegistry: {
+      get: (providerId) => {
+        const composerActions = state.composerActionsByProviderId[providerId];
+        return composerActions === undefined
+          ? null
+          : { info: { composerActions } };
+      },
+    },
+  };
 }
 
 export function toThreadListEntryResponses(

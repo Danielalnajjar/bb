@@ -1,4 +1,3 @@
-import type { ServerLogger } from "../../types.js";
 import { roundDurationMs } from "@bb/process-utils";
 import type { MainThreadCost } from "../system/event-loop-work.js";
 import type { ThreadTimelineBuildProfile } from "./timeline.js";
@@ -19,8 +18,12 @@ interface SlowThreadTimelineBuildLogger {
   log(args: LogSlowThreadTimelineBuildArgs): void;
 }
 
+export interface ThreadTimelineBuildLogSink {
+  info(fields: object, message: string): void;
+}
+
 interface CreateSlowThreadTimelineBuildLoggerOptions {
-  logger: Pick<ServerLogger, "info">;
+  logger: ThreadTimelineBuildLogSink;
 }
 
 export function createSlowThreadTimelineBuildLogger(
