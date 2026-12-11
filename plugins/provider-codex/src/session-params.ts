@@ -25,6 +25,7 @@ export type CodexSessionOptions = {
   model?: string;
   serviceTier?: ServiceTier;
   reasoningLevel?: ReasoningLevel;
+  autoCompactTokenLimit?: number;
   memoryEnabled?: boolean;
   providerSubagentsEnabled?: boolean;
   instructions?: string;
@@ -654,6 +655,10 @@ export function buildCodexConfig(
     config["model_reasoning_effort"] = toCodexReasoningEffort(
       args.options.reasoningLevel,
     );
+  }
+  if (args.options?.autoCompactTokenLimit !== undefined) {
+    config["model_auto_compact_token_limit"] =
+      args.options.autoCompactTokenLimit;
   }
   if (args.options?.providerSubagentsEnabled === false) {
     if (args.supportsAgentsEnabled) {

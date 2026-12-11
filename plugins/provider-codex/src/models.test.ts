@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  codexAutoCompactOption,
   cyberProgramForTurn,
   mapBbReasoningLevelToCodex,
+  parseCodexAutoCompactSelection,
   parseModelCatalog,
 } from "./models.js";
 
@@ -349,5 +351,36 @@ describe("cyberProgramForTurn", () => {
     expect(cyberProgramForTurn(["standard"], true)).toBeNull();
     expect(cyberProgramForTurn(["daybreakBlue"], false)).toBeNull();
     expect(cyberProgramForTurn([], false)).toBeNull();
+  });
+});
+
+describe("auto-compact session option", () => {
+  it("reads a token count or the default, and ignores anything else", () => {
+    expect(parseCodexAutoCompactSelection("200000")).toBe(200_000);
+    expect(parseCodexAutoCompactSelection("default")).toBeNull();
+    for (const value of [undefined, true, "", "0", "-5", "2e5", "200k"]) {
+      expect(parseCodexAutoCompactSelection(value)).toBeUndefined();
+    }
+  });
+
+  it("offers its current value even off the usual steps", () => {
+    const ids = (limit: number | null) =>
+      codexAutoCompactOption(limit).values.map((value) => value.id);
+    expect(codexAutoCompactOption(null).value).toBe("default");
+    expect(ids(200_000)).toEqual(ids(null));
+    expect(ids(210_000)).toEqual([
+      "default",
+      "100000",
+      "150000",
+      "200000",
+      "210000",
+      "250000",
+      "300000",
+      "400000",
+    ]);
+    expect(codexAutoCompactOption(210_000)).toMatchObject({
+      value: "210000",
+      values: expect.arrayContaining([{ id: "210000", label: "210K tokens" }]),
+    });
   });
 });

@@ -20,10 +20,20 @@ const CODEX_CYBER_PROGRAMS = [
 const DAYBREAK_ALIAS_MODEL_PATTERN = /^gpt-daybreak-.+-latest$/u;
 
 export type CodexCyberProgram = (typeof CODEX_CYBER_PROGRAMS)[number];
+export type CodexSessionOption = NonNullable<
+  AvailableModel["sessionOptions"]
+>[number];
 type CodexBooleanSessionOption = Extract<
-  NonNullable<AvailableModel["sessionOptions"]>[number],
+  CodexSessionOption,
   { type: "boolean" }
 >;
+type CodexSelectSessionOption = Extract<CodexSessionOption, { type: "select" }>;
+
+export const CODEX_AUTO_COMPACT_OPTION_ID = "autoCompactTokenLimit";
+const CODEX_AUTO_COMPACT_DEFAULT = "default";
+const CODEX_AUTO_COMPACT_LIMITS: readonly number[] = [
+  100_000, 150_000, 200_000, 250_000, 300_000, 400_000,
+];
 
 export interface CodexModelCatalog {
   models: AvailableModel[];
@@ -213,6 +223,40 @@ export function codexDaybreakOption(value: boolean): CodexBooleanSessionOption {
     description: "Run turns in OpenAI's Daybreak cyber access program",
     value,
   };
+}
+
+export function codexAutoCompactOption(
+  limit: number | null,
+): CodexSelectSessionOption {
+  const limits =
+    limit === null || CODEX_AUTO_COMPACT_LIMITS.includes(limit)
+      ? CODEX_AUTO_COMPACT_LIMITS
+      : [...CODEX_AUTO_COMPACT_LIMITS, limit].sort((a, b) => a - b);
+  return {
+    type: "select",
+    id: CODEX_AUTO_COMPACT_OPTION_ID,
+    label: "Auto-compact",
+    description: "Compact the conversation when it reaches this many tokens",
+    value: limit === null ? CODEX_AUTO_COMPACT_DEFAULT : String(limit),
+    values: [
+      { id: CODEX_AUTO_COMPACT_DEFAULT, label: "Codex default" },
+      ...limits.map((tokens) => ({
+        id: String(tokens),
+        label: `${(tokens / 1000).toLocaleString("en-US")}K tokens`,
+      })),
+    ],
+  };
+}
+
+export function parseCodexAutoCompactSelection(
+  value: unknown,
+): number | null | undefined {
+  if (value === CODEX_AUTO_COMPACT_DEFAULT) {
+    return null;
+  }
+  return typeof value === "string" && /^[1-9][0-9]{0,8}$/u.test(value)
+    ? Number(value)
+    : undefined;
 }
 
 function modelDaybreakOption(
