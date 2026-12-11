@@ -1,6 +1,7 @@
 import {
   MAX_INLINE_OUTPUT_CHARS,
   adoptThreadEventRewriteGenerations,
+  getAppSettings,
   getLatestThreadSequence,
   getThread,
   getThreadEventRewriteGeneration,
@@ -53,15 +54,35 @@ export interface ThreadTimelineWindowRequest {
 }
 
 export interface ThreadTimelineWindowContext {
-  completedTurnDisplay: CompletedTurnDisplay;
+  defaultCompletedTurnDisplay: CompletedTurnDisplay;
   eventBudget: number;
   generations: ThreadEventRewriteGenerations;
   headState: ThreadHeadStateOptions;
-  includeClearedContextHistory: boolean;
-  includeDiagnosticOperations: boolean;
   providerDisplayName: string | undefined;
   subscriberTags: readonly string[];
+}
+
+export interface ThreadDisplaySettings {
+  completedTurnDisplay: CompletedTurnDisplay;
+  includeClearedContextHistory: boolean;
+  includeDiagnosticOperations: boolean;
   summarizeShellCommands: boolean;
+}
+
+export function readThreadDisplaySettings(
+  db: DbConnection,
+  thread: Thread,
+  defaultCompletedTurnDisplay: CompletedTurnDisplay,
+): ThreadDisplaySettings {
+  const settings = getAppSettings(db);
+  return {
+    completedTurnDisplay:
+      settings.providerCompletedTurnDisplay[thread.providerId] ??
+      defaultCompletedTurnDisplay,
+    includeClearedContextHistory: settings.keepHistoryAfterContextClear,
+    includeDiagnosticOperations: settings.showDiagnosticEvents,
+    summarizeShellCommands: settings.summarizeShellCommands,
+  };
 }
 
 /** The worker reads the thread row itself, in the same snapshot as its events. */
@@ -200,14 +221,15 @@ export function createThreadTimelineWindowState(options: {
     const maxSeq = getLatestThreadSequence(db, { threadId: thread.id });
     const surfaceOptions = {
       ...context.headState,
-      completedTurnDisplay: context.completedTurnDisplay,
+      ...readThreadDisplaySettings(
+        db,
+        thread,
+        context.defaultCompletedTurnDisplay,
+      ),
       deferContent: request.deferContent,
-      includeClearedContextHistory: context.includeClearedContextHistory,
-      includeDiagnosticOperations: context.includeDiagnosticOperations,
       includeNestedRows: request.includeNestedRows,
       maxInlineOutputChars: MAX_INLINE_OUTPUT_CHARS,
       providerDisplayName: context.providerDisplayName,
-      summarizeShellCommands: context.summarizeShellCommands,
     };
     return timelineCache.getOrBuild({
       threadId: thread.id,

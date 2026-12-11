@@ -6,7 +6,10 @@ import {
   serveDbReadWorker,
 } from "@bb/db";
 import { createThreadReadHandlers } from "../../src/services/threads/thread-read-tasks.js";
-import type { ThreadTimelineReadTask } from "../../src/services/threads/thread-timeline-window-state.js";
+import {
+  readThreadDisplaySettings,
+  type ThreadTimelineReadTask,
+} from "../../src/services/threads/thread-timeline-window-state.js";
 import { buildThreadTimelineWithProfile } from "../../src/services/threads/timeline.js";
 
 // The thread read worker, plus a task that returns a timeline build's profile
@@ -24,17 +27,18 @@ serveDbReadWorker((budget) => ({
     adoptThreadEventRewriteGenerations(thread.id, context.generations);
     return buildThreadTimelineWithProfile(db, thread, {
       ...context.headState,
-      completedTurnDisplay: context.completedTurnDisplay,
+      ...readThreadDisplaySettings(
+        db,
+        thread,
+        context.defaultCompletedTurnDisplay,
+      ),
       deferContent: request.deferContent,
       eventBudget: context.eventBudget,
-      includeClearedContextHistory: context.includeClearedContextHistory,
-      includeDiagnosticOperations: context.includeDiagnosticOperations,
       includeNestedRows: request.includeNestedRows,
       maxInlineOutputChars: MAX_INLINE_OUTPUT_CHARS,
       maxSeq: getLatestThreadSequence(db, { threadId: thread.id }),
       page: request.page,
       providerDisplayName: context.providerDisplayName,
-      summarizeShellCommands: context.summarizeShellCommands,
     }).profile;
   },
   "test.sleep": (_db, { ms }: { ms: number }) => {
