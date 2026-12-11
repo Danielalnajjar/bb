@@ -30,6 +30,7 @@ export type {
   DbReadHandlers,
   DbReadPool,
   DbReadPoolOptions,
+  DbReadWorkerExit,
   RawJson,
 } from "./read-pool.js";
 export { startWalCheckpointer } from "./wal-checkpointer.js";

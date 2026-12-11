@@ -13,6 +13,10 @@ const DB_READ_WORKER_CACHE_SIZE_KIB = 65_536;
 const DB_READ_TASK_DEADLINE_MS = 30_000;
 const DB_READ_WORKER_RETRY_MIN_MS = 1_000;
 const DB_READ_WORKER_RETRY_MAX_MS = 60_000;
+// A worker that dies sooner than this after starting counts toward the backoff.
+const DB_READ_WORKER_STABLE_MS = 60_000;
+const DB_READ_WORKER_MAX_OLD_GENERATION_MB = 1_024;
+const DB_READ_POOL_CLOSE_TIMEOUT_MS = 5_000;
 
 export interface DbReadHandlerContext {
   notify(event: string, payload: unknown): void;
@@ -91,15 +95,24 @@ export interface DbReadPool {
   close(): Promise<void>;
 }
 
+export interface DbReadWorkerExit {
+  /** How long new tasks run inline before a worker is started again; null when one starts on the next task. */
+  retryInMs: number | null;
+  /** Whether the worker had said it was ready. */
+  started: boolean;
+}
+
 export interface DbReadPoolOptions {
+  /** Divides the cache budgets of each worker; defaults to the pool size. */
+  cacheDivisor?: number;
   createHandlers: CreateDbReadHandlers;
   databasePath: string;
   db: DbConnection;
   execArgv?: readonly string[];
   onNotify?(event: string, payload: unknown): void;
   onPostError?(task: string, error: DbReadTaskError): void;
-  /** Called once per run of failed starts; reads run inline until a retry. */
-  onWorkerStartFailure?(error: Error, retryInMs: number): void;
+  /** Called for every worker that stops, except when the pool closes. */
+  onWorkerExit?(error: Error, exit: DbReadWorkerExit): void;
   size: number;
   taskDeadlineMs?: number;
   workerUrl: URL;
@@ -107,8 +120,9 @@ export interface DbReadPoolOptions {
 
 interface DbReadWorkerRequest {
   args: unknown;
-  /** null for a post, which has no reply. */
-  id: number | null;
+  id: number;
+  /** A post's result is dropped; the worker still says when it is done. */
+  post: boolean;
   task: string;
   writer: WriterSnapshotVersion;
 }
@@ -116,12 +130,8 @@ interface DbReadWorkerRequest {
 type DbReadWorkerReply =
   | { kind: "ready" }
   | { id: number; json: string; kind: "result" }
-  | {
-      error: SerializedDbReadTaskError;
-      id: number | null;
-      kind: "error";
-      task: string;
-    }
+  | { id: number; kind: "done" }
+  | { error: SerializedDbReadTaskError; id: number; kind: "error" }
   | { event: string; kind: "notify"; payload: unknown };
 
 interface DbReadWorkerData {
@@ -131,17 +141,19 @@ interface DbReadWorkerData {
   rewriteEpoch: SharedArrayBuffer;
 }
 
-interface PendingTask {
-  deadline: ReturnType<typeof setTimeout>;
-  reject(error: Error): void;
-  resolve(json: string): void;
+interface QueuedTask {
+  request: DbReadWorkerRequest;
+  /** null for a post. */
+  settle: { reject(error: Error): void; resolve(json: string): void } | null;
 }
 
 interface WorkerSlot {
+  /** Armed for the task at the head of the queue, the one the worker is running. */
+  deadline: ReturnType<typeof setTimeout> | null;
   index: number;
-  pending: Map<number, PendingTask>;
-  /** Requests sent before the worker said it was ready, replayed inline if it never does. */
-  unstarted: DbReadWorkerRequest[] | null;
+  /** Tasks sent and not yet answered, in the order the worker runs them. */
+  queue: QueuedTask[];
+  readyAt: number | null;
   retired: boolean;
   worker: Worker;
 }
@@ -250,11 +262,23 @@ function startWorker(
   workerData: DbReadWorkerData,
 ): Worker {
   const execArgv = [...(options.execArgv ?? [])];
+  const resourceLimits = {
+    maxOldGenerationSizeMb: DB_READ_WORKER_MAX_OLD_GENERATION_MB,
+  };
   if (!options.workerUrl.pathname.endsWith(".ts")) {
-    return new Worker(options.workerUrl, { execArgv, workerData });
+    return new Worker(options.workerUrl, {
+      execArgv,
+      resourceLimits,
+      workerData,
+    });
   }
   const loadSource = `import("tsx/esm/api").then(({ register }) => { register(); return import(${JSON.stringify(options.workerUrl.href)}); });`;
-  return new Worker(loadSource, { eval: true, execArgv, workerData });
+  return new Worker(loadSource, {
+    eval: true,
+    execArgv,
+    resourceLimits,
+    workerData,
+  });
 }
 
 function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
@@ -262,17 +286,18 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     { length: options.size },
     () => null,
   );
-  const budget: DbReadHandlerBudget = { cacheDivisor: options.size };
+  const cacheDivisor = options.cacheDivisor ?? options.size;
+  const budget: DbReadHandlerBudget = { cacheDivisor };
   const workerData: DbReadWorkerData = {
-    cacheDivisor: options.size,
-    cacheSizeKib: Math.floor(DB_READ_WORKER_CACHE_SIZE_KIB / options.size),
+    cacheDivisor,
+    cacheSizeKib: Math.floor(DB_READ_WORKER_CACHE_SIZE_KIB / cacheDivisor),
     databasePath: options.databasePath,
     rewriteEpoch: threadEventRewriteEpochBuffer(),
   };
   const deadlineMs = options.taskDeadlineMs ?? DB_READ_TASK_DEADLINE_MS;
   let nextTaskId = 1;
   let closed = false;
-  let failedStarts = 0;
+  let recentFailures = 0;
   let retryStartAt = 0;
   let inline: DbReadPool | null = null;
 
@@ -281,29 +306,58 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     return inline;
   }
 
-  function retire(slot: WorkerSlot): PendingTask[] {
+  function retire(slot: WorkerSlot): QueuedTask[] {
     slot.retired = true;
     if (slots[slot.index] === slot) {
       slots[slot.index] = null;
     }
-    const pending = [...slot.pending.values()];
-    slot.pending.clear();
-    for (const task of pending) {
-      clearTimeout(task.deadline);
+    if (slot.deadline !== null) {
+      clearTimeout(slot.deadline);
+      slot.deadline = null;
     }
-    return pending;
+    return slot.queue.splice(0);
+  }
+
+  function backOff(): number {
+    recentFailures += 1;
+    const retryInMs = Math.min(
+      DB_READ_WORKER_RETRY_MAX_MS,
+      DB_READ_WORKER_RETRY_MIN_MS * 2 ** (recentFailures - 1),
+    );
+    retryStartAt = performance.now() + retryInMs;
+    return retryInMs;
   }
 
   function fail(slot: WorkerSlot, error: Error): void {
     if (slot.retired) {
       return;
     }
-    if (slot.unstarted !== null) {
-      failStart(slot, error);
+    const queue = retire(slot);
+    void slot.worker.terminate();
+    const started = slot.readyAt !== null;
+    const stable =
+      slot.readyAt !== null &&
+      performance.now() - slot.readyAt >= DB_READ_WORKER_STABLE_MS;
+    if (stable) {
+      recentFailures = 0;
+    }
+    const retryInMs = stable ? null : backOff();
+    options.onWorkerExit?.(error, { retryInMs, started });
+    if (!started) {
+      // The worker never ran these: run them, in order, on the writer.
+      for (const { request, settle } of queue) {
+        if (settle === null) {
+          inlinePool().post(request.task, request.args, { affinityKey: "" });
+        } else {
+          inlinePool()
+            .run(request.task, request.args, { affinityKey: "" })
+            .then(settle.resolve, settle.reject);
+        }
+      }
       return;
     }
-    for (const task of retire(slot)) {
-      task.reject(
+    for (const { settle } of queue) {
+      settle?.reject(
         new DbReadPoolUnavailableError(
           `DB read worker ${slot.index} stopped: ${error.message}`,
           "worker-exited",
@@ -312,37 +366,22 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     }
   }
 
-  function failStart(slot: WorkerSlot, error: Error): void {
-    const unstarted = slot.unstarted ?? [];
-    const pending = new Map(slot.pending);
-    retire(slot);
-    void slot.worker.terminate();
-    failedStarts += 1;
-    const retryInMs = Math.min(
-      DB_READ_WORKER_RETRY_MAX_MS,
-      DB_READ_WORKER_RETRY_MIN_MS * 2 ** (failedStarts - 1),
-    );
-    retryStartAt = performance.now() + retryInMs;
-    if (failedStarts === 1) {
-      options.onWorkerStartFailure?.(error, retryInMs);
+  function armDeadline(slot: WorkerSlot): void {
+    if (slot.deadline !== null) {
+      clearTimeout(slot.deadline);
+      slot.deadline = null;
     }
-    for (const request of unstarted) {
-      if (request.id === null) {
-        inlinePool().post(request.task, request.args, { affinityKey: "" });
-        continue;
-      }
-      const task = pending.get(request.id);
-      if (task !== undefined) {
-        inlinePool()
-          .run(request.task, request.args, { affinityKey: "" })
-          .then(task.resolve, task.reject);
-      }
+    const head = slot.queue[0];
+    if (head === undefined) {
+      return;
     }
+    slot.deadline = setTimeout(() => exceedDeadline(slot, head), deadlineMs);
+    slot.deadline.unref();
   }
 
-  function exceedDeadline(slot: WorkerSlot, id: number, task: string): void {
-    if (slot.unstarted !== null) {
-      failStart(
+  function exceedDeadline(slot: WorkerSlot, head: QueuedTask): void {
+    if (slot.readyAt === null) {
+      fail(
         slot,
         new Error(
           `DB read worker ${slot.index} did not start within ${deadlineMs} ms`,
@@ -350,44 +389,44 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
       );
       return;
     }
-    const late = slot.pending.get(id);
-    slot.pending.delete(id);
-    late?.reject(
-      new DbReadPoolUnavailableError(
-        `DB read task ${task} exceeded ${deadlineMs} ms`,
-        "deadline",
-      ),
-    );
-    fail(slot, new Error(`task ${task} exceeded ${deadlineMs} ms`));
-    void slot.worker.terminate();
+    slot.queue.shift();
+    const message = `DB read task ${head.request.task} ran longer than ${deadlineMs} ms`;
+    head.settle?.reject(new DbReadPoolUnavailableError(message, "deadline"));
+    fail(slot, new Error(message));
   }
 
-  function settle(slot: WorkerSlot, id: number): PendingTask | undefined {
-    const task = slot.pending.get(id);
-    slot.pending.delete(id);
-    if (task !== undefined) {
-      clearTimeout(task.deadline);
+  function complete(slot: WorkerSlot, id: number): QueuedTask | undefined {
+    const index = slot.queue.findIndex((queued) => queued.request.id === id);
+    if (index < 0) {
+      return undefined;
     }
-    return task;
+    const [done] = slot.queue.splice(index, 1);
+    if (index === 0) {
+      armDeadline(slot);
+    }
+    return done;
   }
 
   function receive(slot: WorkerSlot, reply: DbReadWorkerReply): void {
     switch (reply.kind) {
       case "ready":
-        slot.unstarted = null;
-        failedStarts = 0;
+        slot.readyAt = performance.now();
         inline = null;
         return;
       case "result":
-        settle(slot, reply.id)?.resolve(reply.json);
+        complete(slot, reply.id)?.settle?.resolve(reply.json);
+        return;
+      case "done":
+        complete(slot, reply.id);
         return;
       case "error": {
+        const done = complete(slot, reply.id);
         const error = new DbReadTaskError(reply.error);
-        if (reply.id === null) {
-          options.onPostError?.(reply.task, error);
-          return;
+        if (done?.settle === null) {
+          options.onPostError?.(done.request.task, error);
+        } else {
+          done?.settle.reject(error);
         }
-        settle(slot, reply.id)?.reject(error);
         return;
       }
       case "notify":
@@ -399,10 +438,11 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
   function spawn(index: number): WorkerSlot {
     const worker = startWorker(options, workerData);
     const slot: WorkerSlot = {
+      deadline: null,
       index,
-      pending: new Map(),
+      queue: [],
+      readyAt: null,
       retired: false,
-      unstarted: [],
       worker,
     };
     worker.on("message", (reply: DbReadWorkerReply) => receive(slot, reply));
@@ -414,7 +454,7 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     return slot;
   }
 
-  /** null while failed starts back off: the task runs inline instead. */
+  /** null while failed workers back off: the task runs inline instead. */
   function slotFor(affinityKey: string): WorkerSlot | null {
     const index = affinityHash(affinityKey) % options.size;
     const slot = slots[index];
@@ -424,8 +464,24 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     return performance.now() < retryStartAt ? null : spawn(index);
   }
 
-  function send(slot: WorkerSlot, request: DbReadWorkerRequest): void {
-    slot.unstarted?.push(request);
+  function send(
+    slot: WorkerSlot,
+    task: string,
+    args: unknown,
+    settle: QueuedTask["settle"],
+  ): void {
+    const request: DbReadWorkerRequest = {
+      args,
+      id: nextTaskId,
+      post: settle === null,
+      task,
+      writer: readWriterSnapshotVersion(options.db),
+    };
+    nextTaskId += 1;
+    slot.queue.push({ request, settle });
+    if (slot.queue.length === 1) {
+      armDeadline(slot);
+    }
     slot.worker.postMessage(request);
   }
 
@@ -438,21 +494,8 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
       if (slot === null) {
         return inlinePool().run(task, args, { affinityKey });
       }
-      const id = nextTaskId;
-      nextTaskId += 1;
       return new Promise<string>((resolve, reject) => {
-        const deadline = setTimeout(
-          () => exceedDeadline(slot, id, task),
-          deadlineMs,
-        );
-        deadline.unref();
-        slot.pending.set(id, { deadline, reject, resolve });
-        send(slot, {
-          args,
-          id,
-          task,
-          writer: readWriterSnapshotVersion(options.db),
-        });
+        send(slot, task, args, { reject, resolve });
       });
     },
     post(task, args, { affinityKey }) {
@@ -464,25 +507,24 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
         inlinePool().post(task, args, { affinityKey });
         return;
       }
-      send(slot, {
-        args,
-        id: null,
-        task,
-        writer: readWriterSnapshotVersion(options.db),
-      });
+      send(slot, task, args, null);
     },
     async close() {
       closed = true;
       const running = slots.flatMap((slot) => (slot === null ? [] : [slot]));
       for (const slot of running) {
-        for (const task of retire(slot)) {
-          task.reject(poolClosedError());
+        for (const { settle } of retire(slot)) {
+          settle?.reject(poolClosedError());
         }
       }
-      await Promise.all([
-        ...running.map((slot) => slot.worker.terminate()),
-        inline?.close(),
+      // A worker inside one long SQLite statement stops only when it returns.
+      await Promise.race([
+        Promise.all(running.map((slot) => slot.worker.terminate())),
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, DB_READ_POOL_CLOSE_TIMEOUT_MS).unref();
+        }),
       ]);
+      await inline?.close();
     },
   };
 }
@@ -546,26 +588,20 @@ export function serveDbReadWorker(createHandlers: CreateDbReadHandlers): void {
   );
   const inSnapshot = db.$client.transaction((read: () => string) => read());
   port.on("message", (request: DbReadWorkerRequest) => {
-    let reply: DbReadWorkerReply | null;
+    let reply: DbReadWorkerReply;
     try {
       const json = inSnapshot.deferred(() => {
         openSnapshot.get();
         adoptWriterSnapshotVersion(db, request.writer);
         return executeTask(db, handlers, context, request.task, request.args);
       });
-      reply =
-        request.id === null ? null : { id: request.id, json, kind: "result" };
+      reply = request.post
+        ? { id: request.id, kind: "done" }
+        : { id: request.id, json, kind: "result" };
     } catch (error) {
-      reply = {
-        error: serializeError(error),
-        id: request.id,
-        kind: "error",
-        task: request.task,
-      };
+      reply = { error: serializeError(error), id: request.id, kind: "error" };
     }
-    if (reply !== null) {
-      port.postMessage(reply);
-    }
+    port.postMessage(reply);
   });
   const ready: DbReadWorkerReply = { kind: "ready" };
   port.postMessage(ready);

@@ -30,6 +30,8 @@ const THREAD_LIST_TASKS: ReadonlySet<string> = new Set([
   THREAD_LIST_READ_TASK,
   THREAD_SEARCH_READ_TASK,
 ]);
+// The list worker holds no timeline windows and needs only part of the cache budget.
+const THREAD_LIST_CACHE_DIVISOR = 4;
 
 export function threadReadPoolSize(): number {
   return Math.max(1, Math.min(4, availableParallelism() - 2));
@@ -69,8 +71,12 @@ export function createThreadReadPool(args: {
   logger: ServerLogger;
   size: number;
 }): DbReadPool {
-  const threadPool = createPool(args, args.size);
-  const listPool = createPool(args, Math.min(1, args.size));
+  const threadPool = createPool(args, args.size, args.size);
+  const listPool = createPool(
+    args,
+    Math.min(1, args.size),
+    THREAD_LIST_CACHE_DIVISOR,
+  );
   const poolFor = (task: string) =>
     THREAD_LIST_TASKS.has(task) ? listPool : threadPool;
   return {
@@ -92,8 +98,10 @@ function createPool(
     logger: ServerLogger;
   },
   size: number,
+  cacheDivisor: number,
 ): DbReadPool {
   return createDbReadPool({
+    cacheDivisor,
     createHandlers: createThreadReadHandlers,
     databasePath: args.databasePath,
     db: args.db,
@@ -120,10 +128,12 @@ function createPool(
         "Thread read task failed",
       );
     },
-    onWorkerStartFailure(error, retryInMs) {
+    onWorkerExit(error, { retryInMs, started }) {
       args.logger.error(
-        { error: error.message, retryInMs },
-        "DB read worker failed to start; serving thread reads on the main thread",
+        { error: error.message, retryInMs, started },
+        retryInMs === null
+          ? "DB read worker stopped; starting another on the next read"
+          : "DB read worker stopped; serving thread reads on the main thread until it restarts",
       );
     },
     size,
