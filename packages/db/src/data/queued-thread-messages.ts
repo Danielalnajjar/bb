@@ -67,7 +67,7 @@ import {
 } from "../ids.js";
 import { createOrderKeyAfter, createOrderKeyBetween } from "./order-keys.js";
 import { queryInSqliteVariableBatches } from "./sqlite-variable-batches.js";
-import { liveThread } from "./threads.js";
+import { archiveTeardownQueuedMessage, liveThread } from "./threads.js";
 
 export interface CreateQueuedThreadMessageInput {
   threadId: string;
@@ -2901,23 +2901,53 @@ export function listThreadIdsWithAppUpdateQueueWaits(
     .map((row) => row.threadId);
 }
 
-export function deleteQueuedThreadMessagesForThread(
+export interface DeleteArchivedThreadQueuedMessagesArgs {
+  /** The latest archive time whose undo grace has ended. */
+  archivedAtOrBefore: number;
+  threadId: string;
+}
+
+/**
+ * Deletes an archived thread's queued rows, except drafts, once its archive
+ * undo grace has ended. The delete itself checks that the thread is still
+ * archived, not deleted, and was archived at or before `archivedAtOrBefore`,
+ * so a thread unarchived or re-archived since the caller listed it keeps
+ * everything queued on it.
+ */
+export function deleteArchivedThreadQueuedMessages(
   db: DbConnection,
   notifier: DbNotifier,
-  threadId: string,
+  args: DeleteArchivedThreadQueuedMessagesArgs,
 ): number {
   const deleted = db.transaction(
     (tx) => {
       const result = tx
         .delete(queuedThreadMessages)
-        .where(eq(queuedThreadMessages.threadId, threadId))
+        .where(
+          and(
+            eq(queuedThreadMessages.threadId, args.threadId),
+            archiveTeardownQueuedMessage,
+            exists(
+              tx
+                .select({ archived: sql`1` })
+                .from(threads)
+                .where(
+                  and(
+                    eq(threads.id, args.threadId),
+                    lte(threads.archivedAt, args.archivedAtOrBefore),
+                    isNull(threads.deletedAt),
+                  ),
+                ),
+            ),
+          ),
+        )
         .run();
       return result.changes;
     },
     { behavior: "immediate" },
   );
   if (deleted > 0) {
-    notifier.notifyThread(threadId, ["queue-changed"]);
+    notifier.notifyThread(args.threadId, ["queue-changed"]);
   }
   return deleted;
 }

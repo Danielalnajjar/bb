@@ -10,7 +10,7 @@ import {
   listLiveThreadsInEnvironment,
   listLifecycleThreadDependents,
   archiveThread,
-  deleteQueuedThreadMessagesForThread,
+  deleteArchivedThreadQueuedMessages,
   deleteThreadScopedPruningCursors,
   getEnvironment,
   listNonDeletedChildThreads,
@@ -27,6 +27,7 @@ import { emitPluginThreadArchived } from "../plugins/plugin-thread-events.js";
 import { requestThreadStopForCurrentState } from "./thread-lifecycle.js";
 import { dispatchSettledArchivedThreadProviderArchiveCommand } from "./lifecycle/finish.js";
 import {
+  archiveUndoGraceEndedAt,
   archiveUndoGraceKeepsTerminals,
   archiveUndoGraceKeepsTurnRunning,
 } from "./archive-undo-grace.js";
@@ -68,7 +69,10 @@ function archiveThreadWithLifecycleEffects(
     deps.terminalSessions.closeArchivedThreadTerminals({
       threadId: archivedThread.id,
     });
-    deleteQueuedThreadMessagesForThread(deps.db, deps.hub, archivedThread.id);
+    deleteArchivedThreadQueuedMessages(deps.db, deps.hub, {
+      archivedAtOrBefore: archiveUndoGraceEndedAt(now),
+      threadId: archivedThread.id,
+    });
   }
   if (!archiveUndoGraceKeepsTurnRunning(archivedThread, now)) {
     requestThreadStopForCurrentState(deps, archivedThread);

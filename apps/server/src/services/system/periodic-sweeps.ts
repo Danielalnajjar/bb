@@ -28,8 +28,8 @@ import {
   DATABASE_INCREMENTAL_VACUUM_MAX_PAGES,
   DATABASE_INCREMENTAL_VACUUM_MIN_FREELIST_PAGES,
   DEFAULT_CLOSED_SESSION_PRUNE_BATCH_SIZE,
+  deleteArchivedThreadQueuedMessages,
   deleteExpiredRetainedEventOutputs,
-  deleteQueuedThreadMessagesForThread,
   EXITED_TERMINAL_SESSION_ROW_RETENTION_MS,
   dropDeferredLegacyTables,
   getDatabaseAutoVacuumMode,
@@ -75,6 +75,7 @@ import {
   turnStartDeadlineSweep,
 } from "../threads/thread-lifecycle.js";
 import {
+  archiveUndoGraceEndedAt,
   archiveUndoGraceKeepsTerminals,
   archiveUndoGraceKeepsTurnRunning,
 } from "../threads/archive-undo-grace.js";
@@ -433,7 +434,10 @@ function archivedThreadTeardownSweep(
         deps.terminalSessions.closeArchivedThreadTerminals({
           threadId: thread.id,
         });
-        deleteQueuedThreadMessagesForThread(deps.db, deps.hub, thread.id);
+        deleteArchivedThreadQueuedMessages(deps.db, deps.hub, {
+          archivedAtOrBefore: archiveUndoGraceEndedAt(now),
+          threadId: thread.id,
+        });
       }
       if (archiveUndoGraceKeepsTurnRunning(thread, now)) return;
       requestThreadStopForCurrentState(deps, thread);
