@@ -40,22 +40,33 @@ function fakeThreads(rows: () => ThreadRow[]) {
     (row.visibility === "hidden" && row.sourceThreadId === id);
   const deleteEdge = (row: ThreadRow, id: string) =>
     row.lifecycleOwnerThreadId === id || row.parentThreadId === id;
-  function cascade(rootId: string, action: "archive" | "delete") {
-    const live = rows().filter((row) => row.deletedAt === null);
-    const edge = action === "archive" ? archiveEdge : deleteEdge;
+  function walk(
+    rootId: string,
+    through: ThreadRow[],
+    edge: (row: ThreadRow, id: string) => boolean,
+  ) {
     const found = new Set([rootId]);
     for (let grew = true; grew;) {
       grew = false;
-      for (const row of live)
+      for (const row of through)
         if (!found.has(row.id) && [...found].some((id) => edge(row, id))) {
           found.add(row.id);
           grew = true;
         }
     }
+    found.delete(rootId);
+    return found;
+  }
+  function cascade(rootId: string, action: "archive" | "delete") {
+    const live = rows().filter((row) => row.deletedAt === null);
+    const found = walk(
+      rootId,
+      live,
+      action === "archive" ? archiveEdge : deleteEdge,
+    );
     return live
       .filter(
         (row) =>
-          row.id !== rootId &&
           found.has(row.id) &&
           row.visibility === "visible" &&
           (action === "delete" || row.archivedAt === null),
@@ -98,6 +109,39 @@ function fakeThreads(rows: () => ThreadRow[]) {
           ? [{ threadId, cascadeThreadIds: cascade(threadId, action) }]
           : [],
       ),
+    }),
+    experimental_listDescendants: async ({
+      threadIds,
+      includeArchived = false,
+      includeHidden = false,
+    }: {
+      threadIds: readonly string[];
+      includeArchived?: boolean;
+      includeHidden?: boolean;
+    }) => ({
+      threads: threadIds.flatMap((threadId) => {
+        if (!rows().some((row) => row.id === threadId && row.deletedAt === null))
+          return [];
+        const found = walk(
+          threadId,
+          rows(),
+          (row, id) => row.parentThreadId === id,
+        );
+        return [
+          {
+            threadId,
+            descendantIds: rows()
+              .filter(
+                (row) =>
+                  found.has(row.id) &&
+                  row.deletedAt === null &&
+                  (includeArchived || row.archivedAt === null) &&
+                  (includeHidden || row.visibility === "visible"),
+              )
+              .map((row) => row.id),
+          },
+        ];
+      }),
     }),
   };
 }
@@ -387,6 +431,52 @@ describe("retention plugin", () => {
       expect(await host.harness.callRpc("state", null)).toMatchObject({
         lastRun: { archivedCount: 1, failedCount: 0 },
       });
+    } finally {
+      await host.harness.dispose();
+    }
+  });
+  it("does not archive a group when a child or hidden side chat appears after the sweep selected it", async () => {
+    let selected = false;
+    const rows = () => [
+      makeThreadResponse({ id: "thr_a", updatedAt: 1 }),
+      makeThreadResponse({ id: "thr_b", updatedAt: 1 }),
+      makeThreadResponse({ id: "thr_c", updatedAt: 1 }),
+      ...(selected
+        ? [
+            makeThreadResponse({ id: "thr_child", parentThreadId: "thr_a" }),
+            makeThreadResponse({
+              id: "thr_side_chat",
+              parentThreadId: "thr_b",
+              visibility: "hidden",
+            }),
+          ]
+        : []),
+    ];
+    const threads = fakeThreads(rows);
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          ...threads,
+          list: async (args) => {
+            const page = await threads.list(args);
+            if (args.threadIds === undefined) selected = true;
+            return page;
+          },
+          archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: 30,
+        deleteAfterDays: null,
+      });
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.archive")).toEqual([
+        [{ threadId: "thr_c" }],
+      ]);
     } finally {
       await host.harness.dispose();
     }

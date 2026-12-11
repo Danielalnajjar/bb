@@ -53,6 +53,16 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
       null
     );
   }
+  async function serverDescendants(threadId: string) {
+    const { threads } = await bb.sdk.threads.experimental_listDescendants({
+      threadIds: [threadId],
+      includeArchived: true,
+      includeHidden: true,
+    });
+    return (
+      threads.find((entry) => entry.threadId === threadId)?.descendantIds ?? []
+    );
+  }
   async function candidates(policy: Policy) {
     const threads = await readThreads(bb);
     return selectCandidates(threads, policy, Date.now());
@@ -108,15 +118,22 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
           const label =
             action === "coldStore" ? "move to cold storage" : action;
           try {
-            const cascade = await serverCascade(
-              candidate.rootId,
-              action === "archive" ? "archive" : "delete",
-            );
+            const [cascade, descendants] = await Promise.all([
+              serverCascade(
+                candidate.rootId,
+                action === "archive" ? "archive" : "delete",
+              ),
+              action === "archive" ? serverDescendants(candidate.rootId) : [],
+            ]);
             if (disposed) return;
             if (cascade === null) continue;
             const [byId, pointing] = await Promise.all([
               readThreadsById(bb, [
-                ...new Set([...candidate.relatedIds, ...cascade]),
+                ...new Set([
+                  ...candidate.relatedIds,
+                  ...cascade,
+                  ...descendants,
+                ]),
               ]),
               action === "coldStore"
                 ? readThreadsPointingAt(bb, candidate.rootId)
@@ -129,9 +146,10 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
             ].find((entry) => entry.rootId === candidate.rootId);
             if (disposed) return;
             if (fresh === undefined) continue;
-            const outside = cascade.filter(
-              (id) => !fresh.memberIds.includes(id),
-            );
+            const outside = [
+              ...cascade,
+              ...descendants.filter((id) => byId.get(id)?.archivedAt === null),
+            ].filter((id) => !fresh.memberIds.includes(id));
             if (outside.length > 0) {
               const key = `${action}:${candidate.rootId}`;
               if (!reportedCascades.has(key)) {
