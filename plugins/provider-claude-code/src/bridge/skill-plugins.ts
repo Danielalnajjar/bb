@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -38,6 +39,10 @@ const VOLATILE_GLOBAL_SKILLS_RE =
 const STALE_TEMP_ENTRY_RE =
   /^(?:\..+\.[0-9a-f-]{36}\.tmp|\.stage-[0-9a-f-]{36})$/;
 const STALE_TEMP_MAX_AGE_MS = 60_000;
+const FILTERED_DIR = "filtered";
+const FILTERED_ENTRY_RE = /^[0-9a-f]{64}$/;
+const PLUGIN_ENTRY_RE = /^[0-9a-f]{16}$/;
+let fallbackBaseDir: string | null = null;
 
 function stripTrailingSeparators(path: string): string {
   const stripped = path.replace(/[\\/]+$/, "");
@@ -271,12 +276,17 @@ export function ensureClaudeSkillPlugin(args: {
   return pluginPath;
 }
 
+function fallbackSkillPluginsBaseDir(): string {
+  fallbackBaseDir ??= mkdtempSync(join(tmpdir(), "bb-claude-skill-plugins-"));
+  return fallbackBaseDir;
+}
+
 export function createClaudeSkillPluginsRoot(
-  baseDir = join(tmpdir(), "bb-claude-skill-plugins"),
+  baseDir?: string,
   claudeDir?: string,
 ): string {
   const pluginsRoot = join(
-    baseDir,
+    baseDir ?? fallbackSkillPluginsBaseDir(),
     SKILL_PLUGINS_DIR,
     resolveProfileDirName(claudeDir),
   );
@@ -348,7 +358,7 @@ export async function filterClaudeSkillRoots(args: {
         ),
       )
       .digest("hex");
-    const filteredRoot = join(args.pluginsRoot, "filtered");
+    const filteredRoot = join(args.pluginsRoot, FILTERED_DIR);
     const filteredPath = join(filteredRoot, hash);
     if (!existsSync(filteredPath)) {
       mkdirSync(filteredRoot, { recursive: true, mode: 0o700 });
@@ -378,6 +388,43 @@ export async function filterClaudeSkillRoots(args: {
     filtered.push({ id: root.id, path: filteredPath });
   }
   return filtered;
+}
+
+function hasMissingTarget(dir: string): boolean {
+  const entries = readdirSync(dir);
+  return (
+    entries.length === 0 ||
+    entries.some((name) => !existsSync(join(dir, name)))
+  );
+}
+
+/**
+ * Removes filtered sets and plugin folders that no current root uses and
+ * whose skills are gone (their catalog was collected). Other sessions of the
+ * profile share these folders, so a folder that still resolves stays.
+ */
+export function pruneUnusedClaudeSkillPlugins(args: {
+  pluginsRoot: string;
+  inUse: readonly string[];
+}): void {
+  const inUse = new Set(args.inUse.map((path) => resolve(path)));
+  const prune = (dir: string, pattern: RegExp, isUnused: (entry: string) => boolean) => {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const entry = join(dir, name);
+      if (!pattern.test(name) || inUse.has(resolve(entry))) continue;
+      try {
+        if (isUnused(entry)) rmSync(entry, { recursive: true, force: true });
+      } catch {}
+    }
+  };
+  prune(join(args.pluginsRoot, FILTERED_DIR), FILTERED_ENTRY_RE, hasMissingTarget);
+  prune(args.pluginsRoot, PLUGIN_ENTRY_RE, (entry) => !existsSync(join(entry, "skills")));
 }
 
 export function claudeSkillsConfigDirectory(env: NodeJS.ProcessEnv): string {
