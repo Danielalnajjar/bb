@@ -107,7 +107,7 @@ it("syntax-colors Pug, TypeScript and SCSS in a Vue diff rendered by the worker"
       1,
     );
   } finally {
-    releasePierreWorkerPool();
+    releasePierreWorkerPool({ immediate: true });
     await disposeHighlighter();
   }
 });

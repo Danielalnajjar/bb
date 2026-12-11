@@ -12,10 +12,25 @@ import {
   type CodeThemePair,
 } from "./pierre-worker-pool-theme";
 
+export const DIFF_WORKER_IDLE_TTL_MS = 30_000;
+const DIFF_WORKER_TOTAL_AST_LRU_CACHE_SIZE = 240;
+const DIFF_WORKER_TOKENIZE_MAX_LINE_LENGTH = 1_000;
+
 const WORKER_POOL_OPTIONS = {
   workerFactory: createDiffWorker,
   poolSize: getDiffWorkerPoolSize(),
+  totalASTLRUCacheSize: DIFF_WORKER_TOTAL_AST_LRU_CACHE_SIZE,
 };
+
+let activeConsumers = 0;
+let idleTerminationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTerminationTimer(): void {
+  if (idleTerminationTimer !== null) {
+    clearTimeout(idleTerminationTimer);
+    idleTerminationTimer = null;
+  }
+}
 
 const COMPONENT_LANGUAGES = ["vue", "svelte", "astro"] as const;
 let componentLanguagesRegistered = false;
@@ -48,14 +63,38 @@ export function acquirePierreWorkerPool(
 ): WorkerPoolManager {
   registerResolvedCodeThemeFiles(registerCustomTheme);
   registerComponentLanguages();
-  return getOrCreateWorkerPoolSingleton({
+  const pool = getOrCreateWorkerPoolSingleton({
     poolOptions: WORKER_POOL_OPTIONS,
-    highlighterOptions: { theme },
+    highlighterOptions: {
+      theme,
+      tokenizeMaxLineLength: DIFF_WORKER_TOKENIZE_MAX_LINE_LENGTH,
+    },
   });
+  clearIdleTerminationTimer();
+  activeConsumers += 1;
+  return pool;
 }
 
-export function releasePierreWorkerPool(): void {
-  terminateWorkerPoolSingleton();
+export function releasePierreWorkerPool(options?: {
+  immediate?: boolean;
+}): void {
+  if (options?.immediate) {
+    activeConsumers = Math.max(0, activeConsumers - 1);
+    if (activeConsumers > 0) return;
+    clearIdleTerminationTimer();
+    terminateWorkerPoolSingleton();
+    return;
+  }
+  if (activeConsumers === 0) return;
+  activeConsumers -= 1;
+  if (activeConsumers > 0) return;
+  clearIdleTerminationTimer();
+  idleTerminationTimer = setTimeout(() => {
+    idleTerminationTimer = null;
+    if (activeConsumers === 0) {
+      terminateWorkerPoolSingleton();
+    }
+  }, DIFF_WORKER_IDLE_TTL_MS);
 }
 
 export function PierreWorkerPoolThemeSync({

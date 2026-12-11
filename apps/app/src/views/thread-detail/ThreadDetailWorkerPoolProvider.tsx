@@ -72,10 +72,12 @@ export function ThreadDetailWorkerPoolProvider({
   useEffect(() => {
     if (loaded === null) return;
     let cancelled = false;
-    const markInitialized = () => {
-      if (!cancelled) setInitializedPool(loaded.pool);
-    };
-    void loaded.pool.initialize().then(markInitialized, markInitialized);
+    if (!loaded.pool.isInitialized() && loaded.pool.isWorkingPool()) {
+      const markInitialized = () => {
+        if (!cancelled) setInitializedPool(loaded.pool);
+      };
+      void loaded.pool.initialize().then(markInitialized, markInitialized);
+    }
     return () => {
       cancelled = true;
       loaded.module.releasePierreWorkerPool();
@@ -85,7 +87,10 @@ export function ThreadDetailWorkerPoolProvider({
   const ready =
     !canUseWorkers ||
     loadFailed ||
-    (loaded !== null && initializedPool === loaded.pool);
+    (loaded !== null &&
+      (initializedPool === loaded.pool ||
+        loaded.pool.isInitialized() ||
+        !loaded.pool.isWorkingPool()));
   const pool = loaded?.pool;
   const gate = useMemo<PierreWorkerPoolGate>(
     () => ({ ready, pool, request }),

@@ -3,23 +3,47 @@ import { describe, expect, it, vi } from "vitest";
 import { syncPierreWorkerPoolTheme } from "./pierre-worker-pool-theme";
 
 const CURRENT = { dark: "pierre-dark", light: "pierre-light" };
+const BASE_RENDER_OPTIONS: ReturnType<
+  WorkerPoolManager["getDiffRenderOptions"]
+> = {
+  theme: CURRENT,
+  useTokenTransformer: false,
+  tokenizeMaxLineLength: 1_000,
+  lineDiffType: "word-alt",
+  maxLineDiffLength: 1_000,
+};
 
-function createFakePool() {
+function createFakePool(
+  renderOptions: ReturnType<
+    WorkerPoolManager["getDiffRenderOptions"]
+  > = BASE_RENDER_OPTIONS,
+) {
+  const getDiffRenderOptions = vi.fn<WorkerPoolManager["getDiffRenderOptions"]>(
+    () => ({ ...renderOptions }),
+  );
   const setRenderOptions = vi.fn<WorkerPoolManager["setRenderOptions"]>(() =>
     Promise.resolve(),
   );
-  return { pool: { setRenderOptions }, setRenderOptions };
+  return {
+    pool: { getDiffRenderOptions, setRenderOptions },
+    getDiffRenderOptions,
+    setRenderOptions,
+  };
 }
 
 describe("syncPierreWorkerPoolTheme", () => {
-  it("pushes a theme change once, then stays quiet until the next change", () => {
-    const { pool, setRenderOptions } = createFakePool();
+  it("pushes a theme change once while preserving existing render options", () => {
+    const { pool, getDiffRenderOptions, setRenderOptions } = createFakePool();
     const next = { dark: "github-dark", light: CURRENT.light };
 
     syncPierreWorkerPoolTheme(pool, CURRENT, CURRENT);
     syncPierreWorkerPoolTheme(pool, CURRENT, next);
+    expect(getDiffRenderOptions).toHaveBeenCalledTimes(1);
     expect(setRenderOptions).toHaveBeenCalledTimes(1);
-    expect(setRenderOptions).toHaveBeenCalledWith({ theme: next });
+    expect(setRenderOptions).toHaveBeenCalledWith({
+      ...BASE_RENDER_OPTIONS,
+      theme: next,
+    });
 
     syncPierreWorkerPoolTheme(pool, CURRENT, { ...next });
     expect(setRenderOptions).toHaveBeenCalledTimes(1);
@@ -35,6 +59,24 @@ describe("syncPierreWorkerPoolTheme", () => {
     );
 
     expect(setRenderOptions).toHaveBeenCalledTimes(1);
-    expect(setRenderOptions).toHaveBeenCalledWith({ theme: CURRENT });
+    expect(setRenderOptions).toHaveBeenCalledWith({
+      ...BASE_RENDER_OPTIONS,
+      theme: CURRENT,
+    });
+  });
+
+  it("updates a warm re-acquired pool when the theme changed while idle", () => {
+    const { pool, setRenderOptions } = createFakePool();
+    const next = { dark: "github-dark", light: "github-light" };
+
+    syncPierreWorkerPoolTheme(pool, CURRENT, CURRENT);
+    expect(setRenderOptions).not.toHaveBeenCalled();
+
+    syncPierreWorkerPoolTheme(pool, next, next);
+    expect(setRenderOptions).toHaveBeenCalledTimes(1);
+    expect(setRenderOptions).toHaveBeenCalledWith({
+      ...BASE_RENDER_OPTIONS,
+      theme: next,
+    });
   });
 });

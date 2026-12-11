@@ -14,9 +14,14 @@ import { settleLazyModules } from "@/test/lazy-modules";
 
 let finishPoolInitialization: () => void = () => {};
 let poolInitialization = Promise.resolve();
+let poolInitialized = false;
+let poolWorking = true;
+const initializePool = vi.fn(() => poolInitialization);
 const fakePool = {
   kind: "fake-pool",
-  initialize: () => poolInitialization,
+  initialize: () => initializePool(),
+  isInitialized: () => poolInitialized,
+  isWorkingPool: () => poolWorking,
 } as unknown as WorkerPoolManager;
 const acquirePierreWorkerPool = vi.fn((_theme: unknown) => fakePool);
 const releasePierreWorkerPool = vi.fn();
@@ -36,6 +41,8 @@ class FakeWorker {}
 beforeEach(() => {
   vi.stubGlobal("Worker", FakeWorker);
   poolInitialization = Promise.resolve();
+  poolInitialized = false;
+  poolWorking = true;
 });
 
 afterEach(() => {
@@ -156,6 +163,42 @@ describe("ThreadDetailWorkerPoolProvider", () => {
     expect(screen.getByTestId("diff-consumer").textContent).toBe(
       "ready with pool",
     );
+  });
+
+  it("marks consumers ready synchronously without re-initializing a warm pool", async () => {
+    poolInitialized = true;
+    const { unmount } = render(
+      <ThreadDetailWorkerPoolProvider>
+        <DiffConsumer />
+      </ThreadDetailWorkerPoolProvider>,
+    );
+    await settleLazyModules();
+    expect(acquirePierreWorkerPool).toHaveBeenCalledTimes(1);
+    expect(initializePool).not.toHaveBeenCalled();
+    expect(screen.getByTestId("diff-consumer").textContent).toBe(
+      "ready with pool",
+    );
+
+    unmount();
+    expect(releasePierreWorkerPool).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks consumers ready synchronously when the pool is not a working pool", async () => {
+    poolWorking = false;
+    const { unmount } = render(
+      <ThreadDetailWorkerPoolProvider>
+        <DiffConsumer />
+      </ThreadDetailWorkerPoolProvider>,
+    );
+    await settleLazyModules();
+    expect(acquirePierreWorkerPool).toHaveBeenCalledTimes(1);
+    expect(initializePool).not.toHaveBeenCalled();
+    expect(screen.getByTestId("diff-consumer").textContent).toBe(
+      "ready with pool",
+    );
+
+    unmount();
+    expect(releasePierreWorkerPool).toHaveBeenCalledTimes(1);
   });
 
   it("marks consumers ready at once when the page has no Worker support", async () => {

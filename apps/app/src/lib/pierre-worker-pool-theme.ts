@@ -12,7 +12,10 @@ export interface CodeThemePair {
   light: string;
 }
 
-type ThemeablePierreWorkerPool = Pick<WorkerPoolManager, "setRenderOptions">;
+type ThemeablePierreWorkerPool = Pick<
+  WorkerPoolManager,
+  "getDiffRenderOptions" | "setRenderOptions"
+>;
 
 const appliedThemeByPool = new WeakMap<
   ThemeablePierreWorkerPool,
@@ -51,7 +54,8 @@ export function syncPierreWorkerPoolTheme(
   }
   if (areCodeThemePairsEqual(applied, theme)) return;
   appliedThemeByPool.set(pool, theme);
-  void pool.setRenderOptions({ theme }).catch((error: unknown) => {
+  const current = pool.getDiffRenderOptions();
+  void pool.setRenderOptions({ ...current, theme }).catch((error: unknown) => {
     console.error(
       "Failed to apply the code theme to the Pierre worker pool",
       error,
