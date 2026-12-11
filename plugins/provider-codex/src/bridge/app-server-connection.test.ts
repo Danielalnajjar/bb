@@ -1,3 +1,4 @@
+import { createServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -384,4 +385,69 @@ describe("codex app-server connection", () => {
       await stopConnection(connection, exited.promise);
     }
   }, 30_000);
+
+  it("terminates grandchild sleepers in the provider process group on kill()", async ({
+    skip,
+  }) => {
+    skip(process.platform === "win32", "POSIX process group test");
+    const connected = deferred<Socket>();
+    const grandchildClosed = deferred<void>();
+    const server = createServer((socket) => {
+      connected.resolve(socket);
+      socket.once("close", () => grandchildClosed.resolve());
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("Expected TCP server address");
+    }
+
+    const ready = deferred<void>();
+    const exited = deferred<CodexAppServerExitInfo>();
+    const grandchildScript = [
+      'const net = require("node:net");',
+      `const sock = net.connect(${address.port}, "127.0.0.1");`,
+      "setInterval(() => {}, 1000);",
+    ].join("");
+    const childScript = [
+      'const { spawn } = require("node:child_process");',
+      `spawn(process.execPath, ["-e", ${JSON.stringify(grandchildScript)}], { stdio: "ignore" });`,
+      "process.stdin.resume();",
+      'process.stdin.on("end", () => process.exit(0));',
+      'process.stdout.write(JSON.stringify({ method: "ready" }) + "\\n");',
+    ].join("");
+
+    const connection = createCodexAppServerConnection({
+      command: process.execPath,
+      args: ["-e", childScript],
+      cwd: process.cwd(),
+      env: process.env,
+      recordThreadId: null,
+      onNotification: (method) => {
+        if (method === "ready") ready.resolve();
+      },
+      onRequest: () => undefined,
+      onExit: exited.resolve,
+    });
+
+    try {
+      await ready.promise;
+      const socket = await connected.promise;
+      expect(socket.destroyed).toBe(false);
+
+      await connection.kill();
+      await expect(
+        Promise.race([
+          grandchildClosed.promise.then(() => "closed"),
+          delay(2_000).then(() => "still-alive"),
+        ]),
+      ).resolves.toBe("closed");
+    } finally {
+      await stopConnection(connection, exited.promise);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
 });

@@ -12,6 +12,7 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { createProcessLifeline } from "@bb/test-helpers";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HostToolchain,
@@ -225,6 +226,36 @@ describe.skipIf(process.platform === "win32")("host toolchain recovery", () => {
     expect(toolchain.environment().PATH?.split(delimiter)).toContain(
       "/usr/bin",
     );
+  }, 10000);
+
+  it("terminates grandchild processes when a detached login-shell probe times out", async () => {
+    const root = await scratch();
+    const lifeline = await createProcessLifeline();
+    try {
+      const holder = join(root, "grandchild.cjs");
+      await writeFile(
+        holder,
+        `${lifeline.holdSource("probe-grandchild")}setInterval(() => {}, 1000);`,
+      );
+      const shell = join(root, "sh");
+      await script(
+        shell,
+        `#!/bin/sh\n"${process.execPath}" "${holder}" &\nwait\n`,
+      );
+      const toolchain = new HostToolchain({
+        HOME: root,
+        PATH: "/usr/bin:/bin",
+        SHELL: shell,
+      });
+      const refresh = toolchain.refresh();
+      const [grandchild] = await lifeline.waitForHolders(1);
+      expect(grandchild?.alive()).toBe(true);
+      await refresh;
+      await grandchild?.exited;
+      expect(grandchild?.alive()).toBe(false);
+    } finally {
+      await lifeline.close();
+    }
   }, 10000);
 
   it("replaces a login-only fallback with a slow interactive shell's PATH without probing it twice", async () => {

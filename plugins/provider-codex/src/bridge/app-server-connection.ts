@@ -1,12 +1,10 @@
-import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
   BRIDGE_JSON_RPC_ERRORS,
-  experimental_killPortableProcess,
   experimental_readBoundedLines,
   experimental_recordProviderChildIo,
   experimental_serializeJsonRpcLine,
-  experimental_spawnPortableProcess,
+  experimental_spawnManagedProcess,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import type { z } from "zod";
 
@@ -14,6 +12,7 @@ const STDERR_TAIL_MAX_CHUNKS = 40;
 const CLOSE_AFTER_EXIT_GRACE_MS = 1_000;
 const TERMINATE_ESCALATION_MS = 1_000;
 const KILL_ESCALATION_MS = 4_000;
+const KILL_GRACE_AFTER_EOF_MS = KILL_ESCALATION_MS - TERMINATE_ESCALATION_MS;
 const CLOSED_STDIN_ERROR_CODES = new Set([
   "EPIPE",
   "EOF",
@@ -133,13 +132,13 @@ function isClosedChildStdinError(error: Error): boolean {
 export function createCodexAppServerConnection(
   options: CreateCodexAppServerConnectionOptions,
 ): CodexAppServerConnection {
-  const child: ChildProcess = experimental_spawnPortableProcess({
+  const managed = experimental_spawnManagedProcess({
     command: options.command,
     args: options.args,
     cwd: options.cwd,
     env: options.env,
-    stdio: ["pipe", "pipe", "pipe"],
   });
+  const { child } = managed;
   experimental_recordProviderChildIo(child, {
     threadId: options.recordThreadId,
   });
@@ -156,10 +155,22 @@ export function createCodexAppServerConnection(
   let killStarted = false;
   let stdinFailure: CodexAppServerExitedError | null = null;
   let closeGraceTimer: NodeJS.Timeout | null = null;
+  let eofGraceTimer: NodeJS.Timeout | null = null;
+  let stopPromise: Promise<void> | null = null;
+  let killPromise: Promise<void> | null = null;
+  let onKillChildExit: (() => void) | null = null;
   let resolveExit!: () => void;
   const exitPromise = new Promise<void>((resolve) => {
     resolveExit = resolve;
   });
+
+  function stopManagedProcess(gracePeriodMs: number): Promise<void> {
+    stopPromise ??= managed
+      .stop({ gracePeriodMs })
+      .then(() => undefined)
+      .catch(() => undefined);
+    return stopPromise;
+  }
 
   function pushStderrChunk(chunk: string): void {
     stderrChunks.push(chunk);
@@ -179,24 +190,42 @@ export function createCodexAppServerConnection(
   }
 
   function killChild(): Promise<void> {
-    if (finalized || killStarted) {
-      return exitPromise;
+    if (killPromise !== null) {
+      return killPromise;
+    }
+    if (finalized) {
+      killPromise = stopPromise ?? exitPromise;
+      return killPromise;
     }
     killStarted = true;
-    const termination = setTimeout(() => {
-      if (!finalized && exitStatus === null) {
-        experimental_killPortableProcess(child, "SIGTERM");
+    let resolveStopTriggered!: () => void;
+    const stopTriggered = new Promise<void>((resolve) => {
+      resolveStopTriggered = resolve;
+    });
+    const triggerStop = (): void => {
+      if (eofGraceTimer !== null) {
+        clearTimeout(eofGraceTimer);
+        eofGraceTimer = null;
       }
+      onKillChildExit = null;
+      void stopManagedProcess(KILL_GRACE_AFTER_EOF_MS).finally(
+        resolveStopTriggered,
+      );
+    };
+    eofGraceTimer = setTimeout(() => {
+      eofGraceTimer = null;
+      triggerStop();
     }, TERMINATE_ESCALATION_MS);
-    termination.unref?.();
-    const escalation = setTimeout(() => {
-      if (!finalized) {
-        experimental_killPortableProcess(child, "SIGKILL");
-      }
-    }, KILL_ESCALATION_MS);
-    escalation.unref?.();
+    eofGraceTimer.unref?.();
+    onKillChildExit = triggerStop;
     child.stdin?.end();
-    return exitPromise;
+    if (exitStatus !== null || stopPromise !== null) {
+      triggerStop();
+    }
+    killPromise = Promise.all([exitPromise, stopTriggered]).then(
+      () => undefined,
+    );
+    return killPromise;
   }
 
   function handleBrokenStdin(error: Error): void {
@@ -216,7 +245,7 @@ export function createCodexAppServerConnection(
     stdinFailure = new CodexAppServerExitedError(`codex app-server ${detail}`);
     pushStderrChunk(detail);
     killStarted = true;
-    experimental_killPortableProcess(child, "SIGKILL");
+    void stopManagedProcess(0);
   }
 
   function writeLine(message: object): void {
@@ -245,6 +274,11 @@ export function createCodexAppServerConnection(
       clearTimeout(closeGraceTimer);
       closeGraceTimer = null;
     }
+    if (eofGraceTimer !== null) {
+      clearTimeout(eofGraceTimer);
+      eofGraceTimer = null;
+    }
+    onKillChildExit?.();
     child.stdout?.destroy();
     child.stderr?.destroy();
     const stderrTail = stderrChunks.join("\n");
@@ -367,6 +401,7 @@ export function createCodexAppServerConnection(
 
   child.on("exit", (code, signal) => {
     exitStatus = { code: code ?? null, signal: signal ?? null };
+    onKillChildExit?.();
     closeGraceTimer = setTimeout(() => {
       finalizeExit(exitStatus ?? { code: null, signal: null });
     }, CLOSE_AFTER_EXIT_GRACE_MS);

@@ -956,6 +956,7 @@ export const SURFACE_GROUPS: SurfaceGroup[] = [
           "ExperimentalPluginProviderEnvHealthContext",
           "ExperimentalPluginProviderEnvHealth",
           "experimental_spawnPortableProcess",
+          "experimental_spawnManagedProcess",
           "experimental_killPortableProcess",
           "experimental_serializeJsonRpcLine",
           "PluginProviders",
