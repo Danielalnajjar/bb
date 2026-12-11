@@ -72,13 +72,13 @@ function shouldRememberProjectExecutionDefaults(args: {
 }
 
 function loadThreadParentExecution(
-  deps: Pick<AppDeps, "db">,
+  deps: Pick<AppDeps, "db" | "providerRegistry">,
   parentThread: Thread | null,
 ): ThreadParentExecution | null {
   if (parentThread === null || !isLiveParentThread({ parentThread })) {
     return null;
   }
-  const execution = getLastExecutionOptions(deps, parentThread.id);
+  const execution = getLastExecutionOptions(deps, parentThread);
   return execution === null
     ? null
     : { execution, providerId: parentThread.providerId };

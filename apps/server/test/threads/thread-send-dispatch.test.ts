@@ -290,7 +290,7 @@ describe("queued message auto-send notification", () => {
       });
 
       expect(
-        threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+        threadEvents.getLastExecutionOptions(harness.deps, thread),
       ).toMatchObject({ model: queued.model, reasoningLevel: "high" });
       const statusMessages = parseThreadMessages(socket.messages).filter(
         (message) =>
@@ -334,7 +334,7 @@ describe("user message telemetry", () => {
       });
 
       expect(
-        threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+        threadEvents.getLastExecutionOptions(harness.deps, thread),
       ).toMatchObject({ model: "gpt-5", reasoningLevel: "medium" });
       expect(capture).toHaveBeenCalledWith({
         name: "message_sent",
@@ -1968,7 +1968,7 @@ describe("service tier execution lifecycle", () => {
       });
 
       expect(
-        threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+        threadEvents.getLastExecutionOptions(harness.deps, thread),
       ).toMatchObject({ serviceTier: "default" });
       expect(
         listQueuedThreadCommands(harness, "turn.submit", thread.id),
@@ -2001,7 +2001,7 @@ describe("service tier execution lifecycle", () => {
           }),
         ).resolves.toMatchObject({ delivery: "sent" });
         expect(
-          threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+          threadEvents.getLastExecutionOptions(harness.deps, thread),
         ).toMatchObject({ serviceTier });
         await expect(
           buildExecutionOptions(harness.deps, {}, { threadId: thread.id }),
@@ -2098,7 +2098,7 @@ describe("service tier execution lifecycle", () => {
           await sending;
         }
         expect(
-          threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+          threadEvents.getLastExecutionOptions(harness.deps, thread),
         ).toMatchObject({ serviceTier: "default" });
         await expect(
           buildExecutionOptions(harness.deps, {}, { threadId: thread.id }),
@@ -2144,7 +2144,7 @@ describe("service tier execution lifecycle", () => {
         queuedMessage: { serviceTier: "default" },
       });
       expect(
-        threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+        threadEvents.getLastExecutionOptions(harness.deps, thread),
       ).toMatchObject({ serviceTier: "fast" });
       expect(
         listQueuedThreadCommands(harness, "turn.submit", thread.id),
@@ -2184,7 +2184,7 @@ describe("service tier execution lifecycle", () => {
         }),
       ).rejects.toMatchObject({ status: 409 });
       expect(
-        threadEvents.getLastExecutionOptions(harness.deps, thread.id),
+        threadEvents.getLastExecutionOptions(harness.deps, thread),
       ).toMatchObject({ serviceTier: "fast" });
       expect(getQueuedThreadMessage(harness.db, queued.id)).toMatchObject({
         serviceTier: "default",

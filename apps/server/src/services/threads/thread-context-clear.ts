@@ -3,6 +3,8 @@ import {
   getThread,
   getActivePendingInteractionForThread,
   getActiveStoredTurnId,
+  hasClaimedQueuedThreadMessages,
+  listOpenBackgroundTaskItemRowsForThread,
   readThreadRunState,
   updateThread,
   type DbConnection,
@@ -31,7 +33,10 @@ import {
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { withThreadContextClearGuard } from "./thread-context-mutation-guard.js";
-import { appendThreadEvent } from "./thread-events.js";
+import {
+  appendThreadEvent,
+  switchedAutoPermissionMode,
+} from "./thread-events.js";
 import { stopThreadForCurrentState } from "./thread-lifecycle.js";
 import { buildThreadStatusChangeMetadata } from "./thread-runtime-display.js";
 import { requestQueuedMessageDispatch } from "./queued-message-dispatch.js";
@@ -142,6 +147,9 @@ function assertSwitchable(
     current.environmentId !== thread.environmentId ||
     current.status !== "idle" ||
     getActiveStoredTurnId(db, thread.id) !== null ||
+    hasClaimedQueuedThreadMessages(db, thread.id) ||
+    listOpenBackgroundTaskItemRowsForThread(db, { threadId: thread.id })
+      .length > 0 ||
     run.requests.length ||
     run.heldCompletion ||
     run.stop
@@ -203,19 +211,17 @@ export async function switchThreadProvider(
         "invalid_request",
         `No matching model in the ${providerId} catalog`,
       );
-    const execution = resolveThreadExecutionOverrideUpdate(
-      deps.providerRegistry,
-      {
-        providerId,
-        models,
-        fallbackModel: model.model,
-        existing: { modelOverride: null, reasoningLevelOverride: null },
-        patch: {
-          model: model.model,
-          reasoningLevel: patch.reasoningLevel ?? model.defaultReasoningEffort,
-        },
+    const reasoningLevel = patch.reasoningLevel ?? model.defaultReasoningEffort;
+    resolveThreadExecutionOverrideUpdate(deps.providerRegistry, {
+      providerId,
+      models,
+      fallbackModel: model.model,
+      existing: { modelOverride: null, reasoningLevelOverride: null },
+      patch: {
+        model: model.model,
+        reasoningLevel,
       },
-    );
+    });
     assertSwitchable(deps.db, thread, deps.providerRegistry, providerId);
     const released = await callHostOnlineRpcForWork(deps, {
       command: buildThreadStopCommand({
@@ -242,7 +248,15 @@ export async function switchThreadProvider(
         assertSwitchable(tx, thread, deps.providerRegistry, providerId);
         updateThread(tx, notifications, thread.id, {
           ...metadata,
-          provider: { providerId, ...execution },
+          provider: {
+            providerId,
+            modelOverride: model.model,
+            reasoningLevelOverride: reasoningLevel,
+            queuedAutoMode: switchedAutoPermissionMode(
+              deps.providerRegistry,
+              providerId,
+            ),
+          },
         });
       },
       providerId,

@@ -76,7 +76,10 @@ Ownership:
   also inherit their former parent's section.
 
   Changing provider clears context, not history, and resets provider-specific
-  options. Resolve pending interactions and wait for the thread to be idle.
+  options. Queued messages keep their contents and schedule but use the new
+  model, reasoning level and default service tier. If the provider does not
+  support auto permissions, inherited auto is reduced to accept-edits when
+  available. Resolve pending interactions and finish background tasks first.
   Model and reasoning updates are checked against the selected provider and
   apply from the next turn. Without --provider the current provider stays set.
   Example: bb thread update <id> --provider codex --model gpt-6.3-astra --reasoning-level high
