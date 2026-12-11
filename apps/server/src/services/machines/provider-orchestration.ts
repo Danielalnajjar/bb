@@ -863,6 +863,13 @@ export async function requestMachineSuspension(
   hostId: string,
 ): Promise<void> {
   requireActiveSuspendableMachine(deps, hostId);
+  await suspendCheckedMachine(deps, hostId);
+}
+
+async function suspendCheckedMachine(
+  deps: Deps,
+  hostId: string,
+): Promise<void> {
   await suspendMachine(deps, hostId, true);
   if (listThreadIdsWithHostOfflineQueueWaits(deps.db, hostId).length > 0) {
     requestQueuedMachineReadiness(deps, hostId);
@@ -871,7 +878,7 @@ export async function requestMachineSuspension(
 
 export function startMachineSuspension(deps: Deps, hostId: string): void {
   requireActiveSuspendableMachine(deps, hostId);
-  void requestMachineSuspension(deps, hostId).catch((error: unknown) => {
+  void suspendCheckedMachine(deps, hostId).catch((error: unknown) => {
     deps.logger.warn(
       { hostId, error: errorMessage(error) },
       "Requested machine suspension will retry in the lifecycle sweep",
