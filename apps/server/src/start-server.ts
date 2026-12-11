@@ -674,8 +674,8 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
         });
       });
       await closeWebSockets();
-      await readPool.close();
       await closeServer;
+      await readPool.close();
       await telemetry.stop();
       await walCheckpointer.stop();
     })();

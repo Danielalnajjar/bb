@@ -99,6 +99,10 @@ export interface ThreadTimelineReleaseTask {
   threadId: string;
 }
 
+export interface ThreadTimelineUnwatchTask {
+  watchId: string;
+}
+
 export interface ThreadTimelineServedWindow {
   previous: ThreadTimelineResponse | undefined;
   response: ThreadTimelineResponse;
@@ -129,6 +133,7 @@ interface ThreadTimelineWindowState {
     task: ThreadTimelineReadTask,
   ): ThreadTimelineServedWindow;
   release(task: ThreadTimelineReleaseTask): void;
+  unwatch(task: ThreadTimelineUnwatchTask): void;
 }
 
 interface PushGroup {
@@ -368,6 +373,9 @@ export function createThreadTimelineWindowState(options: {
     },
     release({ tag, threadId }) {
       servedWindows.release(threadId, tag);
+    },
+    unwatch({ watchId }) {
+      lastPushedByWatchId.delete(watchId);
     },
     forgetThread(threadId) {
       servedWindows.invalidateThread(threadId);

@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import {
+  DbReadPoolUnavailableError,
   getAppSettings,
   getThread,
   readThreadEventRewriteGenerations,
@@ -20,6 +21,7 @@ import type {
   ThreadTimelinePushTarget,
   ThreadTimelinePushTask,
   ThreadTimelineReadTask,
+  ThreadTimelineUnwatchTask,
   ThreadTimelineWindowContext,
   ThreadTimelineWindowRequest,
 } from "./thread-timeline-window-state.js";
@@ -165,7 +167,7 @@ export function createThreadTimelineWindows(
       thread,
     };
     const result: ThreadTimelinePushResult = JSON.parse(
-      await runThreadRead(deps, "timeline.push", task, threadId),
+      await deps.readPool.run("timeline.push", task, { affinityKey: threadId }),
     );
     const builtAt = performance.now();
     result.targets.forEach(({ groups }, targetIndex) => {
@@ -201,9 +203,13 @@ export function createThreadTimelineWindows(
     schedule.timer = null;
     schedule.inFlight = true;
     const startedAt = performance.now();
+    let workerStopped = false;
     try {
       await pushThread(threadId);
     } catch (error) {
+      workerStopped =
+        error instanceof DbReadPoolUnavailableError &&
+        error.reason === "worker-exited";
       deps.logger.warn(
         {
           threadId,
@@ -214,8 +220,13 @@ export function createThreadTimelineWindows(
     }
     const finishedAt = performance.now();
     schedule.inFlight = false;
+    // A push lost with its worker is retried once a fresh worker can take it.
     schedule.nextAllowedAt =
-      finishedAt + Math.min(MAX_PUSH_PAUSE_MS, finishedAt - startedAt);
+      finishedAt +
+      (workerStopped
+        ? MAX_PUSH_PAUSE_MS
+        : Math.min(MAX_PUSH_PAUSE_MS, finishedAt - startedAt));
+    schedule.rerun ||= workerStopped;
     if (schedule.rerun && pushSchedulesByThreadId.get(threadId) === schedule) {
       schedule.rerun = false;
       schedulePush(threadId);
@@ -242,6 +253,21 @@ export function createThreadTimelineWindows(
       Math.max(0, schedule.nextAllowedAt - performance.now()),
     );
   }
+
+  deps.hub.onWatchedTargets(["thread-timeline"], ({ stopped }) => {
+    for (const target of stopped) {
+      const watchId = watchIds.get(target);
+      if (watchId === undefined) {
+        continue;
+      }
+      watchIds.delete(target);
+      deps.readPool.post(
+        "timeline.unwatch",
+        { watchId } satisfies ThreadTimelineUnwatchTask,
+        { affinityKey: target.threadId },
+      );
+    }
+  });
 
   deps.hub.onThreadTimelineTag((target, tag) => {
     deps.readPool.post(
