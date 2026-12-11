@@ -21,7 +21,6 @@ import type {
   ThreadQueuedWork,
   ThreadRuntimeState,
   ThreadStatus,
-  ThreadWithRuntime,
 } from "@bb/domain";
 import {
   extractThreadTimelineActivePlanTurn,
@@ -78,10 +77,6 @@ interface ResolveThreadRuntimeStateFromLatestSessionArgs {
 interface ToThreadResponseFromThreadArgs {
   now?: number;
   thread: Thread;
-}
-
-interface ToThreadResponseWithHostArgs extends ToThreadResponseFromThreadArgs {
-  environmentHostId: string | null;
 }
 
 interface ToThreadListEntryResponsesArgs {
@@ -329,19 +324,53 @@ function toThreadStatusChangeMetadata(
   };
 }
 
-function toThreadResponseWithHost(
-  deps: ThreadRuntimeDisplayDeps,
-  args: ToThreadResponseWithHostArgs,
-): ThreadWithRuntime {
-  const thread = toPublicThread(args.thread);
+type ThreadResponseDerivedFields = Pick<
+  ThreadResponse,
+  | "runtime"
+  | "activeBackgroundAgentCount"
+  | "canRestoreEnvironment"
+  | "canEditMessages"
+  | "canSpawnChild"
+  | "failedTurn"
+  | "queuedMessageCount"
+  | "workEnvironmentIds"
+>;
+
+type ThreadResponseDerivedFieldReaders = {
+  [
+    K in keyof ThreadResponseDerivedFields
+  ]: () => ThreadResponseDerivedFields[K];
+};
+
+function threadResponseDerivedFieldReaders(
+  deps: ThreadRuntimeDisplayDeps & ThreadMessageEditPolicyDeps,
+  args: ToThreadResponseFromThreadArgs,
+): ThreadResponseDerivedFieldReaders {
+  const { thread } = args;
   return {
-    ...thread,
-    runtime: resolveThreadRuntimeState(deps, {
-      environmentHostId: args.environmentHostId,
-      failure: getThreadFailureKind(deps.db, thread.id),
-      now: args.now,
-      status: thread.status,
-    }),
+    runtime: () =>
+      resolveThreadRuntimeState(deps, {
+        environmentHostId: resolveThreadEnvironmentHostId(deps, thread),
+        failure: getThreadFailureKind(deps.db, thread.id),
+        now: args.now,
+        status: thread.status,
+      }),
+    activeBackgroundAgentCount: () =>
+      listActiveBackgroundTaskCountsByThreadIds(deps.db, {
+        threadIds: [thread.id],
+      })[0]?.activeBackgroundAgentCount ?? 0,
+    canRestoreEnvironment: () => canRestoreThreadEnvironment(deps, { thread }),
+    canEditMessages: () => canThreadEditMessages(deps, thread),
+    canSpawnChild: () => canThreadSpawnChild(deps, { thread }),
+    failedTurn: () => loadThreadFailedTurn(deps, thread),
+    queuedMessageCount: () =>
+      listQueuedThreadMessageCountsByThreadIds(deps.db, {
+        threadIds: [thread.id],
+      })[0]?.queuedMessageCount ?? 0,
+    workEnvironmentIds: () =>
+      listWorkEnvironmentIdsByThreadIds(deps.db, {
+        threadIds: [thread.id],
+      }).get(thread.id) ?? [],
   };
 }
 
@@ -349,30 +378,64 @@ export function toThreadResponseFromThread(
   deps: ThreadRuntimeDisplayDeps & ThreadMessageEditPolicyDeps,
   args: ToThreadResponseFromThreadArgs,
 ): ThreadResponse {
-  const threadWithRuntime = toThreadResponseWithHost(deps, {
-    ...args,
-    environmentHostId: resolveThreadEnvironmentHostId(deps, args.thread),
-  });
+  const read = threadResponseDerivedFieldReaders(deps, args);
   return {
-    ...threadWithRuntime,
-    activeBackgroundAgentCount:
-      listActiveBackgroundTaskCountsByThreadIds(deps.db, {
-        threadIds: [args.thread.id],
-      })[0]?.activeBackgroundAgentCount ?? 0,
-    canRestoreEnvironment: canRestoreThreadEnvironment(deps, {
-      thread: args.thread,
-    }),
-    canEditMessages: canThreadEditMessages(deps, args.thread),
-    canSpawnChild: canThreadSpawnChild(deps, { thread: args.thread }),
-    failedTurn: loadThreadFailedTurn(deps, args.thread),
-    queuedMessageCount:
-      listQueuedThreadMessageCountsByThreadIds(deps.db, {
-        threadIds: [args.thread.id],
-      })[0]?.queuedMessageCount ?? 0,
-    workEnvironmentIds:
-      listWorkEnvironmentIdsByThreadIds(deps.db, {
-        threadIds: [args.thread.id],
-      }).get(args.thread.id) ?? [],
+    ...toPublicThread(args.thread),
+    runtime: read.runtime(),
+    activeBackgroundAgentCount: read.activeBackgroundAgentCount(),
+    canRestoreEnvironment: read.canRestoreEnvironment(),
+    canEditMessages: read.canEditMessages(),
+    canSpawnChild: read.canSpawnChild(),
+    failedTurn: read.failedTurn(),
+    queuedMessageCount: read.queuedMessageCount(),
+    workEnvironmentIds: read.workEnvironmentIds(),
+  };
+}
+
+function readOnce<T>(read: () => T): () => T {
+  let cached: { value: T } | undefined;
+  return () => (cached ??= { value: read() }).value;
+}
+
+export function toLazyThreadResponseFromThread(
+  deps: ThreadRuntimeDisplayDeps & ThreadMessageEditPolicyDeps,
+  args: ToThreadResponseFromThreadArgs,
+): ThreadResponse {
+  const read = threadResponseDerivedFieldReaders(deps, args);
+  const runtime = readOnce(read.runtime);
+  const activeBackgroundAgentCount = readOnce(read.activeBackgroundAgentCount);
+  const canRestoreEnvironment = readOnce(read.canRestoreEnvironment);
+  const canEditMessages = readOnce(read.canEditMessages);
+  const canSpawnChild = readOnce(read.canSpawnChild);
+  const failedTurn = readOnce(read.failedTurn);
+  const queuedMessageCount = readOnce(read.queuedMessageCount);
+  const workEnvironmentIds = readOnce(read.workEnvironmentIds);
+  return {
+    ...toPublicThread(args.thread),
+    get runtime() {
+      return runtime();
+    },
+    get activeBackgroundAgentCount() {
+      return activeBackgroundAgentCount();
+    },
+    get canRestoreEnvironment() {
+      return canRestoreEnvironment();
+    },
+    get canEditMessages() {
+      return canEditMessages();
+    },
+    get canSpawnChild() {
+      return canSpawnChild();
+    },
+    get failedTurn() {
+      return failedTurn();
+    },
+    get queuedMessageCount() {
+      return queuedMessageCount();
+    },
+    get workEnvironmentIds() {
+      return workEnvironmentIds();
+    },
   };
 }
 

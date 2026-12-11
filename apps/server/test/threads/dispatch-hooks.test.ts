@@ -37,6 +37,7 @@ import { createThreadFromRequest } from "../../src/services/threads/thread-creat
 import { moveThreadStatus } from "../helpers/thread-status.js";
 import { createClientTurnRequestId } from "../../src/services/threads/thread-events.js";
 import { toThreadQueuedMessage } from "../../src/services/threads/thread-queued-messages.js";
+import { toThreadResponseFromThread } from "../../src/services/threads/thread-runtime-display.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
   listQueuedThreadCommands,
@@ -299,6 +300,44 @@ describe("message.dispatch hook context", () => {
 
       expect(seen).toEqual([{ environment: null, hostId: host.id }]);
       expect(queuedRows(harness, thread.id)).toHaveLength(1);
+    });
+  });
+
+  it("hands the hook the same thread response a thread read returns", async () => {
+    await withTestHarness(async (harness) => {
+      const seen: { actual: unknown; expected: unknown }[] = [];
+      installHooks({
+        "thread.delete_finalize": [],
+        "message.dispatch": [
+          {
+            pluginId: "limits",
+            handler: (context) => {
+              const stored = getThread(harness.db, context.thread.id);
+              if (stored === null) throw new Error("thread vanished");
+              seen.push({
+                actual: { ...context.thread },
+                expected: toThreadResponseFromThread(harness.deps, {
+                  thread: stored,
+                }),
+              });
+              return { action: "wait", reason: "Inspecting" };
+            },
+          },
+        ],
+      });
+      const { thread } = seedRunnableThread(harness, {
+        hostId: "host-hook-thread-response",
+        status: "idle",
+      });
+
+      await acceptThreadSendRequest(harness.deps, {
+        senderUserId: null,
+        payload: { input: textInput("inspect me"), mode: "auto" },
+        thread,
+      });
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.actual).toEqual(seen[0]?.expected);
     });
   });
 });

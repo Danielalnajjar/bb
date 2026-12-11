@@ -93,7 +93,7 @@ import {
 } from "./thread-startup-store.js";
 import {
   buildThreadStatusChangeMetadata,
-  toThreadResponseFromThread,
+  toLazyThreadResponseFromThread,
 } from "./thread-runtime-display.js";
 import { toThreadQueuedMessage } from "./thread-queued-messages.js";
 import { isPreStartThreadStatus } from "./thread-status.js";
@@ -725,7 +725,7 @@ async function runDispatchAttempt(
   if (!sendNow && hasMessageDispatchHooks()) {
     const outcome = await runMessageDispatchHookPass(deps, {
       thread,
-      threadResponse: toThreadResponseFromThread(deps, { thread }),
+      threadResponse: toLazyThreadResponseFromThread(deps, { thread }),
       project: requirePublicProject(deps.db, thread.projectId),
       environmentId: thread.environmentId,
       intendedHostId:
