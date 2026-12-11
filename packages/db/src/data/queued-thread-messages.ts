@@ -2217,7 +2217,19 @@ export function listQueuedThreadMessagesForApi(
       and(
         liveQueuedThreadMessage(),
         ...(args.threadId === undefined
-          ? []
+          ? [
+              exists(
+                db
+                  .select({ live: sql`1` })
+                  .from(threads)
+                  .where(
+                    and(
+                      eq(threads.id, queuedThreadMessages.threadId),
+                      liveThread,
+                    ),
+                  ),
+              ),
+            ]
           : [eq(queuedThreadMessages.threadId, args.threadId)]),
         ...(args.waitHolder === undefined
           ? []
@@ -2596,6 +2608,14 @@ export function listQueuedThreadMessagesByWaitHolder(
       and(
         eq(queuedThreadMessages.waitHolder, waitHolder),
         automaticallyDrainableQueuedThreadMessage(),
+        exists(
+          db
+            .select({ live: sql`1` })
+            .from(threads)
+            .where(
+              and(eq(threads.id, queuedThreadMessages.threadId), liveThread),
+            ),
+        ),
       ),
     )
     .orderBy(
@@ -2647,6 +2667,14 @@ export function listQueuedThreadMessagePluginWaitRefs(
       and(
         isNotNull(queuedThreadMessages.waitHolder),
         automaticallyDrainableQueuedThreadMessage(),
+        exists(
+          db
+            .select({ live: sql`1` })
+            .from(threads)
+            .where(
+              and(eq(threads.id, queuedThreadMessages.threadId), liveThread),
+            ),
+        ),
       ),
     )
     .orderBy(
@@ -2859,10 +2887,39 @@ export function listThreadIdsWithAppUpdateQueueWaits(
       and(
         sql`json_extract(${queuedThreadMessages.waitingOn}, '$.kind') = 'app-update'`,
         automaticallyDrainableQueuedThreadMessage(),
+        exists(
+          db
+            .select({ live: sql`1` })
+            .from(threads)
+            .where(
+              and(eq(threads.id, queuedThreadMessages.threadId), liveThread),
+            ),
+        ),
       ),
     )
     .all()
     .map((row) => row.threadId);
+}
+
+export function deleteQueuedThreadMessagesForThread(
+  db: DbConnection,
+  notifier: DbNotifier,
+  threadId: string,
+): number {
+  const deleted = db.transaction(
+    (tx) => {
+      const result = tx
+        .delete(queuedThreadMessages)
+        .where(eq(queuedThreadMessages.threadId, threadId))
+        .run();
+      return result.changes;
+    },
+    { behavior: "immediate" },
+  );
+  if (deleted > 0) {
+    notifier.notifyThread(threadId, ["queue-changed"]);
+  }
+  return deleted;
 }
 
 export function deleteQueuedThreadMessage(
