@@ -22,7 +22,10 @@ import {
 } from "@/hooks/cache-owners/thread-timeline-unseen-events";
 import { useConnectionAwareQueryState } from "@/hooks/queries/connection-aware-query-state";
 import { threadTimelineQueryKey } from "@/hooks/queries/query-keys";
-import { isTransientReadError } from "@/hooks/queries/query-helpers";
+import {
+  isTransientReadError,
+  retryTransientRead,
+} from "@/hooks/queries/query-helpers";
 import { useThreadTimeline } from "@/hooks/queries/thread-detail-queries";
 import { BbHttpError, sdk } from "@/lib/sdk";
 
@@ -169,12 +172,14 @@ async function loadOlderTimelinePage({
 }): Promise<void> {
   setIsLoadingOlderTimelineRows(true);
   try {
-    const response = await sdk.threads.timeline({
-      beforeAnchorId: nextOlderCursor.anchorId,
-      beforeAnchorSeq: String(nextOlderCursor.anchorSeq),
-      deferContent: "true",
-      threadId,
-    });
+    const response = await retryTransientRead(() =>
+      sdk.threads.timeline({
+        beforeAnchorId: nextOlderCursor.anchorId,
+        beforeAnchorSeq: String(nextOlderCursor.anchorSeq),
+        deferContent: "true",
+        threadId,
+      }),
+    );
     const olderRows = [...response.rows];
     updateLoadedTimeline((current) => {
       if (

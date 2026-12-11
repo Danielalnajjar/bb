@@ -82,3 +82,20 @@ export function shouldRetryTransientReadQuery(
 
   return isTransientReadError(error);
 }
+
+export async function retryTransientRead<T>(
+  read: () => Promise<T>,
+): Promise<T> {
+  for (let failureCount = 0; ; failureCount += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!shouldRetryTransientReadQuery(failureCount, error)) {
+        throw error;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, TRANSIENT_READ_RETRY_DELAY_MS);
+      });
+    }
+  }
+}
