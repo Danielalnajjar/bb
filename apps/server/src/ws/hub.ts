@@ -766,13 +766,21 @@ export class NotificationHub implements DbNotifier {
     },
   ): number {
     const key = subscriptionKey(signal.target);
-    for (const { baseline, socket } of subscribers) {
+    // A subscriber whose tag moved while the push was built holds a newer
+    // window than this push's baseline; the push that tag change scheduled
+    // serves it instead.
+    const current = subscribers.filter(
+      ({ baseline, socket }) =>
+        baseline.kind !== "tag" ||
+        this.timelineTagsBySocket.get(socket)?.get(key) === baseline.tag,
+    );
+    for (const { baseline, socket } of current) {
       if (baseline.kind !== "legacy") {
         this.timelineTagsBySocket.get(socket)?.set(key, signal.tag);
       }
     }
     this.notifyClientsByKeySet(
-      subscribers.map(({ socket }) => socket),
+      current.map(({ socket }) => socket),
       signal.payload,
     );
     return signal.payload.length;

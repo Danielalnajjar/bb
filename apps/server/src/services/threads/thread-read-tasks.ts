@@ -31,6 +31,7 @@ import {
   type ThreadTimelinePushTask,
   type ThreadTimelineReadTask,
   type ThreadTimelineReleaseTask,
+  type ThreadTimelineUnwatchTask,
 } from "./thread-timeline-window-state.js";
 import {
   buildThreadConversationOutlineProjectionKey,
@@ -156,6 +157,10 @@ export function createThreadReadHandlers(
       timelineWindows(context).push(db, task),
     "timeline.release": (_db, task: ThreadTimelineReleaseTask, context) => {
       timelineWindows(context).release(task);
+      return null;
+    },
+    "timeline.unwatch": (_db, task: ThreadTimelineUnwatchTask, context) => {
+      timelineWindows(context).unwatch(task);
       return null;
     },
     "timeline.forget-thread": (_db, task: { threadId: string }, context) => {
