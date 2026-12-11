@@ -481,6 +481,45 @@ describe("retention plugin", () => {
       await host.harness.dispose();
     }
   });
+  it("keeps going past groups it does not act on, so they never use up the hourly batch", async () => {
+    const rows = [
+      ...Array.from({ length: 51 }, (_, i) =>
+        makeThreadResponse({
+          id: `thr_${String(i).padStart(3, "0")}`,
+          updatedAt: 1,
+        }),
+      ),
+      makeThreadResponse({ id: "thr_elsewhere", updatedAt: Date.now() }),
+    ];
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          ...fakeThreads(() => rows),
+          experimental_listCascade: async ({ threadIds }) => ({
+            threads: threadIds.map((threadId) => ({
+              threadId,
+              cascadeThreadIds: threadId === "thr_050" ? [] : ["thr_elsewhere"],
+            })),
+          }),
+          archive: async ({ threadId }) => ({ archivedThreadIds: [threadId] }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: 30,
+        deleteAfterDays: null,
+      });
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.archive")).toEqual([
+        [{ threadId: "thr_050" }],
+      ]);
+    } finally {
+      await host.harness.dispose();
+    }
+  });
   it("moves only old archived threads that nothing else points at to cold storage", () => {
     const result = selectCandidates(
       [
