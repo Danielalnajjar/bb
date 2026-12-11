@@ -79,6 +79,7 @@ import {
   bumpThreadEventRewriteGeneration,
   bumpThreadTimelineOrderingGeneration,
   getDatabaseDataVersion,
+  getFollowedThreadEventRewriteEpoch,
   getThreadEventRewriteGeneration,
 } from "./event-rewrite-generation.js";
 import { deriveStoredEventItemFieldsFromSource } from "../stored-event-item-fields.js";
@@ -1796,6 +1797,7 @@ export function listStoredEventRows(
 interface LatestThreadStateCacheEntry {
   dataVersion: number;
   generation: number;
+  rewriteEpoch: number;
   latestSequence: number | null;
   scannedThroughSequence: number;
 }
@@ -1991,6 +1993,7 @@ export function listLatestThreadStateEventRowsByThreadIds(
     latestThreadStateCaches.set(db, cache);
   }
   const dataVersion = getDatabaseDataVersion(db);
+  const rewriteEpoch = getFollowedThreadEventRewriteEpoch();
   const cacheKey = (threadId: string) => JSON.stringify([threadId, args.kind]);
   const cached = new Map<string, LatestThreadStateCacheEntry>();
   for (const threadId of threadIds) {
@@ -1998,6 +2001,7 @@ export function listLatestThreadStateEventRowsByThreadIds(
     if (
       entry !== undefined &&
       entry.dataVersion === dataVersion &&
+      entry.rewriteEpoch === rewriteEpoch &&
       entry.generation === getThreadEventRewriteGeneration(threadId)
     ) {
       cached.set(threadId, entry);
@@ -2011,6 +2015,7 @@ export function listLatestThreadStateEventRowsByThreadIds(
       ...state,
       dataVersion,
       generation: getThreadEventRewriteGeneration(threadId),
+      rewriteEpoch,
     });
   }
   for (const key of cache.keys()) {
