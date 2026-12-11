@@ -1139,4 +1139,181 @@ describe("buildTimelineViewRows caching", () => {
     expect(first.childRows?.map((row) => row.kind)).toEqual(["bundle-summary"]);
     expect(second.childRows?.map((row) => row.kind)).toEqual(["step-summary"]);
   });
+
+  it("preserves step-summary row identity across streaming deltas and invalidates when a child reference changes", () => {
+    const cache = createTimelineViewRowsCache();
+    const cmd1 = commandRow({ id: "step-cmd-1", sourceSeqStart: 1 });
+    const cmd2 = commandRow({ id: "step-cmd-2", sourceSeqStart: 2 });
+    const cmd2Updated = commandRow({
+      id: "step-cmd-2",
+      sourceSeqStart: 2,
+      sourceSeqEnd: 2,
+      command: "pnpm test --run",
+    });
+    const boundary = assistantRow({
+      id: "boundary-1",
+      sourceSeqStart: 3,
+      sourceSeqEnd: 3,
+      text: "Done",
+    });
+    const streaming1 = assistantRow({
+      id: "streaming",
+      sourceSeqStart: 4,
+      sourceSeqEnd: 4,
+      text: "next",
+    });
+    const streaming2 = assistantRow({
+      id: "streaming",
+      sourceSeqStart: 4,
+      sourceSeqEnd: 5,
+      text: "next token",
+    });
+
+    const first = buildTimelineViewRows([cmd1, cmd2, boundary, streaming1], {
+      cache,
+    });
+    const second = buildTimelineViewRows([cmd1, cmd2, boundary, streaming2], {
+      cache,
+    });
+    const third = buildTimelineViewRows(
+      [cmd1, cmd2Updated, boundary, streaming2],
+      { cache },
+    );
+
+    expect(first[0]?.kind).toBe("step-summary");
+    expect(second[0]).toBe(first[0]);
+    expect(third[0]?.kind).toBe("step-summary");
+    expect(third[0]).not.toBe(first[0]);
+  });
+
+  it("preserves bundle-summary row identity across streaming deltas and invalidates when a child reference changes", () => {
+    const cache = createTimelineViewRowsCache();
+    const cmd1 = commandRow({ id: "bundle-cmd-1", sourceSeqStart: 1 });
+    const cmd2 = commandRow({ id: "bundle-cmd-2", sourceSeqStart: 2 });
+    const cmd2Updated = commandRow({
+      id: "bundle-cmd-2",
+      sourceSeqStart: 2,
+      command: "pnpm lint",
+    });
+    const pendingSteer1 = userRow({
+      id: "steer-1",
+      request: "pending",
+      sourceSeqStart: 3,
+      sourceSeqEnd: 3,
+    });
+    const pendingSteer2 = userRow({
+      id: "steer-2",
+      request: "pending",
+      sourceSeqStart: 4,
+      sourceSeqEnd: 4,
+    });
+
+    const first = buildTimelineViewRows([cmd1, cmd2, pendingSteer1], { cache });
+    const second = buildTimelineViewRows(
+      [cmd1, cmd2, pendingSteer1, pendingSteer2],
+      { cache },
+    );
+    const third = buildTimelineViewRows(
+      [cmd1, cmd2Updated, pendingSteer1, pendingSteer2],
+      { cache },
+    );
+
+    expect(first[0]?.kind).toBe("bundle-summary");
+    expect(second[0]).toBe(first[0]);
+    expect(third[0]?.kind).toBe("bundle-summary");
+    expect(third[0]).not.toBe(first[0]);
+  });
+
+  it("preserves rollUp summary row identity across trailing deltas and invalidates when a child reference changes", () => {
+    const cache = createTimelineViewRowsCache();
+    const cmd1 = commandRow({ id: "rollup-cmd-1", sourceSeqStart: 1 });
+    const cmd2 = commandRow({
+      id: "rollup-cmd-2",
+      sourceSeqStart: 2,
+      status: "pending",
+    });
+    const cmd2Completed = commandRow({
+      id: "rollup-cmd-2",
+      sourceSeqStart: 2,
+      status: "completed",
+    });
+    const pendingSteer1 = userRow({
+      id: "steer-1",
+      request: "pending",
+      sourceSeqStart: 3,
+      sourceSeqEnd: 3,
+    });
+    const pendingSteer2 = userRow({
+      id: "steer-2",
+      request: "pending",
+      sourceSeqStart: 4,
+      sourceSeqEnd: 4,
+    });
+
+    const first = buildTimelineViewRows([cmd1, cmd2, pendingSteer1], {
+      cache,
+      rollUpOpenStep: true,
+    });
+    const second = buildTimelineViewRows(
+      [cmd1, cmd2, pendingSteer1, pendingSteer2],
+      {
+        cache,
+        rollUpOpenStep: true,
+      },
+    );
+    const third = buildTimelineViewRows(
+      [cmd1, cmd2Completed, pendingSteer1, pendingSteer2],
+      {
+        cache,
+        rollUpOpenStep: true,
+      },
+    );
+
+    expect(first[0]?.kind).toBe("bundle-summary");
+    expect(
+      first[0]?.kind === "bundle-summary" ? first[0].rollUp : undefined,
+    ).toBe(true);
+    expect(second[0]).toBe(first[0]);
+    expect(third[0]?.kind).toBe("bundle-summary");
+    expect(
+      third[0]?.kind === "bundle-summary" ? third[0].rollUp : undefined,
+    ).toBe(true);
+    expect(third[0]).not.toBe(first[0]);
+  });
+
+  it("keeps step-summary, bundle-summary, and rollUp caches separate for identical child sequences and bypasses caching when cache is omitted", () => {
+    const cache = createTimelineViewRowsCache();
+    const cmd1 = commandRow({ id: "shared-cmd-1", sourceSeqStart: 1 });
+    const cmd2 = commandRow({ id: "shared-cmd-2", sourceSeqStart: 2 });
+
+    const bundle = buildTimelineViewRows([cmd1, cmd2], { cache })[0];
+    const rollUp = buildTimelineViewRows([cmd1, cmd2], {
+      cache,
+      rollUpOpenStep: true,
+    })[0];
+    const step = buildTimelineViewRows([cmd1, cmd2], {
+      cache,
+      closedScope: true,
+    })[0];
+
+    expect(bundle?.kind).toBe("bundle-summary");
+    expect(
+      bundle?.kind === "bundle-summary" ? bundle.rollUp : undefined,
+    ).toBeUndefined();
+    expect(rollUp?.kind).toBe("bundle-summary");
+    expect(rollUp?.kind === "bundle-summary" ? rollUp.rollUp : undefined).toBe(
+      true,
+    );
+    expect(step?.kind).toBe("step-summary");
+    expect(bundle).not.toBe(rollUp);
+    expect(bundle).not.toBe(step);
+    expect(rollUp).not.toBe(step);
+
+    const uncachedA = buildTimelineViewRows([cmd1, cmd2])[0];
+    const uncachedB = buildTimelineViewRows([cmd1, cmd2])[0];
+    expect(uncachedA).toEqual(bundle);
+    expect(uncachedB).toEqual(bundle);
+    expect(uncachedA).not.toBe(bundle);
+    expect(uncachedA).not.toBe(uncachedB);
+  });
 });

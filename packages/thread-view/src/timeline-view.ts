@@ -940,11 +940,16 @@ function closeOpenStepAtBoundary(
     cache?.closedStepWork.set(only, closed);
     return [closed];
   }
-  return [buildStepSummaryRow(work)];
+  return [
+    getOrCreateCachedSummaryRow(cache?.stepSummary, work, () =>
+      buildStepSummaryRow(work),
+    ),
+  ];
 }
 
 function flushOpenStepAsBundles(
   work: TimelineWorkSummaryChild[],
+  cache?: TimelineViewRowsCache,
 ): ThreadTimelineViewRow[] {
   if (work.length === 0) return [];
 
@@ -976,7 +981,11 @@ function flushOpenStepAsBundles(
     if (group.rows.length === 1) {
       out.push(group.rows[0]!);
     } else {
-      out.push(buildBundleSummaryRow(group.rows));
+      out.push(
+        getOrCreateCachedSummaryRow(cache?.bundleSummary, group.rows, () =>
+          buildBundleSummaryRow(group.rows),
+        ),
+      );
     }
   }
   return out;
@@ -984,9 +993,15 @@ function flushOpenStepAsBundles(
 
 function rollUpOpenStep(
   work: TimelineWorkSummaryChild[],
+  cache?: TimelineViewRowsCache,
 ): ThreadTimelineViewRow[] {
   if (!work.some((row) => row.kind === "work")) return work;
-  return [{ ...buildBundleSummaryRow(work), rollUp: true }];
+  return [
+    getOrCreateCachedSummaryRow(cache?.rollUpSummary, work, () => ({
+      ...buildBundleSummaryRow(work),
+      rollUp: true,
+    })),
+  ];
 }
 
 export function currentRollUpChild(
@@ -1002,12 +1017,47 @@ export function currentRollUpChild(
   return pending ?? last;
 }
 
+interface SummaryRowTrieNode<T> {
+  next: WeakMap<TimelineWorkSummaryChild, SummaryRowTrieNode<T>>;
+  value?: T;
+}
+
+function createSummaryRowTrie<T>(): SummaryRowTrieNode<T> {
+  return { next: new WeakMap() };
+}
+
+function getOrCreateCachedSummaryRow<T>(
+  root: SummaryRowTrieNode<T> | undefined,
+  children: readonly TimelineWorkSummaryChild[],
+  build: () => T,
+): T {
+  if (!root) return build();
+  let node = root;
+  for (const child of children) {
+    let nextNode = node.next.get(child);
+    if (!nextNode) {
+      nextNode = createSummaryRowTrie<T>();
+      node.next.set(child, nextNode);
+    }
+    node = nextNode;
+  }
+  if (node.value !== undefined) {
+    return node.value;
+  }
+  const built = build();
+  node.value = built;
+  return built;
+}
+
 interface TimelineViewRowsCache {
   plain: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
   closed: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
   rollUp: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
   byRow: WeakMap<TimelineRow, ThreadTimelineViewRow>;
   closedStepWork: WeakMap<TimelineViewWorkRow, TimelineViewWorkRow>;
+  stepSummary: SummaryRowTrieNode<TimelineStepSummaryRow>;
+  bundleSummary: SummaryRowTrieNode<TimelineBundleSummaryRow>;
+  rollUpSummary: SummaryRowTrieNode<TimelineBundleSummaryRow>;
 }
 
 export function createTimelineViewRowsCache(): TimelineViewRowsCache {
@@ -1017,6 +1067,9 @@ export function createTimelineViewRowsCache(): TimelineViewRowsCache {
     rollUp: new WeakMap(),
     byRow: new WeakMap(),
     closedStepWork: new WeakMap(),
+    stepSummary: createSummaryRowTrie(),
+    bundleSummary: createSummaryRowTrie(),
+    rollUpSummary: createSummaryRowTrie(),
   };
 }
 
@@ -1115,17 +1168,17 @@ export function buildTimelineViewRows(
       result.push(row);
       continue;
     }
-    result.push(...flushOpenStepAsBundles(openStep));
+    result.push(...flushOpenStepAsBundles(openStep, cache));
     openStep = [];
     result.push(row);
   }
   if (options.closedScope) {
     result.push(...closeOpenStepAtBoundary(openStep, cache));
   } else if (rollsUp) {
-    result.push(...rollUpOpenStep(openStep));
+    result.push(...rollUpOpenStep(openStep, cache));
     result.push(...viewRows.slice(stepEnd));
   } else {
-    result.push(...flushOpenStepAsBundles(openStep));
+    result.push(...flushOpenStepAsBundles(openStep, cache));
   }
   if (arrayCache) {
     arrayCache.set(rows, result);
