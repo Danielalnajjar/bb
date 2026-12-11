@@ -110,6 +110,22 @@ describe("event loop work attribution", () => {
     );
   });
 
+  it("reads process resource usage only around the outermost frame", () => {
+    const resourceUsage = vi.spyOn(process, "resourceUsage");
+    try {
+      runEventLoopWorkSync("outer", () => slowHostRename(db));
+      expect(resourceUsage).toHaveBeenCalledTimes(2);
+    } finally {
+      resourceUsage.mockRestore();
+    }
+
+    const snapshot = takeEventLoopWorkWindowSnapshot();
+    expect(snapshot.longestSynchronousWork).toMatch(/^outer > db:transaction/);
+    expect(snapshot.longestSynchronousWorkVoluntaryContextSwitches).toEqual(
+      expect.any(Number),
+    );
+  });
+
   it("does not credit a parent's time to a short child", () => {
     runEventLoopWorkSync("ws:daemon terminal.exited", () => {
       db.$client.prepare("SELECT 1").get();
