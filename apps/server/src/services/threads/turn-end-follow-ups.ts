@@ -370,7 +370,6 @@ async function draftParentNotice(
     });
     return { execution, item };
   } catch {
-    // The deferred fallback repeats these steps and logs if they fail again.
     return null;
   }
 }
@@ -392,8 +391,6 @@ function writeParentNoticeInSavepoint(
       }),
     );
   } catch (error) {
-    // SQLite already rolled back the whole transaction (SQLITE_FULL, IOERR,
-    // NOMEM): the completion cannot commit, so let it fail loudly.
     if (!deps.db.$client.inTransaction) throw error;
     deps.logger.error(
       {
