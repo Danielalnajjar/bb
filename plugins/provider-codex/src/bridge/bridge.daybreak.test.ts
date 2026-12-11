@@ -195,7 +195,12 @@ it("starts a thread with Daybreak on, asks for the model's Daybreak program each
     childRequests("turn/start").map((params) => params.cyberAccessProgram),
   ).toEqual(["daybreakBlue", "daybreakRed", undefined]);
   expect(publishedDaybreakValues()).toEqual([
-    { options: [expect.objectContaining({ id: "daybreak", value: true })] },
+    {
+      options: [
+        expect.objectContaining({ id: "daybreak", value: true }),
+        expect.objectContaining({ id: "autoCompactTokenLimit" }),
+      ],
+    },
   ]);
 }, 30_000);
 
@@ -258,7 +263,12 @@ it("restores the choice Codex stored when a thread resumes", async () => {
     childRequests("turn/start").map((params) => params.cyberAccessProgram),
   ).toEqual(["daybreakBlue"]);
   expect(publishedDaybreakValues()).toEqual([
-    { options: [expect.objectContaining({ value: true })] },
+    {
+      options: [
+        expect.objectContaining({ id: "daybreak", value: true }),
+        expect.objectContaining({ id: "autoCompactTokenLimit" }),
+      ],
+    },
   ]);
 }, 30_000);
 
@@ -271,5 +281,9 @@ it("sends no program and reports no switch for an account without Daybreak", asy
   expect(childRequests("turn/start")[0]).not.toHaveProperty(
     "cyberAccessProgram",
   );
-  expect(publishedDaybreakValues()).toEqual([]);
+  expect(publishedDaybreakValues()).not.toContainEqual({
+    options: expect.arrayContaining([
+      expect.objectContaining({ id: "daybreak" }),
+    ]),
+  });
 }, 30_000);
