@@ -1,4 +1,4 @@
-import { readThreads } from "./sdk-data.js";
+import { readThreads, readThreadsById } from "./sdk-data.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { policySchema, runSchema, type Policy, type Run } from "./contract.js";
 import type { ColdStorage } from "./cold-storage.js";
@@ -91,7 +91,11 @@ export function createService(bb: BbPluginApi, coldStorage: ColdStorage) {
           )
             break;
           try {
-            const threads = await readThreads(bb);
+            const threads = [
+              ...(
+                await readThreadsById(bb, candidate.relatedIds)
+              ).values(),
+            ];
             const fresh = selectCandidates(threads, current, Date.now())[
               action
             ].find((entry) => entry.rootId === candidate.rootId);
