@@ -22,8 +22,10 @@ import type {
 } from "../../types.js";
 import {
   announceChildThreadTurnNotificationWrite,
+  buildChildThreadTurnNotificationItem,
   queueChildThreadTurnNotificationBestEffort,
   writeChildThreadTurnNotificationInTransaction,
+  type ChildThreadTurnNotificationBatchItem,
   type QueueChildThreadTurnNotificationArgs,
 } from "./child-thread-notifications.js";
 import type { CoalescedNoticeWrite } from "./coalesced-system-notices.js";
@@ -326,17 +328,22 @@ interface CompleteRootTurnArgs {
   turnId: string;
 }
 
-interface ParentNoticeWrite {
+export interface ParentNoticeWrite {
   parentThreadId: string;
   write: CoalescedNoticeWrite;
 }
 
-async function resolveParentNoticeExecution(
+interface ParentNoticeDraft {
+  execution: ResolvedThreadExecutionOptions;
+  item: ChildThreadTurnNotificationBatchItem;
+}
+
+async function draftParentNotice(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: CompleteRootTurnArgs,
-): Promise<ResolvedThreadExecutionOptions | null> {
-  const { thread } = args;
-  if (!isParentNotifiableChildThread(thread, args.status)) return null;
+): Promise<ParentNoticeDraft | null> {
+  const { status, thread, turnId } = args;
+  if (!isParentNotifiableChildThread(thread, status)) return null;
   const parent = getThread(deps.db, thread.parentThreadId);
   if (
     parent === null ||
@@ -346,17 +353,24 @@ async function resolveParentNoticeExecution(
     return null;
   }
   try {
-    return await buildExecutionOptions(deps, {}, { threadId: parent.id });
-  } catch (error) {
-    deps.logger.error(
-      {
-        childThreadId: thread.id,
-        parentThreadId: parent.id,
-        turnStatus: args.status,
-        err: error,
-      },
-      "Failed to resolve parent execution for child turn notification",
+    const execution = await buildExecutionOptions(
+      deps,
+      {},
+      { threadId: parent.id },
     );
+    const item = buildChildThreadTurnNotificationItem(deps.db, {
+      childThread: {
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+      },
+      parentThreadId: parent.id,
+      turnStatus: status,
+      turnId,
+    });
+    return { execution, item };
+  } catch {
+    // The deferred fallback repeats these steps and logs if they fail again.
     return null;
   }
 }
@@ -365,17 +379,22 @@ function writeParentNoticeInSavepoint(
   deps: LoggedPendingInteractionWorkSessionDeps,
   tx: DbTransaction,
   followUp: ParentTurnNotificationFollowUp,
-  execution: ResolvedThreadExecutionOptions,
+  draft: ParentNoticeDraft,
 ): CoalescedNoticeWrite | null {
   try {
     return tx.transaction((savepoint) =>
-      writeChildThreadTurnNotificationInTransaction(
-        savepoint,
-        parentTurnNotificationArgs(followUp),
-        execution,
-      ),
+      writeChildThreadTurnNotificationInTransaction(savepoint, {
+        execution: draft.execution,
+        item: followUp.interruption
+          ? { ...draft.item, interruption: followUp.interruption }
+          : draft.item,
+        parentThreadId: followUp.parentThreadId,
+      }),
     );
   } catch (error) {
+    // SQLite already rolled back the whole transaction (SQLITE_FULL, IOERR,
+    // NOMEM): the completion cannot commit, so let it fail loudly.
+    if (!deps.db.$client.inTransaction) throw error;
     deps.logger.error(
       {
         childThreadId: followUp.childThreadId,
@@ -392,9 +411,13 @@ function writeParentNoticeInSavepoint(
 export async function completeRootTurn(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: CompleteRootTurnArgs,
-): Promise<{ outcome: ThreadLifecycleOutcome; followUps: TurnEndFollowUp[] }> {
+): Promise<{
+  outcome: ThreadLifecycleOutcome;
+  followUps: TurnEndFollowUp[];
+  parentNoticeWrites: ParentNoticeWrite[];
+}> {
   const { status, thread, turnId } = args;
-  const execution = await resolveParentNoticeExecution(deps, args);
+  const draft = await draftParentNotice(deps, args);
   const notifications = new NotificationBuffer();
   const completed = deps.db.transaction(
     (tx) => {
@@ -427,9 +450,9 @@ export async function completeRootTurn(
       ) {
         for (const notification of plan.parentNotifications) {
           const write =
-            execution === null
+            draft === null
               ? null
-              : writeParentNoticeInSavepoint(deps, tx, notification, execution);
+              : writeParentNoticeInSavepoint(deps, tx, notification, draft);
           if (write === null) {
             followUps.push(notification);
           } else {
@@ -448,10 +471,20 @@ export async function completeRootTurn(
     { behavior: "immediate" },
   );
   notifications.flushInto(deps.hub);
-  for (const { parentThreadId, write } of completed.writes) {
+  return {
+    outcome: completed.outcome,
+    followUps: completed.followUps,
+    parentNoticeWrites: completed.writes,
+  };
+}
+
+export function announceParentNoticeWrites(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+  writes: readonly ParentNoticeWrite[],
+): void {
+  for (const { parentThreadId, write } of writes) {
     announceChildThreadTurnNotificationWrite(deps, parentThreadId, write);
   }
-  return { outcome: completed.outcome, followUps: completed.followUps };
 }
 
 export async function runReleasedTurnFollowUps(
