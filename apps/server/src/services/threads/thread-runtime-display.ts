@@ -609,6 +609,9 @@ export function threadListDisplayDeps(
     },
     providerRegistry: {
       get: (providerId) => {
+        if (!Object.hasOwn(state.composerActionsByProviderId, providerId)) {
+          return null;
+        }
         const composerActions = state.composerActionsByProviderId[providerId];
         return composerActions === undefined
           ? null
