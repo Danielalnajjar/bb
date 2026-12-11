@@ -52,6 +52,7 @@ import type {
 import {
   createThreadTimelineWindows,
   resolveThreadCompletedTurnDisplay,
+  resolveThreadDefaultCompletedTurnDisplay,
   resolveThreadProviderDisplayName,
 } from "../../services/threads/thread-timeline-windows.js";
 import {
@@ -158,15 +159,12 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
   const resolveConversationRowsContext = (
     thread: Thread,
   ): ThreadConversationRowsContext => {
-    const settings = getAppSettings(deps.db);
     return {
-      completedTurnDisplay: resolveThreadCompletedTurnDisplay(
+      defaultCompletedTurnDisplay: resolveThreadDefaultCompletedTurnDisplay(
         deps,
-        settings,
         thread.providerId,
       ),
       generations: readThreadEventRewriteGenerations(thread.id),
-      includeClearedContextHistory: settings.keepHistoryAfterContextClear,
       providerDisplayName: resolveThreadProviderDisplayName(
         deps,
         thread.providerId,

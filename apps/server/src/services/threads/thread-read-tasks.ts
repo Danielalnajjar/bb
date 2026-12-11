@@ -28,6 +28,7 @@ import {
 } from "./thread-runtime-display.js";
 import {
   createThreadTimelineWindowState,
+  readThreadDisplaySettings,
   type ThreadTimelineHistoryChangedTask,
   type ThreadTimelinePushTask,
   type ThreadTimelineReadTask,
@@ -57,9 +58,8 @@ export interface ThreadOutlineMaterializeNotice extends ThreadConversationOutlin
 }
 
 export interface ThreadConversationRowsContext {
-  completedTurnDisplay: CompletedTurnDisplay;
+  defaultCompletedTurnDisplay: CompletedTurnDisplay;
   generations: ThreadEventRewriteGenerations;
-  includeClearedContextHistory: boolean;
   providerDisplayName: string | undefined;
 }
 
@@ -95,9 +95,14 @@ function conversationRowsOptions(
   context: ThreadConversationRowsContext,
 ) {
   adoptThreadEventRewriteGenerations(thread.id, context.generations);
+  const display = readThreadDisplaySettings(
+    db,
+    thread,
+    context.defaultCompletedTurnDisplay,
+  );
   return {
-    completedTurnDisplay: context.completedTurnDisplay,
-    includeClearedContextHistory: context.includeClearedContextHistory,
+    completedTurnDisplay: display.completedTurnDisplay,
+    includeClearedContextHistory: display.includeClearedContextHistory,
     maxSeq: getLatestThreadSequence(db, { threadId: thread.id }),
     ...(context.providerDisplayName === undefined
       ? {}

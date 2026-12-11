@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import {
   DbReadPoolUnavailableError,
-  getAppSettings,
   getThread,
   readThreadEventRewriteGenerations,
 } from "@bb/db";
@@ -70,6 +69,16 @@ export function resolveThreadProviderDisplayName(
   return deps.providerRegistry.get(providerId)?.info.displayName;
 }
 
+export function resolveThreadDefaultCompletedTurnDisplay(
+  deps: Pick<AppDeps, "providerRegistry">,
+  providerId: string,
+): CompletedTurnDisplay {
+  return (
+    deps.providerRegistry.get(providerId)?.info.completedTurnDisplay ??
+    DEFAULT_COMPLETED_TURN_DISPLAY
+  );
+}
+
 export function resolveThreadCompletedTurnDisplay(
   deps: Pick<AppDeps, "providerRegistry">,
   settings: AppSettings,
@@ -77,8 +86,7 @@ export function resolveThreadCompletedTurnDisplay(
 ): CompletedTurnDisplay {
   return (
     settings.providerCompletedTurnDisplay[providerId] ??
-    deps.providerRegistry.get(providerId)?.info.completedTurnDisplay ??
-    DEFAULT_COMPLETED_TURN_DISPLAY
+    resolveThreadDefaultCompletedTurnDisplay(deps, providerId)
   );
 }
 
@@ -86,24 +94,19 @@ export function resolveThreadTimelineWindowContext(
   deps: Omit<ThreadTimelineWindowDeps, "readPool">,
   thread: Thread,
 ): ThreadTimelineWindowContext {
-  const settings = getAppSettings(deps.db);
   return {
-    completedTurnDisplay: resolveThreadCompletedTurnDisplay(
+    defaultCompletedTurnDisplay: resolveThreadDefaultCompletedTurnDisplay(
       deps,
-      settings,
       thread.providerId,
     ),
     eventBudget: deps.config.featureFlags.timelineWindowEventBudget,
     generations: readThreadEventRewriteGenerations(thread.id),
     headState: resolveThreadHeadStateOptions(deps, thread.providerId),
-    includeClearedContextHistory: settings.keepHistoryAfterContextClear,
-    includeDiagnosticOperations: settings.showDiagnosticEvents,
     providerDisplayName: resolveThreadProviderDisplayName(
       deps,
       thread.providerId,
     ),
     subscriberTags: [...deps.hub.listThreadTimelineTags(thread.id)],
-    summarizeShellCommands: settings.summarizeShellCommands,
   };
 }
 

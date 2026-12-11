@@ -110,9 +110,8 @@ function messageDelta(delta: string): RowSpec {
 
 function rowsContext(thread: Thread): ThreadConversationRowsContext {
   return {
-    completedTurnDisplay: "collapse",
+    defaultCompletedTurnDisplay: "collapse",
     generations: readThreadEventRewriteGenerations(thread.id),
-    includeClearedContextHistory: false,
     providerDisplayName: undefined,
   };
 }
@@ -127,15 +126,12 @@ function storedOutlineCount(testThread: TestThread): number {
 
 function pushContext(thread: Thread): ThreadTimelineWindowContext {
   return {
-    completedTurnDisplay: "collapse",
+    defaultCompletedTurnDisplay: "collapse",
     eventBudget: defaultFeatureFlags.timelineWindowEventBudget,
     generations: readThreadEventRewriteGenerations(thread.id),
     headState: resolveThreadHeadStateOptions(harness.deps, thread.providerId),
-    includeClearedContextHistory: false,
-    includeDiagnosticOperations: false,
     providerDisplayName: undefined,
     subscriberTags: [],
-    summarizeShellCommands: false,
   };
 }
 
