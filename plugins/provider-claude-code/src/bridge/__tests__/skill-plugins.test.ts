@@ -270,7 +270,9 @@ describe("claude skill plugins", () => {
 
     expect(pluginPath).not.toBe(join(pluginsRoot, "global-skills"));
     expect(readlinkSync(join(pluginPath, "skills"))).toBe(skills);
-    expect(() => lstatSync(join(pluginsRoot, "global-skills-current"))).toThrow();
+    expect(() =>
+      lstatSync(join(pluginsRoot, "global-skills-current")),
+    ).toThrow();
   });
 
   it("prunes filtered sets and plugin folders whose skills are gone unless a current root uses them", async () => {
