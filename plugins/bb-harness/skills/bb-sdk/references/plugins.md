@@ -265,7 +265,7 @@ Returns: `({ state: "queued"; id: string; pluginId: string; displayName: string;
 }
 ```
 
-Returns: `{ ok: true; schema: Record<string, { type: "string"; label: string; secret?: true | undefined; experimental_multiline?: boolean | undefined; default?: string | undefined; description?: string | undefined; } | { type: "boolean"; label: string; default?: boolean | undefined; description?: string | un…`
+Returns: `{ ok: true; schema: Record<string, { type: "string"; label: string; secret?: true | undefined; experimental_multiline?: boolean | undefined; default?: string | undefined; description?: string | undefined; } | { type: "boolean"; label: string; experimental_unsetLabel?: string | undefined; default?: …`
 
 ## plugins.getSource
 
@@ -473,7 +473,7 @@ Returns: `{ ok: true; token: string; }`
 }
 ```
 
-Returns: `{ ok: true; schema: Record<string, { type: "string"; label: string; secret?: true | undefined; experimental_multiline?: boolean | undefined; default?: string | undefined; description?: string | undefined; } | { type: "boolean"; label: string; default?: boolean | undefined; description?: string | un…`
+Returns: `{ ok: true; schema: Record<string, { type: "string"; label: string; secret?: true | undefined; experimental_multiline?: boolean | undefined; default?: string | undefined; description?: string | undefined; } | { type: "boolean"; label: string; experimental_unsetLabel?: string | undefined; default?: …`
 
 ## Types named above
 
