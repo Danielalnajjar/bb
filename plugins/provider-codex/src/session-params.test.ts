@@ -796,19 +796,22 @@ describe("toCodexServiceTier", () => {
 describe("toCodexDynamicTools", () => {
   it("passes dynamic tool specs through with their input schema intact", () => {
     expect(
-      toCodexDynamicTools([
-        {
-          name: "bb_test_ping",
-          description: "Ping the host",
-          inputSchema: {
-            type: "object",
-            properties: {
-              ping: { type: "boolean" },
+      toCodexDynamicTools(
+        [
+          {
+            name: "bb_test_ping",
+            description: "Ping the host",
+            inputSchema: {
+              type: "object",
+              properties: {
+                ping: { type: "boolean" },
+              },
+              required: ["ping"],
             },
-            required: ["ping"],
           },
-        },
-      ]),
+        ],
+        { deferLoading: false },
+      ),
     ).toEqual([
       {
         type: "function",
@@ -823,7 +826,68 @@ describe("toCodexDynamicTools", () => {
         },
       },
     ]);
-    expect(toCodexDynamicTools(undefined)).toBeUndefined();
+    expect(
+      toCodexDynamicTools(undefined, { deferLoading: true }),
+    ).toBeUndefined();
+  });
+
+  it("keeps always-listed tools top-level and defers the rest in one namespace", () => {
+    const inputSchema = { type: "object", properties: {} };
+    const tools = [
+      {
+        name: "update_environment_directory",
+        description: "Move",
+        inputSchema,
+        alwaysListed: true as const,
+      },
+      { name: "ios_sim_tap", description: "Tap", inputSchema },
+      { name: "crew_context", description: "Crew", inputSchema },
+    ];
+    expect(toCodexDynamicTools(tools, { deferLoading: true })).toEqual([
+      {
+        type: "function",
+        name: "update_environment_directory",
+        description: "Move",
+        inputSchema,
+      },
+      {
+        type: "namespace",
+        name: "bb_tools",
+        description: expect.stringContaining("tool_search"),
+        tools: [
+          {
+            type: "function",
+            name: "ios_sim_tap",
+            description: "Tap",
+            inputSchema,
+            deferLoading: true,
+          },
+          {
+            type: "function",
+            name: "crew_context",
+            description: "Crew",
+            inputSchema,
+            deferLoading: true,
+          },
+        ],
+      },
+    ]);
+    expect(toCodexDynamicTools(tools, { deferLoading: false })).toEqual(
+      tools.map(({ name, description }) => ({
+        type: "function",
+        name,
+        description,
+        inputSchema,
+      })),
+    );
+    expect(toCodexDynamicTools([tools[0]], { deferLoading: true })).toEqual([
+      {
+        type: "function",
+        name: "update_environment_directory",
+        description: "Move",
+        inputSchema,
+      },
+    ]);
   });
 });
 

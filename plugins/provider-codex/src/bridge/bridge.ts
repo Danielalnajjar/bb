@@ -520,6 +520,7 @@ interface CodexBridgeSession {
 
 const sessionsByBbThreadId = new Map<string, CodexBridgeSession>();
 const autoCompactLimitsByBbThreadId = new Map<string, number | null>();
+const modelCatalogsByEnvironmentHash = new Map<string, CodexModelCatalog>();
 const maintenanceConnections = new Set<CodexAppServerConnection>();
 let sessionSerialCounter = 0;
 let configuredSkillExtraRoots: string[] | null = null;
@@ -1169,9 +1170,14 @@ const initializeChildResultSchema = z.object({
   userAgent: z.string().optional(),
 });
 
+interface CodexChildSupport {
+  agentsEnabled: boolean;
+  deferredDynamicTools: boolean;
+}
+
 async function initializeChild(
   connection: CodexAppServerConnection,
-): Promise<boolean> {
+): Promise<CodexChildSupport> {
   const result = await connection.request({
     method: "initialize",
     params: CODEX_INITIALIZE_PARAMS,
@@ -1189,7 +1195,12 @@ async function initializeChild(
   const version = versionFrom(
     result.userAgent?.match(/^[^/\s]+\/(\S+)/)?.[1] ?? null,
   );
-  return version !== null && compareVersions(version, "0.145.0") >= 0;
+  const atLeast = (minimum: string): boolean =>
+    version !== null && compareVersions(version, minimum) >= 0;
+  return {
+    agentsEnabled: atLeast("0.145.0"),
+    deferredDynamicTools: atLeast("0.170.0"),
+  };
 }
 
 const codexThreadIdentityResultSchema = z
@@ -1247,6 +1258,23 @@ function loadSessionModelCatalog(
 ): Promise<CodexModelCatalog | null> {
   return loadModelCatalog(connection, SESSION_MODEL_CATALOG_TIMEOUT_MS).catch(
     () => null,
+  );
+}
+
+function modelSearchesTools(
+  catalog: CodexModelCatalog | undefined,
+  model: string | undefined,
+): boolean {
+  if (catalog === undefined) {
+    return false;
+  }
+  const chosen =
+    model ?? catalog.models.find((entry) => entry.isDefault)?.model;
+  return (
+    chosen !== undefined &&
+    [...catalog.models, ...catalog.selectedOnlyModels].some(
+      (entry) => entry.id === chosen || entry.model === chosen,
+    )
   );
 }
 
@@ -1511,17 +1539,24 @@ async function constructThreadSession(
   session.connection = connection;
 
   try {
-    const supportsAgentsEnabled = await initializeChild(connection);
+    const childSupport = await initializeChild(connection);
 
     const preparedGitRoots = translator.prepareWorkspaceWriteGitRoots({
-      supportsAgentsEnabled,
+      supportsAgentsEnabled: childSupport.agentsEnabled,
       command: {
         threadId: args.threadId,
         cwd: args.cwd,
         options: decoded.sessionOptions,
       },
     });
-    const dynamicTools = toCodexDynamicTools(args.dynamicTools);
+    const dynamicTools = toCodexDynamicTools(args.dynamicTools, {
+      deferLoading:
+        childSupport.deferredDynamicTools &&
+        modelSearchesTools(
+          modelCatalogsByEnvironmentHash.get(envHash),
+          decoded.sessionOptions.model,
+        ),
+    });
     const instructionOverrides = resolveCodexInstructionOverrides({
       instructionMode: args.instructionMode,
       options: decoded.sessionOptions,
@@ -1667,6 +1702,9 @@ async function constructThreadSession(
     const modelCatalog = loadSessionModelCatalog(connection);
     session.modelCatalog = modelCatalog;
     void modelCatalog.then((catalog) => {
+      if (catalog !== null) {
+        modelCatalogsByEnvironmentHash.set(envHash, catalog);
+      }
       if (!session.closing && catalog !== null) {
         sendThreadDeltas(session, [
           {
@@ -1860,10 +1898,15 @@ async function handleModelList(
 ): Promise<void> {
   try {
     await withMaintenanceChild(async (connection) => {
-      const { models, selectedOnlyModels } = await loadModelCatalog(
+      const catalog = await loadModelCatalog(
         connection,
         CHILD_REQUEST_TIMEOUT_MS,
       );
+      modelCatalogsByEnvironmentHash.set(
+        environmentHash(params.envVars),
+        catalog,
+      );
+      const { models, selectedOnlyModels } = catalog;
       sendResult(id, {
         models,
         selectedOnlyModels,
