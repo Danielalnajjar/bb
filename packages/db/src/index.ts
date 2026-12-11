@@ -30,6 +30,7 @@ export type {
   DbReadHandlers,
   DbReadPool,
   DbReadPoolOptions,
+  DbReadRunOptions,
   DbReadWorkerExit,
   RawJson,
 } from "./read-pool.js";

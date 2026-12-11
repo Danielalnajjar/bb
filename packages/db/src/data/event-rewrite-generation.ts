@@ -93,12 +93,16 @@ export interface WriterSnapshotVersion {
   rewriteEpoch: number;
 }
 
+export function readThreadEventRewriteEpoch(): number {
+  return Atomics.load(rewriteEpoch, 0);
+}
+
 export function readWriterSnapshotVersion(
   db: DbConnection,
 ): WriterSnapshotVersion {
   return {
     dataVersion: getDatabaseDataVersion(db),
-    rewriteEpoch: Atomics.load(rewriteEpoch, 0),
+    rewriteEpoch: readThreadEventRewriteEpoch(),
   };
 }
 
