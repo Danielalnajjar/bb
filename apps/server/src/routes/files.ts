@@ -14,6 +14,11 @@ import {
 import { COMMAND_TIMEOUT_MS } from "../constants.js";
 import { ApiError } from "../errors.js";
 import { browserRequestProblem } from "../browser-request-guard.js";
+import {
+  assertMachineTargetHost,
+  isMachineRequest,
+  type RequestAccessReader,
+} from "../request-access.js";
 import type { AppDeps } from "../types.js";
 import type { HostDaemonRpcCommand } from "@bb/host-daemon-contract";
 import {
@@ -142,7 +147,13 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   const projectRoutes = publicApiRoutes.projects;
   const previewLeases = new Map<string, FilePreviewLease>();
 
-  const resolveHostId = (hostId: string | undefined): string => {
+  const resolveHostId = (
+    context: RequestAccessReader,
+    hostId: string | undefined,
+  ): string => {
+    if (isMachineRequest(context)) {
+      assertMachineTargetHost(context, deps.db, hostId);
+    }
     const resolved = hostId ?? requirePrimaryHostId(deps);
     assertUsableHostId(deps, { hostId: resolved });
     return resolved;
@@ -183,10 +194,11 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
     });
 
   const withHostFileRoute = async <T>(
+    context: RequestAccessReader,
     hostIdInput: string | undefined,
     run: (hostId: string) => Promise<T>,
   ): Promise<T> => {
-    const hostId = resolveHostId(hostIdInput);
+    const hostId = resolveHostId(context, hostIdInput);
     try {
       return await run(hostId);
     } catch (error) {
@@ -195,7 +207,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   };
 
   post(fileRoutes.read, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       const result = await callHostRetryableOnlineRpc(deps, {
         hostId,
         timeoutMs: COMMAND_TIMEOUT_MS,
@@ -214,7 +226,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.write, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       const result = await runHostFileMutationCommand(hostId, {
         type: "host.write_file",
         path: payload.path,
@@ -234,7 +246,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.list, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       const result = await callHostRetryableOnlineRpc(deps, {
         hostId,
         signal: context.req.raw.signal,
@@ -258,7 +270,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.listPaths, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       const result = await callHostRetryableOnlineRpc(deps, {
         hostId,
         signal: context.req.raw.signal,
@@ -284,7 +296,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.mkdir, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       await runHostFileMutationCommand(hostId, {
         type: "host.mkdir",
         path: payload.path,
@@ -298,7 +310,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.move, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       await runHostFileMutationCommand(hostId, {
         type: "host.move_path",
         sourcePath: payload.sourcePath,
@@ -312,7 +324,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.remove, (context, payload) =>
-    withHostFileRoute(payload.hostId, async (hostId) => {
+    withHostFileRoute(context, payload.hostId, async (hostId) => {
       await runHostFileMutationCommand(hostId, {
         type: "host.remove_path",
         path: payload.path,
@@ -326,7 +338,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   );
 
   post(fileRoutes.createPreview, (context, payload) => {
-    const hostId = resolveHostId(payload.hostId);
+    const hostId = resolveHostId(context, payload.hostId);
     const rootPath = requireAbsoluteHostRoot(payload.rootPath);
     const now = Date.now();
     for (const [id, lease] of previewLeases) {
@@ -348,6 +360,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
       previewLeases.delete(id);
       throw new ApiError(404, "not_found", "File preview expired", false);
     }
+    assertMachineTargetHost(context, deps.db, lease.hostId);
     return serveRootedFile(
       deps,
       context.req.raw,
@@ -361,6 +374,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
       deps,
       context.req.param("id"),
     );
+    assertMachineTargetHost(context, deps.db, target.hostId);
     return serveRootedFile(
       deps,
       context.req.raw,
@@ -374,6 +388,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
       deps,
       context.req.param("id"),
     );
+    assertMachineTargetHost(context, deps.db, hostId);
     const file = parseAbsoluteHostFile(context.req.param("filePath"));
     return serveRootedFile(
       deps,
@@ -385,6 +400,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
 
   get(publicApiRoutes.hosts.file, async (context) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const file = parseAbsoluteHostFile(context.req.param("filePath"));
     return serveRootedFile(
@@ -400,6 +416,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
       deps.db,
       context.req.param("id"),
     );
+    assertMachineTargetHost(context, deps.db, environment.hostId);
     return serveRootedFile(
       deps,
       context.req.raw,
@@ -413,6 +430,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
       deps.db,
       context.req.param("id"),
     );
+    assertMachineTargetHost(context, deps.db, environment.hostId);
     return serveRootedFile(
       deps,
       context.req.raw,
@@ -426,16 +444,21 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
   });
 
   const serveProjectFile = (
+    context: RequestAccessReader,
     request: Request,
     projectId: string,
     hostId: string | undefined,
     filePath: string,
   ): Promise<Response> => {
+    if (isMachineRequest(context)) {
+      assertMachineTargetHost(context, deps.db, hostId);
+    }
     requirePublicProject(deps.db, projectId);
     const target = resolveProjectWorkspaceTarget(deps, {
       projectId,
       ...(hostId !== undefined ? { hostId } : {}),
     });
+    assertMachineTargetHost(context, deps.db, target.hostId);
     return serveRootedFile(
       deps,
       request,
@@ -446,6 +469,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
 
   get(projectRoutes.file, async (context) =>
     serveProjectFile(
+      context,
       context.req.raw,
       context.req.param("id"),
       undefined,
@@ -455,6 +479,7 @@ export function registerFileRoutes(app: Hono, deps: AppDeps): void {
 
   get(projectRoutes.hostFile, async (context) =>
     serveProjectFile(
+      context,
       context.req.raw,
       context.req.param("id"),
       context.req.param("hostId"),

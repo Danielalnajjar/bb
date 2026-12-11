@@ -110,6 +110,8 @@ import {
   accessProblemMessage,
   getRequestAccess,
   isAuthenticatedAccess,
+  isMachineAccessibleRequest,
+  machineForbiddenError,
   requiresAuthenticatedAccess,
   resolveRequestAccess,
   type RequestAccess,
@@ -596,7 +598,13 @@ export function createApp(
       return next();
     }
     const access = getRequestAccess(context);
-    if (isAuthenticatedAccess(access)) return next();
+    if (access.kind === "owner") return next();
+    if (access.kind === "machine") {
+      if (isMachineAccessibleRequest(context.req.method, context.req.path)) {
+        return next();
+      }
+      throw machineForbiddenError(context.req.path);
+    }
     if (access.kind === "anonymous" && access.problem !== null) {
       throw new ApiError(
         401,
@@ -1080,6 +1088,9 @@ export function createApp(
   app.get(
     "/ws",
     upgradeWebSocket((context) => {
+      if (getRequestAccess(context).kind === "machine") {
+        throw machineForbiddenError(context.req.path);
+      }
       assertBrowserWebSocketAllowed(context);
       const credentialSocket = trackCredentialSocket(deps.access, context);
       return {
@@ -1100,6 +1111,9 @@ export function createApp(
   app.get(
     "/ws/terminals/:terminalId",
     upgradeWebSocket((context) => {
+      if (getRequestAccess(context).kind === "machine") {
+        throw machineForbiddenError(context.req.path);
+      }
       assertBrowserWebSocketAllowed(context);
       declineSameMachineWebSocketCompression(context);
       const terminalId = context.req.param("terminalId");

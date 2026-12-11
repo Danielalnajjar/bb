@@ -4,6 +4,7 @@ import type { ExperimentalPluginHttpCaller } from "@get-bb/plugin-sdk";
 import { isLoopbackAddress } from "@bb/config/loopback";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
+import { ApiError } from "./errors.js";
 import type {
   AccessCredential,
   AccessService,
@@ -316,6 +317,39 @@ export function getRequestAccess(context: RequestAccessReader): RequestAccess {
   return access;
 }
 
+export function resolveMachineHostId(
+  context: RequestAccessReader,
+  db: DbConnection,
+): string | null {
+  const access = getRequestAccess(context);
+  if (access.kind !== "machine") return null;
+  if (access.via === "host-key") return access.hostId;
+  return access.connectMachineId === null
+    ? null
+    : hostIdForConnectMachine(db, access.connectMachineId);
+}
+
+export function assertMachineTargetHost(
+  context: RequestAccessReader,
+  db: DbConnection,
+  targetHostId: string | null | undefined,
+): void {
+  if (getRequestAccess(context).kind !== "machine") return;
+  const callerHostId = resolveMachineHostId(context, db);
+  if (
+    callerHostId === null ||
+    targetHostId === null ||
+    targetHostId === undefined ||
+    targetHostId !== callerHostId
+  ) {
+    throw new ApiError(
+      403,
+      "machine_host_scope_forbidden",
+      "Machine credentials can only access their own host",
+    );
+  }
+}
+
 export function requestCaller(
   context: RequestAccessReader,
   db: DbConnection,
@@ -328,14 +362,9 @@ export function requestCaller(
       serverHostId: readPrimaryHostIdFromDataDir({ dataDir }),
     };
   if (access.kind !== "machine") return { kind: "other" };
-  if (access.via === "host-key")
-    return { kind: "machine", hostId: access.hostId };
   return {
     kind: "machine",
-    hostId:
-      access.connectMachineId === null
-        ? null
-        : hostIdForConnectMachine(db, access.connectMachineId),
+    hostId: resolveMachineHostId(context, db),
   };
 }
 
@@ -354,6 +383,88 @@ const PUBLIC_API_REQUESTS = new Set([
   "POST /api/v1/access/pairings/redeem",
   "POST /api/v1/access/token",
 ]);
+
+const MACHINE_ALLOWED_API_PATTERNS: readonly {
+  method: string;
+  pattern: RegExp;
+}[] = [
+  { method: "GET", pattern: /^\/api\/v1\/projects$/u },
+  { method: "GET", pattern: /^\/api\/v1\/projects\/[^/]+$/u },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/projects\/[^/]+\/default-execution-options$/u,
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/projects\/[^/]+\/new-thread-execution$/u,
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/projects\/[^/]+\/machine-environment$/u,
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/projects\/[^/]+\/sources\/[^/]+\/folders$/u,
+  },
+  { method: "GET", pattern: /^\/api\/v1\/sidebar-bootstrap$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts\/[^/]+$/u },
+  { method: "GET", pattern: /^\/api\/v1\/system\/config$/u },
+  { method: "GET", pattern: /^\/api\/v1\/system\/app-update$/u },
+  { method: "GET", pattern: /^\/api\/v1\/system\/machine-environment$/u },
+  { method: "GET", pattern: /^\/api\/v1\/system\/version$/u },
+  { method: "GET", pattern: /^\/api\/v1\/providers$/u },
+  { method: "GET", pattern: /^\/api\/v1\/providers\/catalog$/u },
+  { method: "GET", pattern: /^\/api\/v1\/providers\/states$/u },
+  { method: "GET", pattern: /^\/api\/v1\/providers\/[^/]+\/models$/u },
+  { method: "POST", pattern: /^\/api\/v1\/files\/read$/u },
+  { method: "POST", pattern: /^\/api\/v1\/files\/list$/u },
+  { method: "POST", pattern: /^\/api\/v1\/files\/paths$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts\/[^/]+\/directory$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts\/[^/]+\/discovered-repos$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts\/[^/]+\/clone-default-path$/u },
+  { method: "POST", pattern: /^\/api\/v1\/hosts\/[^/]+\/paths-exist$/u },
+  { method: "GET", pattern: /^\/api\/v1\/hosts\/[^/]+\/provider-cli-status$/u },
+];
+
+export function isMachineAccessibleRequest(
+  method: string,
+  path: string,
+): boolean {
+  const normalizedMethod = method.toUpperCase();
+  const collapsed = path.replace(/\/{2,}/gu, "/");
+  return MACHINE_ALLOWED_API_PATTERNS.some(
+    (entry) =>
+      entry.method === normalizedMethod && entry.pattern.test(collapsed),
+  );
+}
+
+export function machineForbiddenError(path: string): ApiError {
+  const collapsed = path.replace(/\/{2,}/gu, "/");
+  if (
+    collapsed === "/api/v1/hosts" ||
+    collapsed.startsWith("/api/v1/hosts/") ||
+    collapsed.startsWith("/api/v1/server/")
+  ) {
+    return new ApiError(
+      403,
+      "machine_host_management_forbidden",
+      "Machine credentials cannot manage hosts or server state",
+    );
+  }
+  if (collapsed.startsWith("/api/v1/access/")) {
+    return new ApiError(
+      403,
+      "machine_access_management_forbidden",
+      "Machine credentials cannot manage access settings",
+    );
+  }
+  return new ApiError(
+    403,
+    "machine_forbidden",
+    "Machine credentials are not permitted to access this endpoint",
+  );
+}
 
 export function requiresAuthenticatedAccess(
   method: string,

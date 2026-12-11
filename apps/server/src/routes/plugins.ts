@@ -42,7 +42,6 @@ import { rankAcceptedAssetEncodings } from "../asset-content-encoding.js";
 import { declineWebSocketCompression } from "../ws/compression.js";
 import {
   getRequestAccess,
-  isAuthenticatedAccess,
   UNAUTHENTICATED_MESSAGE,
 } from "../request-access.js";
 import { getGateOAuthScopes, getRequestUser } from "../request-context.js";
@@ -69,7 +68,11 @@ interface PluginRoutesDeps {
 type LocalAuthProblem =
   | BrowserRequestProblem
   | { status: 401; code: "unauthenticated"; error: string }
-  | { status: 403; code: "insufficient_scope"; error: string };
+  | {
+      status: 403;
+      code: "insufficient_scope" | "machine_forbidden";
+      error: string;
+    };
 type WireAuthProblem = LocalAuthProblem | { status: 401; error: string };
 type UpgradeWebSocket = ReturnType<
   typeof createNodeWebSocket
@@ -220,7 +223,15 @@ function localAuthProblem(
   context: Context,
   deps: PluginRoutesDeps,
 ): LocalAuthProblem | null {
-  if (!isAuthenticatedAccess(getRequestAccess(context))) {
+  const access = getRequestAccess(context);
+  if (access.kind === "machine") {
+    return {
+      status: 403,
+      code: "machine_forbidden",
+      error: "Machine credentials cannot access owner plugin routes",
+    };
+  }
+  if (access.kind !== "owner") {
     return {
       status: 401,
       code: "unauthenticated",

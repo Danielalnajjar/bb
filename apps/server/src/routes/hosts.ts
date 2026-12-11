@@ -36,6 +36,7 @@ import {
   operationInProgress,
 } from "../services/lib/operation-response.js";
 import {
+  assertMachineTargetHost,
   isMachineRequest,
   type RequestAccessReader,
 } from "../request-access.js";
@@ -380,6 +381,7 @@ export function registerHostRoutes(
 
   get(routes.discoveredRepos, async (context) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const result = await callHostRetryableOnlineRpc(deps, {
       hostId,
@@ -409,6 +411,7 @@ export function registerHostRoutes(
 
   get(routes.directory, async (context, query) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const result = await callHostRetryableOnlineRpc(deps, {
       hostId,
@@ -423,6 +426,7 @@ export function registerHostRoutes(
 
   get(routes.cloneDefaultPath, async (context, query) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const project = requirePublicStandardProject(deps.db, query.projectId);
     const result = await callHostRetryableOnlineRpc(deps, {
@@ -438,6 +442,7 @@ export function registerHostRoutes(
 
   post(routes.pathsExist, async (context, payload) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const result = await callHostRetryableOnlineRpc(deps, {
       hostId,
@@ -452,6 +457,7 @@ export function registerHostRoutes(
 
   post(routes.pickFolder, async (context, payload) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     if (payload.clientHostId !== hostId) {
       throw new ApiError(
@@ -472,6 +478,7 @@ export function registerHostRoutes(
 
   get(routes.providerCliStatus, async (context, query) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     const result = await getProviderInstallations(deps, {
       hostId,
@@ -579,7 +586,9 @@ export function registerHostRoutes(
   };
 
   post(routes.providerCliInstall, async (context, payload) => {
-    const job = await startInstallJob(context.req.param("id"), payload);
+    const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
+    const job = await startInstallJob(hostId, payload);
     const outcome = await installJobs.settled(job.id);
     if (outcome?.job.state !== "completed") throw outcome?.error;
     return new Response(providerCliInstallEventsToNdjson(outcome.job.events), {
@@ -591,12 +600,15 @@ export function registerHostRoutes(
   });
 
   post(routes.providerCliInstallJobStart, async (context, payload) => {
-    const job = await startInstallJob(context.req.param("id"), payload);
+    const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
+    const job = await startInstallJob(hostId, payload);
     return context.json({ job }, 202);
   });
 
   get(routes.providerCliInstallJobList, (context) => {
     const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     assertUsableHostId(deps, { hostId });
     return context.json({
       jobs: installJobs.list().filter((job) => job.hostId === hostId),
@@ -604,8 +616,10 @@ export function registerHostRoutes(
   });
 
   get(routes.providerCliInstallJobGet, (context) => {
+    const hostId = context.req.param("id");
+    assertMachineTargetHost(context, deps.db, hostId);
     const job = installJobs.get(context.req.param("jobId"));
-    if (job?.hostId !== context.req.param("id")) {
+    if (job?.hostId !== hostId) {
       throw new ApiError(
         404,
         "provider_cli_install_job_not_found",
