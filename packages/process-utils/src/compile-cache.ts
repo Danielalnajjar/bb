@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import {
   constants,
   enableCompileCache,
@@ -29,6 +29,10 @@ function removeStaleSiblingCacheDirs(
   activeCacheDir: string,
 ): void {
   try {
+    // Node bumps a cache dir's mtime only when it writes new code, so mark the
+    // active one as used on every start; siblings judge staleness by mtime.
+    const now = new Date();
+    utimesSync(activeCacheDir, now, now);
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (
         !entry.isDirectory() ||
