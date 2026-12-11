@@ -57,6 +57,7 @@ import {
 import { z } from "zod";
 import { resumeWithProviderMigration } from "./provider-migration.js";
 import {
+  pruneIdleAutoCompactLimits,
   readAutoCompactLimit,
   writeAutoCompactLimit,
 } from "./auto-compact-limits.js";
@@ -3064,7 +3065,6 @@ async function handleRequest(
       await handleThreadStop(request.id, request.params);
       break;
     case "thread/discard":
-      saveAutoCompactLimit(request.params.threadId, null);
       await handleThreadMaintenance(
         request.id,
         request.params,
@@ -3177,6 +3177,9 @@ export const experimental_providerBridge = experimental_defineProviderBridge({
   handleLine,
   start: (context) => {
     bridgeDataDir = context.dataDir || null;
+    if (bridgeDataDir !== null) {
+      pruneIdleAutoCompactLimits(bridgeDataDir);
+    }
   },
   onClose: () => {
     killAllChildren();
