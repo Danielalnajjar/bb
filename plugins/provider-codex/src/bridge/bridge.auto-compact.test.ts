@@ -286,3 +286,62 @@ it("keeps a thread's limit across a bridge restart", async () => {
     });
   }
 }, 30_000);
+
+it("reads a limit another bridge process saved instead of a value it saw earlier", async () => {
+  const dataDir = join(workspaceDir, "bridge-data");
+  const context = {
+    pluginId: "provider-codex",
+    dataDir,
+    tempDir: join(workspaceDir, "bridge-temp"),
+  };
+  experimental_providerBridge.start?.(context);
+  const threadId = "thr_compact_two_bridges";
+  try {
+    const providerThreadId = await startThread(threadId, {
+      autoCompactTokenLimit: "200000",
+    });
+    await release(threadId, providerThreadId);
+    experimental_killAllChildrenForTests();
+    harness.restore();
+
+    vi.resetModules();
+    const other = await import("./bridge.js");
+    harness = createBridgeJsonRpcTestHarness(other.handleLine);
+    other.experimental_providerBridge.start?.(context);
+    await request("thread/resume", {
+      threadId,
+      providerThreadId,
+      cwd: workspaceDir,
+      instructionMode: "append",
+      options: options({ autoCompactTokenLimit: "300000" }),
+    });
+    await release(threadId, providerThreadId);
+    other.experimental_killAllChildrenForTests();
+    harness.restore();
+
+    harness = createBridgeJsonRpcTestHarness(handleLine);
+    await request("thread/resume", {
+      threadId,
+      providerThreadId,
+      cwd: workspaceDir,
+      instructionMode: "append",
+      options: options(),
+    });
+    await waitForPublished(threadId, 1);
+
+    expect(constructionLimits()).toEqual([
+      ["thread/start", 200_000],
+      ["thread/resume", 300_000],
+      ["thread/resume", 300_000],
+    ]);
+    expect(publishedOptionValues(threadId)).toEqual([
+      { autoCompactTokenLimit: "300000" },
+    ]);
+  } finally {
+    experimental_providerBridge.start?.({
+      pluginId: "provider-codex",
+      dataDir: "",
+      tempDir: "",
+    });
+  }
+}, 30_000);
