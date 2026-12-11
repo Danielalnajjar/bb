@@ -133,7 +133,7 @@ describe("retention eligibility", () => {
       }
     }
   });
-  it("deletes only fully old archived lifecycle groups, while ordinary children have independent deletion lifetimes", () => {
+  it("deletes only fully old archived groups, including the ordinary children the server's delete takes along", () => {
     const result = selectCandidates(
       [
         thread("live-dependent-root", { archivedAt: DAY }),
@@ -145,8 +145,10 @@ describe("retention eligibility", () => {
           lifecycleOwnerThreadId: "recent-dependent-root",
           archivedAt: NOW - DAY,
         }),
+        thread("live-child-root", { archivedAt: DAY }),
+        thread("live-child", { parentThreadId: "live-child-root" }),
         thread("eligible", { archivedAt: DAY }),
-        thread("ordinary-child", { parentThreadId: "eligible" }),
+        thread("old-child", { parentThreadId: "eligible", archivedAt: DAY }),
         thread("owned", {
           lifecycleOwnerThreadId: "eligible",
           archivedAt: DAY,
@@ -161,7 +163,10 @@ describe("retention eligibility", () => {
         root: group.rootId,
         members: group.memberIds,
       })),
-    ).toEqual([{ root: "eligible", members: ["eligible", "owned"] }]);
+    ).toEqual([
+      { root: "eligible", members: ["eligible", "owned", "old-child"] },
+      { root: "old-child", members: ["old-child"] },
+    ]);
   });
   it("does not archive provisioning threads or count shared descendants twice in a group", () => {
     const result = selectCandidates(
@@ -1048,6 +1053,45 @@ describe("retention plugin", () => {
       expect(await host.harness.callRpc("state", null)).toMatchObject({
         lastRun: { deletedCount: 2, archivedCount: 0, failedCount: 0 },
       });
+    } finally {
+      await host.harness.dispose();
+    }
+  });
+
+  it("does not delete a group when the server's delete would take a thread outside it, and says so once", async () => {
+    const threads = fakeThreads(() => [
+      makeThreadResponse({ id: "thr_old", archivedAt: 1 }),
+      makeThreadResponse({ id: "thr_elsewhere", updatedAt: Date.now() }),
+    ]);
+    const host = createFakePluginHost({
+      pluginId: "storage-retention",
+      sdk: {
+        threads: {
+          ...threads,
+          experimental_listCascade: async ({ threadIds }) => ({
+            threads: threadIds.map((threadId) => ({
+              threadId,
+              cascadeThreadIds: threadId === "thr_old" ? ["thr_elsewhere"] : [],
+            })),
+          }),
+          delete: async () => ({ ok: true }),
+        },
+      },
+    });
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("configure", {
+        archiveAfterDays: null,
+        deleteAfterDays: 30,
+      });
+      await host.harness.runSchedule("retention");
+      await host.harness.runSchedule("retention");
+      expect(host.harness.sdk.callsTo("threads.delete")).toEqual([]);
+      expect(
+        host.harness.logEntries
+          .map((entry) => entry.message)
+          .filter((message) => message.startsWith("Did not")),
+      ).toEqual(["Did not delete thr_old: it would also delete thr_elsewhere"]);
     } finally {
       await host.harness.dispose();
     }
