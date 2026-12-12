@@ -603,6 +603,7 @@ it("keeps bootstrap cleanup live after plugin invalidation but rejects new prepa
     getSdk: () => undefined,
     getMachineEnrollments: () => h.api,
     getAppUrl: () => null,
+    tunnelMarker: null,
     getLoopbackBaseUrl: () => undefined,
     recordPluginUse() {},
     invalidateRpc: unused,

@@ -324,6 +324,7 @@ describe("editThreadMessage", () => {
       const oldMax = getLatestThreadSequence(harness.db, threadKey);
 
       const edit = editThreadMessage(harness.deps, {
+        senderUserId: null,
         environment,
         thread,
         payload: {
@@ -350,7 +351,7 @@ describe("editThreadMessage", () => {
       expect(older.status).toBe(400);
       expect(await older.json()).toMatchObject({
         code: "invalid_request",
-        message: expect.stringContaining("reload the latest page"),
+        message: expect.stringContaining("Reload the latest page"),
       });
     });
   });

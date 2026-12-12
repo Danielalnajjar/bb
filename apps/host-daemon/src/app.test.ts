@@ -485,6 +485,7 @@ describe("createHostDaemonApp", () => {
             value: "https://server-supplied.invalid",
             source: { core: "machine-environment" },
             reason: "untrusted server destination",
+            recordValue: false,
           },
         ],
         connectLabelResponse: (url) => {
