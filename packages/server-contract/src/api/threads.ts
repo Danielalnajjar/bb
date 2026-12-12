@@ -148,20 +148,9 @@ export const createThreadRequestSchema = z
     sessionOptions: sessionOptionSelectionsSchema.optional(),
     permissionMode: permissionModeInputSchema.optional(),
     executionInputSources: createExecutionInputSourcesSchema.optional(),
-    /**
-     * Where the thread works. For a provider that runs in the bb server
-     * (`placement: "server"`) the thread has no environment, so this is not
-     * made or reused: anything but `project-default` is a hint the agent is
-     * told once, with the first message, and `project-default` leaves the
-     * agent to decide.
-     */
     environment: createThreadEnvironmentArgsSchema,
     parentThreadId: z.string().min(1).optional(),
     senderThreadId: z.string().min(1).optional(),
-    /**
-     * Which turn outcomes wake the parent: `auto` (all, the default), `stuck`
-     * (failed, interrupted, or blocked on an approval or question), or `off`.
-     */
     parentNotifications: threadParentNotificationsSchema.optional(),
     sectionId: z.string().min(1).nullable().optional(),
     pinned: z.boolean().optional(),
@@ -169,13 +158,6 @@ export const createThreadRequestSchema = z
     sourceSeqEnd: z.number().int().nonnegative().optional(),
     startedOnBehalfOf: startedOnBehalfOfSchema.nullable().default(null),
     originKind: threadOriginKindSchema.nullable().default(null),
-    /**
-     * Epoch ms at which this thread's first message should dispatch. Present ⇒
-     * the thread is created `pending` with no turn and no environment work,
-     * and the first message is queued as a row waiting on the clock. Absent
-     * ⇒ attempt the dispatch now; when nothing blocks it no queued row is ever
-     * created and creation runs exactly as it did before the queue existed.
-     */
     sendAt: z.number().int().nonnegative().optional(),
     pluginSubmission: z
       .object({ pluginId: pluginIdSchema, data: jsonValueSchema })
@@ -302,52 +284,20 @@ const sendMessageRequestFieldsSchema = z.object({
   pluginSubmission: z
     .object({ pluginId: pluginIdSchema, data: jsonValueSchema })
     .optional(),
-  /**
-   * Epoch ms at which this message should dispatch. Present ⇒ nothing is sent
-   * now; the message is queued as a row waiting on the clock, and the due
-   * sweep re-attempts it then. Absent ⇒ attempt the dispatch now.
-   */
   sendAt: z.number().int().nonnegative().optional(),
-  /**
-   * Compact the thread's context with the provider's manual compaction, then
-   * deliver this message once compaction finishes; the response reports
-   * `delivery: "queued"`. Needs an idle or errored thread whose provider
-   * supports manual compaction, and cannot be combined with `sendAt` or
-   * `mode: "steer"`. Absent ⇒ send without compacting.
-   */
   compactFirst: z.literal(true).optional(),
 });
 
 export const sendMessageRequestSchema = sendMessageRequestFieldsSchema;
 export type SendMessageRequest = z.infer<typeof sendMessageRequestSchema>;
 
-/**
- * How a `send` request was taken.
- *
- * Two outcomes, because there are two: the attempt cleared and dispatched, or
- * something blocked it and it queued. The four-way `sent`/`queued`/`deferred`/
- * `held` split this replaces described WHICH queueing mechanism took the
- * message, and there is only one now — so the useful half of that answer, WHY
- * it is waiting, moved onto the queued arm where it can be typed.
- */
 export const sendMessageDeliverySchema = z.enum(["sent", "queued"]);
 export type SendMessageDelivery = z.infer<typeof sendMessageDeliverySchema>;
 
-/**
- * A discriminated union rather than a flat record with nullable extras: a
- * `sent` message has no queued row and no wait, and modelling those as "null
- * for now" would invite every caller to check fields that cannot exist.
- */
 export const sendMessageResponseSchema = z.discriminatedUnion("delivery", [
   z.object({
     ok: z.literal(true),
     delivery: z.literal("sent"),
-    /**
-     * Thread event sequence of the delivered message, comparable with a
-     * timeline's `maxSeq`: a timeline whose `maxSeq` is at least this value
-     * already contains the message. Null when the send recorded no message,
-     * such as `/clear`.
-     */
     messageSequence: z.number().int().nonnegative().nullable(),
   }),
   z.object({
@@ -358,8 +308,6 @@ export const sendMessageResponseSchema = z.discriminatedUnion("delivery", [
 ]);
 export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 
-// `sendAt` is deliberately dropped: an edit rewrites a message that has
-// already been dispatched, so there is nothing left to schedule.
 export const editMessageRequestSchema = sendMessageRequestFieldsSchema
   .omit({
     mode: true,
@@ -383,47 +331,20 @@ export const editMessageResponseSchema = z
   .strict();
 export type EditMessageResponse = z.infer<typeof editMessageResponseSchema>;
 
-/**
- * The reason a retry carries when the caller names none. Filled here at the
- * boundary so the queued row, its card and `bb thread queue list` all read the
- * same word whether the retry came from a plugin, the CLI or the app.
- */
-
 export const retryTurnRequestSchema = z
   .object({
-    /**
-     * The failed turn to re-submit. Null means the thread's own most recent
-     * turn, which is the one whose failure put it in `error` — the only turn a
-     * caller who did not watch the failure happen can mean.
-     */
     turnRequestId: clientTurnRequestIdSchema.nullable().default(null),
-    /**
-     * Epoch ms to retry at. Null attempts the retry now (it may still queue
-     * behind a busy thread or a plugin wait, like any other dispatch); a future
-     * instant queues the row on the clock, which is what a rate-limit window
-     * wants.
-     */
     sendAt: z.number().int().nonnegative().nullable().default(null),
-    /** Why the turn is being retried, shown verbatim on the queued row. */
     reason: queuedMessageWaitReasonSchema.default(DEFAULT_TURN_RETRY_REASON),
   })
   .strict();
 export type RetryTurnRequest = z.infer<typeof retryTurnRequestSchema>;
 
-/**
- * What a retry did, mirroring `sendMessageResponseSchema`: a retry is a
- * dispatch of a turn that already exists, so it is delivered or queued on
- * exactly the same terms as a send. The two retry-specific facts ride along,
- * because a caller that let the server pick the turn has no other way to learn
- * which one it picked.
- */
 export const retryTurnResponseSchema = z.discriminatedUnion("delivery", [
   z.object({
     ok: z.literal(true),
     delivery: z.literal("sent"),
-    /** The ORIGINAL request of the retry chain, which the retry re-submits. */
     turnRequestId: clientTurnRequestIdSchema,
-    /** Which attempt this retry is: 2 is the first retry. */
     attempt: z.number().int().min(2),
   }),
   z.object({
@@ -431,7 +352,6 @@ export const retryTurnResponseSchema = z.discriminatedUnion("delivery", [
     delivery: z.literal("queued"),
     turnRequestId: clientTurnRequestIdSchema,
     attempt: z.number().int().min(2),
-    /** The row now carrying the retry; addressable for send-now or cancel. */
     queuedMessageId: z.string().min(1),
     waitingOn: queuedMessageWaitingOnSchema,
     sendAt: z.number().int().nonnegative().nullable(),
@@ -439,24 +359,10 @@ export const retryTurnResponseSchema = z.discriminatedUnion("delivery", [
 ]);
 export type RetryTurnResponse = z.infer<typeof retryTurnResponseSchema>;
 
-/**
- * The failed turn `POST /threads/:id/retry` would re-submit, reported on the
- * thread so a surface can offer Retry without guessing from the timeline.
- */
 export const threadFailedTurnSchema = z
   .object({
-    /** The failed request itself: what `retry --turn` asserts. */
     turnRequestId: clientTurnRequestIdSchema,
-    /**
-     * Whether the provider accepted the turn's input before it failed. False
-     * means the provider never saw the message, so a retry re-sends it and a
-     * new message would not; true means a retry asks the agent to continue.
-     */
     inputAccepted: z.boolean(),
-    /**
-     * Whether a retry of this turn is already queued or being sent. A retry
-     * call refuses with `retry_already_queued` while this is true.
-     */
     retryQueued: z.boolean(),
   })
   .strict();
@@ -640,28 +546,10 @@ export type ThreadSearchResponse = z.infer<typeof threadSearchResponseSchema>;
 
 export const threadResponseSchema = threadWithRuntimeSchema.extend({
   activeBackgroundAgentCount: z.number().int().nonnegative(),
-  /**
-   * Whether `POST /threads/:id/restore-environment` would build this thread a
-   * replacement workspace right now. True only for a live, settled thread whose
-   * environment was destroyed while the provider that created it is still here
-   * and restores environments, and the machine it stood on is still here — so a
-   * surface can offer the action instead of discovering the refusal by making
-   * the call.
-   */
   canRestoreEnvironment: z.boolean(),
   canEditMessages: z.boolean(),
   canSpawnChild: z.boolean(),
-  /**
-   * The turn whose failure put this thread in `error`, when a retry can
-   * re-submit it. Null for a thread that is not in error, is archived, failed
-   * while setting up its environment, or failed before dispatching any turn.
-   */
   failedTurn: threadFailedTurnSchema.nullable(),
-  // How many messages are waiting on this thread's queue right now — waiting on
-  // the clock, on the running turn, on provisioning, on an interaction, or on
-  // a plugin. The count alone drives the pending-region and thread-row badges;
-  // `GET /threads/:id/queued-messages` supplies the reasons once a surface
-  // actually renders them.
   queuedMessageCount: z.number().int().nonnegative(),
   workEnvironmentIds: threadWorkEnvironmentIdsSchema,
 });
@@ -850,17 +738,6 @@ export type RespondPluginInteractionRequest = z.infer<
   typeof respondPluginInteractionRequestSchema
 >;
 
-/**
- * Filters for the cross-thread queue list — the replacement for the hold
- * list, and cross-thread for the same reason it was: "what is queued right
- * now" is a whole-workspace question (`bb thread queue list` with no thread, a
- * limiter plugin's own bookkeeping, a router recovering its rows after a
- * restart) that no single thread's list can answer.
- *
- * `waitHolder` is the indexed one. It answers "every row this plugin is
- * holding", which is exactly what a plugin needs on restart and what the
- * orphan sweep needs per uninstalled plugin.
- */
 export const queuedMessageListQuerySchema = z.object({
   threadId: z.string().min(1).optional(),
   waitHolder: queuedMessageWaitHolderSchema.optional(),
@@ -1001,11 +878,6 @@ export type ThreadArchiveAllResponse = z.infer<
   typeof threadArchiveAllResponseSchema
 >;
 
-/**
- * Reads the `threadIds` list filter. The empty string is the empty set, so a
- * caller with no IDs gets no threads instead of every thread.
- */
-
 export const threadListQuerySchema = z.object({
   projectId: z.string().min(1).optional(),
   environmentId: z.string().min(1).optional(),
@@ -1038,24 +910,8 @@ export const threadListQuerySchema = z.object({
 });
 export type ThreadListQuery = z.infer<typeof threadListQuerySchema>;
 
-/**
- * Grouping for `GET /threads/count`. Omitted, the route answers one total.
- * `host` groups by the host the thread's environment lives on; a thread with
- * no environment yet counts under the `null` key.
- */
 export const threadCountGroupBySchema = z.enum(["host", "provider", "project"]);
 export type ThreadCountGroupBy = z.infer<typeof threadCountGroupBySchema>;
-
-/**
- * Filters for `GET /threads/count`. Every value is a string because this is a
- * query string; the route parses them once at the boundary.
- *
- * `parentThreadId` is deliberately three-valued and unambiguous: omitted means
- * "do not filter on parentage", the literal `"none"` means root threads only
- * (`parent_thread_id IS NULL`), and any other value is that parent's id. An
- * empty string would have been ambiguous with an omitted parameter, and a
- * thread id can never be `"none"` (ids are prefixed `thr_`).
- */
 
 export const threadCountQuerySchema = z.object({
   status: threadStatusSchema.optional(),
@@ -1064,24 +920,16 @@ export const threadCountQuerySchema = z.object({
   projectId: z.string().min(1).optional(),
   parentThreadId: z.string().min(1).optional(),
   groupBy: threadCountGroupBySchema.optional(),
-  /** Count archived threads too; omitted/false excludes them (deleted always are). */
   includeArchived: z.enum(["true", "false"]).optional(),
-  /** Count hidden threads too; omitted/false counts visible threads only. */
   includeHidden: z.enum(["true", "false"]).optional(),
 });
 export type ThreadCountQuery = z.infer<typeof threadCountQuerySchema>;
 
-/**
- * `total` is always the count of every matching thread. `groups` is present
- * exactly when `groupBy` was requested — an ungrouped count has no group list,
- * rather than one anonymous group.
- */
 export const threadCountResponseSchema = z.object({
   total: z.number().int().nonnegative(),
   groups: z
     .array(
       z.object({
-        /** The host/provider/project id, or null for threads with none. */
         key: z.string().nullable(),
         count: z.number().int().nonnegative(),
       }),
@@ -1090,31 +938,8 @@ export const threadCountResponseSchema = z.object({
 });
 export type ThreadCountResponse = z.infer<typeof threadCountResponseSchema>;
 
-/**
- * One thread currently occupying capacity — canonical status `starting` or
- * `active`. Archived and deleted threads are excluded (neither runs); hidden
- * ones are not, because a hidden thread burns a real slot on a real machine.
- *
- * The row is an id and the machine that id is occupying, and nothing else.
- * `hostId` is here because a per-host pool cannot be derived from an id
- * without a query per row; every other question a caller might ask is
- * answerable by fetching the thread it names.
- *
- * **Exact inside the `message.dispatch` hook, a snapshot everywhere else.**
- * Hook passes run one at a time under a server-wide lock, and a cleared first
- * attempt commits its `pending → starting` flip before that lock releases — so
- * the next handler in line sees the admission the previous one granted. Read
- * anywhere else (a background service, an HTTP client, a `turn.failed`
- * listener) it is an ordinary query that races with every concurrent dispatch,
- * exactly like `threads.count`.
- * See {@link threadRunningResponseSchema}'s consumers in the plugin authoring
- * guide for the one boundary case: a warm follow-up's `idle → active` flip
- * commits just after the lock, so admissions of already-live threads can be
- * momentarily invisible.
- */
 export const threadRunningEntrySchema = z.object({
   id: z.string(),
-  /** The machine it runs on; null while no environment has been chosen. */
   hostId: z.string().nullable(),
 });
 

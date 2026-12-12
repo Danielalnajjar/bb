@@ -25,13 +25,10 @@ const threadReadWorkerUrl = new URL(
   import.meta.url,
 );
 
-// List and search share one worker of their own, so a slow search never
-// delays a thread's timeline reads and pushes.
 const THREAD_LIST_TASKS: ReadonlySet<string> = new Set([
   THREAD_LIST_READ_TASK,
   THREAD_SEARCH_READ_TASK,
 ]);
-// The list worker holds no timeline windows and needs only part of the cache budget.
 const THREAD_LIST_CACHE_DIVISOR = 4;
 
 export function threadReadPoolSize(): number {

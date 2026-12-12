@@ -1515,7 +1515,6 @@ export function searchThreadsWithPendingInteractionState(
   };
 }
 
-/** How `countThreads` buckets its result; omitted asks for the total only. */
 export type CountThreadsGroupBy = "host" | "provider" | "project";
 
 export interface CountThreadsOptions {
@@ -1523,29 +1522,19 @@ export interface CountThreadsOptions {
   hostId?: string;
   providerId?: string;
   projectId?: string;
-  /**
-   * `{ kind: "root" }` counts threads with no parent, `{ kind: "id" }` counts
-   * one parent's children, and omitting the option does not filter on
-   * parentage. Three states, three shapes — a nullable string would have made
-   * "no parent" and "no filter" the same value.
-   */
   parent?: { kind: "root" } | { kind: "id"; parentThreadId: string };
   groupBy?: CountThreadsGroupBy;
-  /** Archived rows are excluded unless this is true; deleted rows always are. */
   includeArchived?: boolean;
-  /** Hidden rows are excluded unless this is true. */
   includeHidden?: boolean;
 }
 
 export interface ThreadCountGroupRow {
-  /** The host/provider/project id, or null for threads that have none. */
   key: string | null;
   count: number;
 }
 
 export interface CountThreadsResult {
   total: number;
-  /** Present exactly when `groupBy` was asked for. */
   groups?: ThreadCountGroupRow[];
 }
 
@@ -1632,14 +1621,6 @@ function prepareCountThreadsGroups(
     .prepare();
 }
 
-/**
- * `SELECT count(*)` over threads, optionally grouped. Backs `bb thread count`,
- * which answers "how many" in the database instead of paging threads into
- * memory to count them. The host filter and the `host` grouping both need the
- * environment row, so they join it; every other shape reads `threads` alone.
- * (Limiters do not use this: reconciling several pools needs the rows, which
- * is `listRunningThreads`' job.)
- */
 export function countThreads(
   db: DbQueryConnection,
   options: CountThreadsOptions,
@@ -1689,51 +1670,16 @@ export function countThreads(
   };
 }
 
-/**
- * The statuses that occupy capacity. A `starting` thread is provisioning or
- * cold-starting and a `active` one is executing a turn; both hold a real slot
- * on a real machine. `idle` deliberately does not — an idle thread has a
- * session but is consuming nothing — and `pending`, `stopping` and `error` are
- * not running work either.
- */
 const OCCUPYING_THREAD_STATUSES: readonly ThreadStatus[] = [
   "starting",
   "active",
 ];
 
-/**
- * One thread currently occupying capacity: its id, and the machine that id is
- * occupying.
- */
 export interface RunningThreadRow {
   id: string;
-  /** The machine it runs on, or null while no environment has been chosen. */
   hostId: string | null;
 }
 
-/**
- * Every thread currently occupying capacity.
- *
- * `countThreads` answers "how many", which holds one pool but cannot say which
- * threads make it up — so a limiter over several pools (all hosts, one host)
- * had to issue a count per pool and could not reconcile them. The rows answer
- * every such question at once, and the set is bounded by what is actually
- * running: a handful of rows, not a page of threads.
- *
- * The row is deliberately just `{ id, hostId }`. `hostId` is here because a
- * per-host pool cannot be derived from an id without a query per row; anything
- * else a caller needs it fetches by id, which keeps this from accreting a
- * projection of the threads table.
- *
- * Archived and deleted rows are excluded because neither runs: archival stops
- * a thread once its undo grace expires, and a soft-deleted row is gone. Hidden threads are NOT excluded —
- * visibility is a UI fact and a hidden thread burns a slot like any other, so
- * hiding it here would under-report real occupancy.
- *
- * `threads_archived_status_idx` (archived_at, status) serves this directly:
- * `archived_at IS NULL` is the leading equality and the status set is the
- * range that follows.
- */
 const prepareRunningThreads = (db: DbQueryConnection) =>
   db
     .select({
@@ -1767,12 +1713,6 @@ const ARCHIVED_TEARDOWN_THREAD_STATUSES: readonly ThreadStatus[] = [
 const DRAFTS_WAIT_HOLDER =
   "plugin:drafts" satisfies QueuedMessageWaitHolder;
 
-/**
- * The queued rows archive teardown deletes once the undo grace ends: all but
- * drafts, the user's own unsent text that the built-in drafts plugin holds.
- * Dispatch never drains an archived thread, so a kept draft waits until the
- * thread is unarchived or deleted.
- */
 export const archiveTeardownQueuedMessage = sql`${queuedThreadMessages.waitHolder} IS NOT ${DRAFTS_WAIT_HOLDER}`;
 
 export interface ArchivedTeardownThreadRow {

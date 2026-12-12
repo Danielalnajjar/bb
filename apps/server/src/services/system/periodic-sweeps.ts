@@ -113,7 +113,6 @@ interface PluginScheduleSweeper {
 type PeriodicSweepDeps = LoggedPendingInteractionWorkSessionDeps &
   Pick<AppDeps, "walCheckpointer"> & {
     pluginSchedules: PluginScheduleSweeper;
-    /** Liveness directory for `plugin:<id>` wait holders. */
     plugins: QueueWaitPluginDirectory & PluginDatabaseDirectory;
   };
 

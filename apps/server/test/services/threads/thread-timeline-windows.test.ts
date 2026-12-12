@@ -33,7 +33,6 @@ async function waitUntil(done: () => boolean): Promise<void> {
   }
 }
 
-/** A read pool that fails each push with the next queued error, then succeeds. */
 function stubReadPool(): {
   failures: Error[];
   posts: Array<{ args: unknown; task: string }>;

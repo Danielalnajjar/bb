@@ -316,8 +316,6 @@ describe("getProviderStates", () => {
           sessionId: session.id,
           handle: async (request) => {
             if (request.command.type === "provider.health") {
-              // Hermes answers slowest, so whichever caller asks second
-              // still finds the first caller's check in flight.
               const delayMs =
                 request.command.providerId === "acp-hermes-agent" ? 50 : 5;
               await new Promise((resolve) => setTimeout(resolve, delayMs));

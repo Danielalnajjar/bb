@@ -46,7 +46,6 @@
   "apps/server/src/services/environments/git-plugin-reads.test.ts",
   "apps/server/src/services/environments/git-plugin-reads.ts",
   "apps/server/src/services/lib/job-registry.ts",
-  "apps/server/src/services/machines/bootstrap.test.ts",
   "apps/server/src/services/machines/enrollments.ts",
   "apps/server/src/services/plugins/update-resolver.ts",
   "apps/server/src/services/projects/project-source-folders.ts",

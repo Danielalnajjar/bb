@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { createDocumentedProgram } from "../../sdk/scripts/documented-program.mjs";
 
 export const declarationId = (id) =>
   /\.d\.[cm]?ts$/.test(id)
@@ -70,7 +71,7 @@ export function sharedDeclarationEmit(entries, workspaceDir, resolveSource) {
   }
 
   const initialConfig = compilerConfig(entries[0]);
-  const discovery = ts.createProgram(
+  const discovery = createDocumentedProgram(
     [...entries, ...initialConfig.ambientFiles],
     initialConfig.options,
   );
@@ -93,7 +94,7 @@ export function sharedDeclarationEmit(entries, workspaceDir, resolveSource) {
     ) {
       programs.set(
         config.key,
-        ts.createProgram(
+        createDocumentedProgram(
           [
             ...new Set([
               ...roots,
@@ -103,7 +104,6 @@ export function sharedDeclarationEmit(entries, workspaceDir, resolveSource) {
             ]),
           ],
           config.options,
-          undefined,
           previous ?? discovery,
         ),
       );

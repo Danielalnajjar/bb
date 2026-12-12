@@ -166,7 +166,6 @@ function pushContext(thread: Thread): ThreadTimelineWindowContext {
   };
 }
 
-/** A one-worker pool whose worker also returns timeline build profiles. */
 function profileWorker(testThread: TestThread): DbReadPool {
   return createDbReadPool({
     createHandlers: createThreadReadHandlers,
@@ -337,7 +336,6 @@ describe("thread read worker pool", () => {
             messageDelta(" four"),
             messageDelta(" five"),
           ]);
-          // A rewrite on another thread leaves this thread's caches alone.
           bumpThreadEventRewriteGeneration(testThread.db, "thread-elsewhere");
           expect((await profile()).foldedEventCount).toBe(2);
         } finally {

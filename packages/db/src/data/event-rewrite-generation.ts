@@ -4,9 +4,6 @@ import { threadConversationOutlines } from "../schema.js";
 
 const generationsByThreadId = new Map<string, number>();
 const timelineOrderingGenerationsByThreadId = new Map<string, number>();
-// Counts generation bumps for every thread. The writer shares it with the read
-// workers, which compare it with the count a task carried to learn whether a
-// rewrite began between queueing the task and opening its snapshot.
 let rewriteEpoch = new Int32Array(
   new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
 );
@@ -87,7 +84,6 @@ export function forgetThreadEventRewriteGenerations(): void {
   timelineOrderingGenerationsByThreadId.clear();
 }
 
-/** What a read worker needs from the writer to key its caches like the writer. */
 export interface WriterSnapshotVersion {
   dataVersion: number;
   rewriteEpoch: number;
@@ -110,7 +106,6 @@ export function threadEventRewriteEpochBuffer(): SharedArrayBuffer {
   return rewriteEpoch.buffer as SharedArrayBuffer;
 }
 
-/** Makes this read worker take its generations from the writer's tasks. */
 export function followWriterThreadEventRewriteEpoch(
   buffer: SharedArrayBuffer,
 ): void {
@@ -118,14 +113,6 @@ export function followWriterThreadEventRewriteEpoch(
   followsWriter = true;
 }
 
-/**
- * A read-only connection's own data_version moves on every writer commit, so a
- * read worker keys its caches on the writer's instead. Call it after the task's
- * snapshot is open: when a rewrite began after the task was queued, the
- * snapshot may hold rows the task's versions predate, so the connection gets a
- * version no cache holds. Otherwise per-thread caches stay valid across other
- * threads' rewrites: they also check the thread's own generation.
- */
 export function adoptWriterSnapshotVersion(
   db: DbConnection,
   version: WriterSnapshotVersion,
@@ -146,11 +133,6 @@ export function adoptWriterSnapshotVersion(
   adoptedDataVersions.set(db.$client, id);
 }
 
-/**
- * A read worker adopts generations only for the threads its task names, so a
- * cache that checks other threads' generations also keys on this count of
- * every rewrite. It is 0 on the writer, whose generations are always current.
- */
 export function getFollowedThreadEventRewriteEpoch(): number {
   return followsWriter ? adoptedRewriteEpoch : 0;
 }

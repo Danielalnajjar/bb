@@ -91,7 +91,6 @@ type ClaimedQueuedMessage = Exclude<
 interface SendClaimedQueuedMessageArgs {
   mode: SendQueuedMessageMode;
   queuedMessages: ClaimedQueuedMessage[];
-  /** True for an explicit "send now"; false for an ordinary drain. */
   sendNow: boolean;
   threadId: string;
 }
@@ -228,16 +227,6 @@ export async function createQueuedMessageForThread(
           reasoningLevel: execution.reasoningLevel,
           permissionMode: execution.permissionMode,
           serviceTier: execution.serviceTier,
-          // An explicit "queue this" is a message waiting for the running turn
-          // to end, which is exactly `thread-busy`. Naming it rather than
-          // leaving the wait null keeps every row on one vocabulary, and the
-          // idle drain treats the two identically anyway.
-          //
-          // Queued while the thread is stopping, or after a manual stop whose
-          // pause is still in force, it is instead a message the user composed
-          // AFTER asking for the stop, so it carries `stopping` and runs once
-          // the thread is idle rather than joining the rows the manual-stop
-          // pause holds back.
           waitingOn:
             currentThread.status === "stopping" ||
             isThreadQueueAutoSendPaused(tx, thread.id)
@@ -474,15 +463,6 @@ async function sendClaimedQueuedMessage(
   });
 }
 
-/**
- * Re-attempts a claimed group through the dispatch checkpoint.
- *
- * The drain is nothing but a re-attempt: the same checkpoint runs, so a row
- * whose wait cleared but whose thread went busy in the meantime simply queues
- * again on the new reason rather than dispatching into a running turn. The
- * claim the caller already won is handed to the attempt, which either consumes
- * it inside the dispatch transaction (exactly once) or gives it back.
- */
 async function sendClaimedQueuedMessageForThread(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: SendClaimedQueuedMessageForThreadArgs,
@@ -547,15 +527,6 @@ async function sendClaimedQueuedMessageForThread(
     outcome.kind === "queued" &&
     outcome.entry.waitingOn?.kind !== "stopping"
   ) {
-    // "Send now" overrides every plugin wait and the row's own schedule, but
-    // not a core wait — those guard invariants rather than express a policy.
-    // The row is back on the queue with its new reason; say so rather than
-    // returning a success the caller would read as "it went".
-    //
-    // `stopping` is the one core wait Send-now does clear, because pressing it
-    // is what clears it: the row leaves the manual-stop pause behind and
-    // dispatches when the stop lands. Refusing would leave the user no way to
-    // express that intent until the stop finished.
     throw new ApiError(
       409,
       "queued_message_still_waiting",
@@ -565,7 +536,6 @@ async function sendClaimedQueuedMessageForThread(
   return queuedMessage;
 }
 
-/** The user-facing half of a core wait, for a refused "Send now". */
 function describeCoreWait(waitingOn: QueuedMessageWaitingOn | null): string {
   switch (waitingOn?.kind) {
     case "provisioning":
@@ -732,10 +702,6 @@ export async function sendNextQueuedMessageIfPresent(
     ) {
       return false;
     }
-    // Nobody is listening to this attempt, so the row itself has to carry what
-    // happened — either as a `host-offline` wait it can recover from, or as a
-    // failure reason the queued row renders. A host timeout is excluded: the
-    // command is still in flight, so the attempt has not failed yet.
     if (!isCommandTimeoutError(error)) {
       recordQueuedMessageDrainFailure(deps, {
         error,

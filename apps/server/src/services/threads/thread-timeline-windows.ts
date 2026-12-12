@@ -36,12 +36,9 @@ type ThreadTimelineWindowDeps = Pick<
 >;
 
 const MAX_PUSH_PAUSE_MS = 1_000;
-// A push its worker lost is retried after 1, 2, 4, 8 and 16 s, then dropped
-// until the thread's next change.
 const MAX_PUSH_RETRIES = 5;
 
 interface ThreadPushSchedule {
-  /** Pushes in a row that their worker lost. */
   failures: number;
   inFlight: boolean;
   nextAllowedAt: number;

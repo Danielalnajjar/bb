@@ -555,7 +555,9 @@ describe("resolveSystemExecutionOptions", () => {
             responder.requests.filter(
               (request) => request.command.type === "provider.health",
             ),
-          ).toHaveLength(failStatusRequest ? 0 : INSTALLED_ONLY_PROVIDER_IDS.length);
+          ).toHaveLength(
+            failStatusRequest ? 0 : INSTALLED_ONLY_PROVIDER_IDS.length,
+          );
           expect(
             responder.requests.filter(
               (request) => request.command.type === "provider.list_models",

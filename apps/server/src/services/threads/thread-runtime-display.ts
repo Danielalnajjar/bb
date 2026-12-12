@@ -224,11 +224,6 @@ export function resolveThreadRuntimeState(
 function resolveThreadRuntimeStateFromLatestSession(
   args: ResolveThreadRuntimeStateFromLatestSessionArgs,
 ): ThreadRuntimeState {
-  // A `pending` thread needs no special case: it is never `active`, so it
-  // falls straight through to `threadStatusRuntimeState`, which reports it as
-  // itself. This used to short-circuit to a separate `held` display status
-  // derived from live dispatch holds — the holds are gone and `pending` is the
-  // status, so the derivation and its second vocabulary went with them.
   if (args.status !== "active" || args.environmentHostId === null) {
     return threadStatusRuntimeState(args.status, args.failure);
   }
@@ -590,13 +585,6 @@ function buildThreadActivityStateByThreadId(
   return result;
 }
 
-/**
- * Whether each thread has queued work, from one grouped count over live queued
- * rows. Threads with an empty queue are absent, so the caller fills "none".
- *
- * A failure outranks a plain wait: a row that failed to go out is the one the
- * reader has to do something about, and a thread can easily hold both.
- */
 function buildThreadQueuedWorkByThreadId(
   deps: ThreadRuntimeDisplayDeps,
   threads: readonly Thread[],

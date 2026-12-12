@@ -1098,8 +1098,6 @@ claims: claimed!.map(({ id, claimToken }) => ({ id, claimToken })),
       recheckAt: null,
     });
 
-    // The requeue wrote the wait on the lead only; the tail must not be
-    // claimable alone, or the drain would dispatch half a composed prompt.
     expect(
       claimNextQueuedThreadMessageGroup(
         db,
@@ -1109,7 +1107,6 @@ claims: claimed!.map(({ id, claimToken }) => ({ id, claimToken })),
       ),
     ).toBeNull();
 
-    // An independent row behind the blocked group still drains past it.
     const independent = createQueuedThreadMessage(db, noopNotifier, {
       senderUserId: null,
       threadId: thread.id,
@@ -1187,8 +1184,6 @@ claims: claimed!.map(({ id, claimToken }) => ({ id, claimToken })),
       threadId: thread.id,
     });
 
-    // The requested drain clears the lead's wait and claims by id; the claim
-    // is a claim on the batch, so the tail dispatches with it.
     expect(
       claimQueuedThreadMessageGroup(db, noopNotifier, lead.id, {
         kind: "explicit-send",

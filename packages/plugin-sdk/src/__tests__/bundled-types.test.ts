@@ -50,6 +50,11 @@ describe("bundled plugin SDK declarations", () => {
     expect(appDeclarations).not.toMatch(/from ['"]@bb\//u);
     expect(appDeclarations).toContain("useSdk(): PluginBrowserBbSdk;");
     expect(appDeclarations).toContain("interface ThreadSectionsArea");
+    for (const bundle of [declarations, appDeclarations]) {
+      expect(bundle).toContain("First-dispatch admissions are exact");
+      expect(bundle).toContain("The failed turn to re-submit");
+      expect(bundle).toContain("Start a thread with its first message");
+    }
     expect(appDeclarations).toContain("threadSections: ThreadSectionsArea;");
     expect(appDeclarations).toContain("interface PluginCatalogArea");
     expect(declarations).toContain(

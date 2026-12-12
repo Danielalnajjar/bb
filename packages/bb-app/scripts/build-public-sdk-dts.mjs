@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { rollup } from "rollup";
 import { dts } from "rollup-plugin-dts";
+import { documentPublicSdk } from "../../sdk/scripts/documented-program.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(here, "..");
@@ -140,6 +141,9 @@ try {
     plugins: [
       {
         name: "inline-bb-workspace",
+        renderChunk(code) {
+          return documentPublicSdk(code);
+        },
         resolveId(id) {
           const source = resolveWorkspaceSource(id);
           return source === null

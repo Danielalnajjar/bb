@@ -1,15 +1,3 @@
-/**
- * The queue's wait columns: `send_at`, the typed `waiting_on`, and the
- * `wait_holder` denormalization that exists purely so the orphan sweep can ask
- * "which rows does this plugin hold?" with an indexed lookup.
- *
- * What is worth pinning here is the set of guards a drain depends on and that
- * a refactor could quietly drop: waits only mutate LIVE rows (a claimed row is
- * already on its way to a provider, so queueing it would be a lost update), the
- * due sweep's boundary is inclusive and excludes threads the user threw away,
- * and `wait_holder` is derived from `waiting_on` rather than passed in, so the
- * two can never disagree.
- */
 import { describe, expect, it } from "vitest";
 import type { PromptInput } from "@bb/domain";
 import { noopNotifier } from "../../src/notifier.js";
@@ -111,8 +99,6 @@ describe("queued message waits", () => {
       reason: "4 of 4 running",
     });
 
-    // Re-queueing onto a core wait must retire the previous holder, or the
-    // orphan sweep would keep finding a row that plugin no longer holds.
     const requeued = setQueuedThreadMessageWaitingOn(db, noopNotifier, {
       id: row.id,
       threadId: thread.id,
@@ -169,7 +155,6 @@ describe("queued message waits", () => {
       }),
     ).toBeNull();
 
-    // The claimed row keeps the wait it was waiting on: neither call touched it.
     const after = getQueuedThreadMessage(db, row.id);
     expect(JSON.parse(after!.waitingOn!)).toEqual({ kind: "provisioning" });
   });

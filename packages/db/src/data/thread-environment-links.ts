@@ -20,11 +20,6 @@ export interface ThreadEnvironmentLinkRow {
   createdAt: number;
 }
 
-/**
- * Links a thread to an environment it works in. Many threads can link one
- * environment. Returns false when the link already exists, and leaves that
- * link's origin as it was.
- */
 export function linkThreadEnvironment(
   db: Connection,
   args: {
@@ -75,11 +70,6 @@ const linkedEnvironmentIsListed = and(
   sql`${threads.environmentId} is not ${environments.id}`,
 );
 
-/**
- * The links of one thread, in the order of `workEnvironmentIds`: ready
- * environments before the rest, the newest first within each. A destroyed
- * environment and the environment the thread runs in are left out.
- */
 export function listThreadEnvironmentLinks(
   db: Connection,
   threadId: string,
@@ -132,12 +122,6 @@ const prepareListLinkedEnvironments = (db: DbQueryConnection) =>
     )
     .prepare();
 
-/**
- * For each thread, the environments it links that are not destroyed, leaving
- * out the one it runs in: ready ones before the rest, the newest first within
- * each. A thread that links none is absent. One indexed read, whatever the
- * number of threads.
- */
 export function listWorkEnvironmentIdsByThreadIds(
   db: DbQueryConnection,
   args: { threadIds: readonly string[] },
@@ -156,10 +140,6 @@ export function listWorkEnvironmentIdsByThreadIds(
   return result;
 }
 
-/**
- * Every thread that links the environment, whatever the state of either, so
- * that each can be told when the environment changes or is destroyed.
- */
 export function listThreadIdsLinkedToEnvironment(
   db: Connection,
   environmentId: string,
@@ -173,11 +153,6 @@ export function listThreadIdsLinkedToEnvironment(
     .map((row) => row.threadId);
 }
 
-/**
- * Whether a thread that still holds environments (not archived or deleted, or
- * still running a turn) links this one. `exceptThreadId` leaves one thread out
- * of the count.
- */
 export function environmentHasLiveThreadLink(
   db: Connection,
   args: { environmentId: string; exceptThreadId: string | null },
@@ -201,7 +176,6 @@ export function environmentHasLiveThreadLink(
   );
 }
 
-/** The environments a thread links that are not destroyed. */
 export function listEnvironmentsLinkedToThread(
   db: Connection,
   threadId: string,

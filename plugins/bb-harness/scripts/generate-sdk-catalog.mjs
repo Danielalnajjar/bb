@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { createDocumentedProgram } from "../../../packages/sdk/scripts/documented-program.mjs";
 
 const PLUGIN_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -93,7 +94,10 @@ function createProgram() {
     },
   );
   if (parsed === undefined) fail(`cannot read ${configPath}`);
-  return ts.createProgram([SDK_ENTRY], { ...parsed.options, noEmit: true });
+  return createDocumentedProgram([SDK_ENTRY], {
+    ...parsed.options,
+    noEmit: true,
+  });
 }
 
 function cut(text, limit) {

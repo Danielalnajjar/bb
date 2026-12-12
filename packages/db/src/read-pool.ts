@@ -16,7 +16,6 @@ const DB_READ_WORKER_CACHE_SIZE_KIB = 65_536;
 const DB_READ_TASK_DEADLINE_MS = 30_000;
 const DB_READ_WORKER_RETRY_MIN_MS = 1_000;
 const DB_READ_WORKER_RETRY_MAX_MS = 60_000;
-// A worker that dies sooner than this after starting counts toward the backoff.
 const DB_READ_WORKER_STABLE_MS = 60_000;
 const DB_READ_WORKER_MAX_OLD_GENERATION_MB = 1_024;
 const DB_READ_POOL_CLOSE_TIMEOUT_MS = 5_000;
@@ -36,7 +35,6 @@ export type DbReadHandler = (
 export type DbReadHandlers = Readonly<Record<string, DbReadHandler>>;
 
 export interface DbReadHandlerBudget {
-  /** How many workers share the cache budgets: divide them by this. */
   cacheDivisor: number;
 }
 
@@ -82,7 +80,6 @@ export type DbReadPoolUnavailableReason =
   | "restarting"
   | "worker-exited";
 
-/** The pool could not run a task; the caller may retry it. */
 export class DbReadPoolUnavailableError extends Error {
   constructor(
     message: string,
@@ -105,18 +102,11 @@ export interface DbReadPool {
 }
 
 export interface DbReadWorkerExit {
-  /**
-   * How long before a worker is started again; null when one starts on the
-   * next task. Meanwhile new tasks run inline when this worker never started,
-   * and are refused as unavailable when it had.
-   */
   retryInMs: number | null;
-  /** Whether the worker had said it was ready. */
   started: boolean;
 }
 
 export interface DbReadPoolOptions {
-  /** Divides the cache budgets of each worker; defaults to the pool size. */
   cacheDivisor?: number;
   createHandlers: CreateDbReadHandlers;
   databasePath: string;
@@ -124,7 +114,6 @@ export interface DbReadPoolOptions {
   execArgv?: readonly string[];
   onNotify?(event: string, payload: unknown): void;
   onPostError?(task: string, error: DbReadTaskError): void;
-  /** Called for every worker that stops, except when the pool closes. */
   onWorkerExit?(error: Error, exit: DbReadWorkerExit): void;
   size: number;
   taskDeadlineMs?: number;
@@ -134,7 +123,6 @@ export interface DbReadPoolOptions {
 interface DbReadWorkerRequest {
   args: unknown;
   id: number;
-  /** A post's result is dropped; the worker still says when it is done. */
   post: boolean;
   task: string;
   writer: WriterSnapshotVersion;
@@ -158,16 +146,13 @@ interface QueuedTask {
   args: unknown;
   detach(): void;
   rewriteEpoch: number;
-  /** null for a post. */
   settle: { reject(error: Error): void; resolve(json: string): void } | null;
   task: string;
 }
 
 interface WorkerSlot {
-  /** Armed while the worker runs a task. */
   deadline: ReturnType<typeof setTimeout> | null;
   index: number;
-  /** Tasks waiting for the worker, in order; only the running one is sent. */
   queue: QueuedTask[];
   readyAt: number | null;
   retired: boolean;
@@ -558,7 +543,6 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
     return slot;
   }
 
-  /** While failed workers back off, a task runs inline or is refused. */
   function slotFor(affinityKey: string): WorkerSlot | "inline" | "restarting" {
     const index = affinityHash(affinityKey) % options.size;
     const slot = slots[index];
@@ -659,7 +643,6 @@ function createWorkerDbReadPool(options: DbReadPoolOptions): DbReadPool {
           settle?.reject(poolClosedError());
         }
       }
-      // A worker inside one long SQLite statement stops only when it returns.
       await Promise.race([
         Promise.all(running.map((slot) => slot.worker.terminate())),
         new Promise<void>((resolve) => {
@@ -721,8 +704,6 @@ export function serveDbReadWorker(createHandlers: CreateDbReadHandlers): void {
     const reply: DbReadWorkerReply = { event, kind: "notify", payload };
     port.postMessage(reply);
   };
-  // A deferred transaction takes its snapshot at the first read; take it before
-  // adopting the writer's versions so they are checked against this snapshot.
   const openSnapshot = db.$client.prepare(
     "SELECT 1 FROM sqlite_schema LIMIT 1",
   );

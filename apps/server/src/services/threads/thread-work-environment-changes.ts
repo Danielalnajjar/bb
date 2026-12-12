@@ -8,18 +8,6 @@ import type { AppDeps } from "../../types.js";
 const WORK_ENVIRONMENT_CHANGE_KINDS: ReadonlySet<EnvironmentChangeKind> =
   new Set(["environment-created", "metadata-changed", "status-changed"]);
 
-/**
- * Tells every thread that links an environment when that environment is made,
- * changes state or is destroyed. A thread's response lists the environments it
- * links (`workEnvironmentIds`), and nothing about the thread's own row changes
- * when one of them does, so without this a client would keep the list it first
- * read.
- *
- * An environment's metadata changes far more often than its state does, so a
- * thread is told only when the environments it links, or the state of one,
- * differ from what it was last told. Attaching and detaching tell the thread
- * themselves.
- */
 export function notifyThreadsOfWorkEnvironmentChanges(
   deps: Pick<AppDeps, "db" | "hub">,
 ): () => void {

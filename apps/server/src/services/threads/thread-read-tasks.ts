@@ -64,7 +64,6 @@ export interface ThreadConversationRowsContext {
   providerDisplayName: string | undefined;
 }
 
-/** The worker reads the thread row itself, in the same snapshot as its events. */
 export interface ThreadConversationOutlineReadTask {
   context: ThreadConversationRowsContext;
   role: ThreadConversationOutlineItem["role"] | undefined;

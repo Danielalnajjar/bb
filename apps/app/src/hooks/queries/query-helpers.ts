@@ -53,7 +53,6 @@ export function isTransientReadError(error: unknown): boolean {
     return true;
   }
   if (error instanceof HttpError || error instanceof BbHttpError) {
-    // The server's thread read workers were restarting or shutting down.
     return error.status === 503 && error.code === "thread_read_unavailable";
   }
 

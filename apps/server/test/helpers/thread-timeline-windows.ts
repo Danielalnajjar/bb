@@ -50,7 +50,6 @@ export function createTestThreadTimelineWindows(
 }
 
 export interface TestThreadTimelineWindowState {
-  /** The window object a read worker's state serves, so tests can compare identity. */
   window(
     thread: Thread,
     request: ThreadTimelineWindowRequest,

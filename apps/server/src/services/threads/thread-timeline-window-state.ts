@@ -85,7 +85,6 @@ export function readThreadDisplaySettings(
   };
 }
 
-/** The worker reads the thread row itself, in the same snapshot as its events. */
 export interface ThreadTimelineReadTask {
   afterTag: string | undefined;
   context: ThreadTimelineWindowContext;
@@ -152,7 +151,6 @@ interface ThreadTimelineWindowState {
     db: DbConnection,
     task: ThreadTimelineReadTask,
   ): RawJson | ThreadTimelineDeltaResponse;
-  /** The window `read` serves, before serialization. */
   readWindow(
     db: DbConnection,
     task: ThreadTimelineReadTask,

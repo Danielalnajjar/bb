@@ -63,9 +63,6 @@ function shouldRememberProjectExecutionDefaults(args: {
   origin: ThreadCreateServiceRequest["origin"];
   originKind?: ThreadCreateServiceRequest["originKind"];
 }): boolean {
-  // Reusing an existing worktree is a one-off in a specific environment, not
-  // a fresh default-shaping event. Don't overwrite the project's stored
-  // execution defaults with the picker selections made for that single thread.
   if (args.environment?.type === "reuse") return false;
   if (args.originKind !== null) return false;
   return args.origin === "app";
@@ -126,12 +123,6 @@ function resolveRequestedCreateExecutionValue<TValue>({
   return sources[field] === undefined ? undefined : value;
 }
 
-/**
- * Resolves the create's provider through the defaults ladder. This is the only
- * place a thread's provider is chosen: it is immutable afterwards, because a
- * provider session IS the conversation and no other provider can continue one
- * it never started.
- */
 export function resolveProjectExecutionDefaultsForCreate(
   deps: Pick<AppDeps, "db" | "providerRegistry">,
   args: ResolveProjectExecutionDefaultsForCreateArgs,
@@ -197,11 +188,6 @@ interface ResolveServerPlacedDefaultModelArgs {
   requestedModel: string | null;
 }
 
-/**
- * The model a thread on a provider that runs in the bb server starts with when
- * the request names none: the inherited default, else the provider's own
- * default, else its first listed model.
- */
 export async function resolveServerPlacedDefaultModel(
   deps: Pick<AppDeps, "providerRegistry">,
   args: ResolveServerPlacedDefaultModelArgs,
@@ -279,12 +265,6 @@ async function loadCatalogDefaultForProvider(
   return { model: defaultModel.model, providerId: args.providerId };
 }
 
-/**
- * Lists the host's catalog for the chosen provider and takes its default
- * model. When the provider was the product default rather than one the
- * request, parent, or project named, an unloadable or empty catalog moves on
- * to the next available provider.
- */
 async function loadCatalogDefaultModel(
   deps: LoggedWorkSessionDeps,
   args: LoadCatalogDefaultModelArgs,
@@ -338,12 +318,6 @@ interface ResolveNewThreadExecutionArgs {
   providerId?: string;
 }
 
-/**
- * The provider and model a new thread in the project would start with, chosen
- * by the ladder thread creation uses: the requested values, then the parent
- * thread's, then the project's remembered defaults, then the user's default
- * provider and its catalog default model on the host the thread would run on.
- */
 export async function resolveNewThreadExecution(
   deps: LoggedWorkSessionDeps,
   args: ResolveNewThreadExecutionArgs,

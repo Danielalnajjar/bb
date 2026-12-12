@@ -204,7 +204,10 @@ export class ServerRouteResolver {
     const anchorCredential =
       this.anchor.headers[CONNECT_MACHINE_HEADER]?.trim();
     if (this.connectOrigin !== undefined && anchorCredential) {
-      return { serverUrl: this.connectOrigin, machineCredential: anchorCredential };
+      return {
+        serverUrl: this.connectOrigin,
+        machineCredential: anchorCredential,
+      };
     }
     for (const route of this.learned) {
       const credential = route.headers[CONNECT_MACHINE_HEADER]?.trim();

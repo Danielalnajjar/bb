@@ -144,10 +144,6 @@ interface PostThreadMessageArgs {
   compactFirst: boolean;
 }
 
-// The server's own answer plus the mode we asked for. `sendAt` used to be
-// echoed back here so the outcome line could name the time; the queued arm of
-// the response now carries it, along with the reason, so the CLI no longer
-// has to reconstruct what happened from the flags it sent.
 type PostThreadMessageResult = ThreadSendResult & {
   mode: ThreadTellDeliveryMode;
 };
@@ -810,9 +806,6 @@ function describeThreadTellOutcome(
   response: PostThreadMessageResult,
 ): string {
   if (response.delivery === "queued") {
-    // The server says WHY it is waiting, so the CLI does not have to guess
-    // from the flags it happened to send. `bb thread queue list` shows the
-    // same reason for the row afterwards.
     return `Thread ${threadId} message queued (${describeQueueWait(response.queuedMessage)}); it dispatches when that clears`;
   }
   if (response.mode === "steer") return `Thread ${threadId} steered`;
@@ -822,11 +815,6 @@ function describeThreadTellOutcome(
   return `Thread ${threadId} updated`;
 }
 
-/**
- * What the retry did. A retry is a dispatch like any other, so it either went
- * or is waiting — and when it is waiting the server says why, exactly as `tell`
- * reports a queued send.
- */
 function describeThreadRetryOutcome(
   threadId: string,
   response: ThreadRetryResult,
@@ -837,7 +825,6 @@ function describeThreadRetryOutcome(
     : `Thread ${threadId} retrying ${turn}`;
 }
 
-/** One short phrase for a queued row's wait, shared by `tell` and `queue`. */
 export function describeQueueWait(row: {
   sendAt: number | null;
   waitingOn: QueuedMessageWaitingOn | null;

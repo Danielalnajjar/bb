@@ -65,23 +65,12 @@ interface ThreadEventTransactionDeps {
   hub: DbNotifier;
 }
 
-/**
- * What makes a dispatched turn a retry of an earlier one. Both halves travel
- * together because either alone is useless: the id without the count cannot
- * tell a second attempt from a fifth, and the count without the id cannot say
- * what is being retried.
- */
 export interface TurnRequestRetryMarker {
   requestId: ClientTurnRequestId;
   attempt: number;
 }
 
 interface ClientTurnRequestedEventArgs {
-  /**
-   * Set only when a `turn.failed` retry row is dispatching, marking this turn
-   * as attempt N of an earlier request rather than something the user just
-   * asked for.
-   */
   retryOf?: TurnRequestRetryMarker;
   environmentId: string | null;
   execution: ResolvedThreadExecutionOptions;
@@ -604,10 +593,6 @@ export function parseStoredTurnRequestEvent(
   }
 
   if (event.type === "client/turn/requested") {
-    // Strip only the envelope. A field-by-field copy used to live here and
-    // silently dropped every field added after it was written (the gate
-    // provenance pair, then the retry marker), which is exactly the kind of
-    // loss a reader cannot detect: the event parses, it is just missing things.
     const { type: _type, threadId: _threadId, scope: _scope, ...data } = event;
     return data;
   }

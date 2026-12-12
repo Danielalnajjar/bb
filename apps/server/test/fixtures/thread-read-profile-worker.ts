@@ -12,8 +12,6 @@ import {
 } from "../../src/services/threads/thread-timeline-window-state.js";
 import { buildThreadTimelineWithProfile } from "../../src/services/threads/timeline.js";
 
-// The thread read worker, plus a task that returns a timeline build's profile
-// so tests can see which caches a worker resumed.
 serveDbReadWorker((budget) => ({
   ...createThreadReadHandlers(budget),
   "test.timeline-profile": (
