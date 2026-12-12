@@ -1,5 +1,6 @@
 import { listRecentConversationEvents, type DbQueryConnection } from "@bb/db";
 import {
+  isStandaloneBuiltinCompactCommand,
   type PromptInput,
   threadEventItemSchema,
   turnRequestEventDataSchema,
@@ -23,17 +24,27 @@ export function isProviderSwitchHistory(
 
 function sensitive(text: string): boolean {
   return (
-    text.includes(heading) ||
-    /credential|pass(?:word|wd|phrase)|secret|auth(?:orization)?[ _-]?(?:token|key)|(?:api|private|signing|access|client)[ _-]?key|recovery[ _-]?code|cookie|bearer\s|\btoken\b|[_-]token|authorization\s*:|-----BEGIN|\x00/i.test(
+    /credential|pass(?:word|wd|phrase)|secret|auth(?:orization)?[ _-]?(?:token|key)|(?:api|private|signing|access|client)[ _-]?key|recovery[ _-]?code|cookie|bearer\s|\btoken\b|[_-]token|authorization\s*:|\bkey\s*(?:is\b|[:=])/i.test(
       text,
     ) ||
-    /(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-|AKIA|AIza|eyJ)[\w-]{10,}|[\w+/=-]{48,}|(?:\d[ -]?){13,19}/.test(
+    /(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-|AKIA|AIza|eyJ)[\w-]{10,}|[a-zA-Z0-9]{32,}|(?:^|[\s"':=])[\w+/]{32,}={0,2}(?=$|[\s"',;])|(?:\d[ -]?){14,19}/.test(
       text,
     ) ||
-    /:\/\/[^\s/]*@|https?:\/\/[^\s]*[?#]|op:\/\/|\b(?:printenv|keychain|keyring|2password|admin-keys|op read|process\.env|os\.environ)\b|\.(?:env|ssh|aws|codex|claude|grok|netrc)\b/i.test(
+    /:\/\/[^\s/]*@|https?:\/\/[^\s]*[?#]|op:\/\/|\b(?:printenv|keychain|keyring|2password|admin-keys|op read|process\.env|os\.environ)\b|\.(?:env|ssh|aws|netrc)\b|\.(?:codex|claude|grok)\/(?:auth|settings|credentials|config)\b/i.test(
       text,
     )
   );
+}
+
+function filteredText(text: string) {
+  if (text.includes(heading) || /-----BEGIN|\x00/.test(text)) return "";
+  const lines = text.split(/\r\n?|[\n\u0085\u2028\u2029]/);
+  for (const [index, line] of lines.entries()) {
+    if (!sensitive(line)) continue;
+    if (/(?:[:=]|\bis|\bbelow)\s*$/i.test(line)) return "";
+    lines[index] = "[omitted]";
+  }
+  return lines.join("\n");
 }
 
 function conversationText(type: string, data: string) {
@@ -42,7 +53,8 @@ function conversationText(type: string, data: string) {
     const request = turnRequestEventDataSchema.safeParse(payload).data;
     if (
       !request ||
-      request.initiator !== "user" ||
+      (request.initiator !== "user" && request.initiator !== "agent") ||
+      isStandaloneBuiltinCompactCommand(request.input) ||
       request.retryOfRequestId ||
       request.systemMessageKind
     )
@@ -56,7 +68,7 @@ function conversationText(type: string, data: string) {
           : [],
       )
       .join("\n");
-    return { role: "User", text };
+    return { role: request.initiator === "agent" ? "Agent" : "User", text };
   }
   const item = assistantEvent.safeParse(payload).data?.item;
   return item?.type === "agentMessage" &&
@@ -87,12 +99,11 @@ export function providerSwitchHistory(
       beforeSequence = row.sequence;
       if (!row.data) continue;
       const message = conversationText(row.type, row.data);
-      if (!message?.text.trim() || sensitive(message.text)) continue;
+      if (!message) continue;
+      const text = filteredText(message.text);
+      if (!text.trim()) continue;
       const prefix = `#${row.sequence} ${message.role}:\n> `;
-      const quoted = message.text.replace(
-        /\r\n?|[\n\u0085\u2028\u2029]/g,
-        "\n> ",
-      );
+      const quoted = text.replaceAll("\n", "\n> ");
       const entry = prefix + quoted + "\n";
       const size = Buffer.byteLength(entry);
       if (size > remaining) {

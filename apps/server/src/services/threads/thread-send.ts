@@ -13,6 +13,7 @@ import type {
 import {
   flattenPromptInputGroups,
   isStandaloneBuiltinClearCommand,
+  isStandaloneBuiltinCompactCommand,
 } from "@bb/domain";
 import type { SendMessageRequest } from "@bb/server-contract";
 import { renderTemplate } from "@bb/templates";
@@ -591,7 +592,7 @@ async function sendThreadMessageWithoutContextClear(
     ...(inputGroups !== undefined ? { inputGroups } : {}),
   }));
   const deferredFirstTurnContext =
-    args.systemNotice === undefined
+    args.systemNotice === undefined && !isStandaloneBuiltinCompactCommand(input)
       ? resolveDeferredFirstTurnContext(
           deps.db,
           thread.id,

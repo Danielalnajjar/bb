@@ -557,6 +557,8 @@ it.each([false, true])(
         type: "client/turn/requested",
         data: {
           ...previous,
+          initiator: "agent",
+          senderThreadId: "thr_sender",
           requestId: encodeClientTurnRequestIdNumber({ value: 2 }),
           input: [
             {
@@ -593,12 +595,23 @@ it.each([false, true])(
             },
           },
         });
-      reply(5, "API_KEY=synthetic-sentinel");
-      reply(6, "nested output", "nested");
+      reply(
+        5,
+        [
+          "API_KEY=synthetic-sentinel",
+          "Checked apps/server/src/services/threads/deferred-first-turn-context.ts:76 at 1730000000000 per CLAUDE.md",
+          "the datadog key is " + "ab12".repeat(8),
+          "cd34".repeat(8),
+          "Use bb/keep-conversation-across-bb-provider-switches-thr_test instead.",
+          "Reject the old change.",
+        ].join("\n"),
+      );
+      for (let sequence = 6; sequence < 136; sequence++)
+        reply(sequence, "nested output", "nested");
       seedEvent(harness.deps, {
         threadId,
         providerThreadId: "old-session",
-        sequence: 7,
+        sequence: 136,
         type: "item/completed",
         scope: turnScope("prior"),
         data: {
@@ -612,7 +625,7 @@ it.each([false, true])(
       expect(
         (await patchThread(harness, threadId, { providerId: "codex" })).status,
       ).toBe(200);
-      reply(9, "after switch");
+      reply(138, "after switch");
       const response = await harness.app.request(
         `/api/v1/threads/${threadId}/send`,
         {
@@ -637,13 +650,21 @@ it.each([false, true])(
         throw new Error("Expected text in a fresh session");
       const history = command.input[0].text;
       expect(Buffer.byteLength(history)).toBeLessThanOrEqual(80 * 1024);
-      expect(history).toContain("through switch #8");
+      expect(history).toContain("through switch #137");
+      expect(history).toContain("#4 Agent:");
+      expect(history).toContain(
+        "deferred-first-turn-context.ts:76 at 1730000000000 per CLAUDE.md",
+      );
+      expect(history).toContain(
+        "bb/keep-conversation-across-bb-provider-switches-thr_test",
+      );
+      expect(history).toContain("Reject the old change.");
       expect(history).toContain(
         `Older history truncated: ${truncated ? "yes" : "no"}`,
       );
       expect(history).toContain("🌻\n> Reject blue. Choose green.");
       expect(history).not.toMatch(
-        /�|Prior task|injected earlier|attachment|synthetic-sentinel|nested output|provider echo|after switch/,
+        /�|Prior task|injected earlier|attachment|synthetic-sentinel|ab12|cd34|nested output|provider echo|after switch/,
       );
     });
   },
