@@ -32,6 +32,7 @@ import { assertThreadHostAcceptsWork } from "./thread-host-admission.js";
 import {
   ensureDispatchProvider,
   ensureThreadQueueIsWritable,
+  type SendThreadMessageTransactionPreflight,
 } from "./thread-send.js";
 
 type QueueWaitDeps = { db: DbQueryConnection; hub: DbNotifier };
@@ -61,6 +62,7 @@ export interface SettleQueueRowArgs {
 }
 
 export interface QueuedDispatchMessage {
+  beforePersistInTransaction?: SendThreadMessageTransactionPreflight;
   input: PromptInput[];
   execution: ResolvedThreadExecutionOptions;
   senderThreadId: string | null;
@@ -103,6 +105,7 @@ export function recordQueuedMessageWait(
         }
         ensureDispatchProvider(args.thread, currentThread);
         ensureThreadQueueIsWritable(currentThread);
+        args.message.beforePersistInTransaction?.({ tx });
         assertThreadHostAcceptsWork(tx, args.thread);
         const created = createQueuedThreadMessageInTransaction(tx, {
           threadId: args.thread.id,

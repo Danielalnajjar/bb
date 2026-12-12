@@ -1,5 +1,6 @@
 import {
   getFirstUnclaimedQueuedRetry,
+  getLastStoredTurnRequestEvent,
   getThreadFailureKind,
   hasQueuedRetryOfTurnRequest,
   updateQueuedThreadMessage,
@@ -318,7 +319,19 @@ async function dispatchRetry(
         ...retryExecution(failed),
         ...(request.sendAt === null ? {} : { sendAt: request.sendAt }),
       },
-      source: { kind: "inline" },
+      source: {
+        kind: "inline",
+        beforePersistInTransaction: ({ tx }) => {
+          const latest = getLastStoredTurnRequestEvent(tx, thread.id);
+          if (latest?.sequence !== failed.requestSequence) {
+            throw new ApiError(
+              409,
+              "no_failed_turn",
+              `Turn ${failed.request.requestId} is no longer current on thread ${thread.id}.`,
+            );
+          }
+        },
+      },
       queuePayload: {
         kind: "retry",
         retryOfTurnRequestId: originalRequestId,

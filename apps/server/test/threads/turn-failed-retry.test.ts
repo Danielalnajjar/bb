@@ -1140,6 +1140,95 @@ async function sendNewMessage(
 }
 
 describe("a queued retry", () => {
+  it.each(["future", "immediate", "claimed", "busy", "accepted"])(
+    "does not replay A when B overtakes its %s retry",
+    async (phase) => {
+      await withTestHarness(async (harness) => {
+        const { thread, environment, requestId } = seedFailableThread(
+          harness,
+          "host-overtaken",
+        );
+        const threadId = thread.id;
+        if (phase === "accepted") {
+          seedInputAccepted(harness, {
+            environmentId: environment.id,
+            threadId,
+            requestId,
+          });
+        }
+        failThread(harness, threadId);
+        await sendNewMessage(harness, {
+          threadId,
+          text: "B",
+          sendAt: Date.now() + 600_000,
+        });
+        const b = onlyQueuedRow(harness, threadId);
+        const inline = phase === "future" || phase === "immediate";
+        if (!inline) await scheduleRetry(harness, { threadId, requestId });
+
+        let sent = false;
+        installHooks({
+          "message.dispatch": [
+            {
+              pluginId: "concurrency-limit",
+              handler: async () => {
+                if (!sent) {
+                  sent = true;
+                  await sendQueuedMessageNow(harness.deps, {
+                    threadId,
+                    queuedMessageId: b.id,
+                    mode: "auto",
+                  });
+                  if (phase !== "busy") failThread(harness, threadId);
+                }
+                return { action: "proceed" };
+              },
+            },
+          ],
+        });
+
+        if (inline) {
+          await expect(
+            retryFailedTurn(harness.deps, {
+              thread: requireThread(harness, threadId),
+              request: {
+                turnRequestId: requestId,
+                sendAt: phase === "future" ? Date.now() + 60_000 : null,
+                reason: "Rate limited",
+              },
+            }),
+          ).rejects.toMatchObject({
+            status: 409,
+            body: { code: "no_failed_turn" },
+          });
+        } else {
+          await sweepPastResume(harness);
+        }
+        expect(sent).toBe(true);
+        if (phase === "busy") {
+          moveThreadStatus(harness.deps, { move: "run.succeeded", threadId });
+        }
+        await sweepPastResume(harness);
+        await runQueuedMessageDispatch(harness.deps, {
+          kind: "thread-ready",
+          threadId,
+        });
+        expect(requestTexts(harness, threadId)).toEqual(["Do the thing", "B"]);
+        expect(liveQueue(harness, threadId)).toMatchObject(
+          inline || phase === "accepted"
+            ? []
+            : [
+                {
+                  state: "waiting",
+                  waitingOn: { kind: "superseded" },
+                  sendAt: null,
+                },
+              ],
+        );
+      });
+    },
+  );
+
   it("is kept as Not sent when a newer message overtakes input the provider never accepted", async () => {
     await withTestHarness(async (harness) => {
       const { requestId, thread } = seedFailableThread(

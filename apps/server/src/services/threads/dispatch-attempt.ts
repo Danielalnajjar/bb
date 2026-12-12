@@ -213,7 +213,10 @@ export function listRunningThreadsWithIntendedHosts(
 }
 
 export type DispatchAttemptSource =
-  | { kind: "inline" }
+  | {
+      kind: "inline";
+      beforePersistInTransaction?: SendThreadMessageTransactionPreflight;
+    }
   | {
       kind: "drain";
       claimed: ClaimedQueuedThreadMessageRow[];
@@ -397,8 +400,26 @@ async function runDispatchAttempt(
   });
   const claimed = args.source.kind === "drain" ? args.source.claimed : null;
   const sendNow = args.source.kind === "drain" && args.source.sendNow;
-  const respectManualStopPause =
-    args.source.kind === "drain" && args.source.respectManualStopPause;
+  const beforePersist =
+    args.source.kind === "inline"
+      ? args.source.beforePersistInTransaction
+      : undefined;
+  const beforeDispatch =
+    args.source.kind === "drain"
+      ? consumeClaimedRows(
+          args.source.claimed,
+          thread.id,
+          args.source.respectManualStopPause,
+        )
+      : beforePersist;
+  const beforeAppendInTransaction: SendThreadMessageTransactionPreflight = ({
+    tx,
+  }) => {
+    if (getThread(tx, thread.id)?.status !== thread.status) {
+      throw new DispatchThreadStatusChangedError();
+    }
+    beforeDispatch?.({ tx });
+  };
   const attempt = resolveDispatchAttemptKind(thread, payload.mode);
   const serverPlaced = isServerPlacedProvider(deps, thread.providerId);
   const heldUntilTurnEnds =
@@ -417,6 +438,7 @@ async function runDispatchAttempt(
     execution,
   );
   const queuedMessage: QueuedDispatchMessage = {
+    ...(beforePersist ? { beforePersistInTransaction: beforePersist } : {}),
     input: payload.input,
     execution,
     senderThreadId,
@@ -620,6 +642,7 @@ async function runDispatchAttempt(
     if (firstDispatch && !serverPlaced) {
       admitted.value = await admitPendingThread(deps, {
         author,
+        beforeDispatch,
         claimed,
         originPluginId: args.originPluginId,
         payload:
@@ -632,7 +655,6 @@ async function runDispatchAttempt(
                   senderThreadId,
                 }),
               },
-        respectManualStopPause,
         retryOf: args.retryOf,
         senderUserId: args.senderUserId,
         startContext: args.startContext ?? retryStartContext,
@@ -729,18 +751,7 @@ async function runDispatchAttempt(
     try {
       messageSequence = sendServerPlacedThreadMessage(deps, {
         author,
-        beforeAppendInTransaction: ({ tx }) => {
-          if (getThread(tx, thread.id)?.status !== thread.status) {
-            throw new DispatchThreadStatusChangedError();
-          }
-          if (claimed !== null) {
-            consumeClaimedRows(
-              claimed,
-              thread.id,
-              respectManualStopPause,
-            )({ tx });
-          }
-        },
+        beforeAppendInTransaction,
         execution,
         input,
         originPluginId: args.originPluginId,
@@ -801,18 +812,7 @@ async function runDispatchAttempt(
       trigger: args.trigger,
       ...(systemNotice !== null ? { systemNotice } : {}),
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
-      beforeAppendInTransaction: ({ tx }) => {
-        if (getThread(tx, thread.id)?.status !== thread.status) {
-          throw new DispatchThreadStatusChangedError();
-        }
-        if (claimed !== null) {
-          consumeClaimedRows(
-            claimed,
-            thread.id,
-            respectManualStopPause,
-          )({ tx });
-        }
-      },
+      beforeAppendInTransaction,
     });
   } catch (error) {
     if (!(error instanceof DispatchThreadStatusChangedError)) {
@@ -897,10 +897,10 @@ function consumeClaimedRows(
 
 interface AdmitPendingThreadArgs {
   author: DispatchAuthor;
+  beforeDispatch: SendThreadMessageTransactionPreflight | undefined;
   claimed: ClaimedQueuedThreadMessageRow[] | null;
   originPluginId: string | null;
   payload: SendMessageRequest & { inputGroups?: PromptInput[][] };
-  respectManualStopPause: boolean;
   retryOf: TurnRequestRetryMarker | undefined;
   senderUserId: string | null;
   startContext: PendingThreadStartContext | null;
@@ -947,13 +947,7 @@ async function admitPendingThread(
   try {
     admitted = deps.db.transaction(
       (tx) => {
-        if (args.claimed !== null && args.claimed.length > 0) {
-          consumeClaimedRows(
-            args.claimed,
-            args.thread.id,
-            args.respectManualStopPause,
-          )({ tx });
-        }
+        args.beforeDispatch?.({ tx });
         const prepared = runThreadLifecycleInTransaction(
           { db: tx, hub: deps.hub, logger: deps.logger },
           args.thread.id,

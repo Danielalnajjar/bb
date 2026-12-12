@@ -1035,7 +1035,7 @@ function rescheduleTransition(
       waitingOn: { kind: "time" },
     };
   }
-  return row.sendAt !== null || hasTimeWait(row)
+  return row.sendAt !== null || hasWaitKind(row, "time")
     ? { event: "wait.cleared" }
     : null;
 }
@@ -1047,11 +1047,14 @@ function storedPluginWait(
   return queuedMessageWaitingOnSchema.parse(JSON.parse(row.waitingOn));
 }
 
-function hasTimeWait(row: QueuedThreadMessageRow): boolean {
+function hasWaitKind(
+  row: QueuedThreadMessageRow,
+  kind: QueuedMessageWaitingOnKind,
+): boolean {
   if (row.waitingOn === null) return false;
   try {
     const parsed = JSON.parse(row.waitingOn) as { kind?: unknown };
-    return parsed.kind === "time";
+    return parsed.kind === kind;
   } catch {
     return false;
   }
@@ -1329,7 +1332,6 @@ export function supersedeQueuedRetriesInTransaction(
       and(
         eq(queuedThreadMessages.threadId, args.threadId),
         eq(queuedThreadMessages.payloadKind, "retry"),
-        liveQueuedThreadMessage(),
         notSupersededQueuedThreadMessage(),
         ...(args.retryOfTurnRequestId === null
           ? []
@@ -1358,7 +1360,7 @@ export function supersedeQueuedRetriesInTransaction(
       now,
       row: current,
       transition: {
-        event: "wait.recorded",
+        event: current.state === "claimed" ? "dispatch.requeued" : "wait.recorded",
         sendAt: null,
         recheckAt: null,
         waitingOn: { kind: "superseded" },
@@ -1875,6 +1877,10 @@ export interface RequeueClaimedQueuedThreadMessagesArgs {
   compactFirstDone: boolean;
 }
 
+function canUpdateAfterClaimRelease(row: QueuedThreadMessageRow): boolean {
+  return !isQueuedThreadMessageClaimed(row) && !hasWaitKind(row, "superseded");
+}
+
 export function requeueClaimedQueuedThreadMessages(
   db: DbQueryConnection,
   notifier: DbNotifier,
@@ -1892,7 +1898,7 @@ export function requeueClaimedQueuedThreadMessages(
         const ownsClaim = current.claimToken === claim.claimToken;
         if (
           !ownsClaim &&
-          (claim !== lead || isQueuedThreadMessageClaimed(current))
+          (claim !== lead || !canUpdateAfterClaimRelease(current))
         )
           continue;
         const row =
@@ -1908,7 +1914,7 @@ export function requeueClaimedQueuedThreadMessages(
           args.preserveSchedule &&
           row.sendAt !== null &&
           row.sendAt > now &&
-          (!ownsClaim || !hasTimeWait(row))
+          (!ownsClaim || !hasWaitKind(row, "time"))
             ? row.sendAt
             : null;
         const updated = transitionQueuedMessage(tx, {
@@ -2230,7 +2236,7 @@ export function setQueuedThreadMessageWaitingOn(
       if (
         !existing ||
         existing.threadId !== args.threadId ||
-        isQueuedThreadMessageClaimed(existing)
+        !canUpdateAfterClaimRelease(existing)
       ) {
         return null;
       }
@@ -2279,7 +2285,7 @@ export function setQueuedThreadMessageFailureReason(
       if (
         !existing ||
         existing.threadId !== args.threadId ||
-        isQueuedThreadMessageClaimed(existing)
+        !canUpdateAfterClaimRelease(existing)
       ) {
         return null;
       }
