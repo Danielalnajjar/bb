@@ -1,3 +1,4 @@
+import { ExpectedCommandDispatchError } from "./command-dispatch-support.js";
 import pRetry, { AbortError } from "p-retry";
 import { z } from "zod";
 import {
@@ -10,6 +11,10 @@ import {
   hostDaemonInteractiveWithdrawResponseSchema,
   hostDaemonSessionOpenResponseSchema,
   hostDaemonSkillTreeManifestSchema,
+  hostDaemonProviderAdmissionResponseSchema,
+  type HostDaemonProviderAdmissionRequest,
+  PROVIDER_ADMISSION_UNAVAILABLE,
+  PROVIDER_HELD_CODE,
   hostDaemonToolCallResponseSchema,
   type HostDaemonInteractiveInterruptResponse,
   type HostDaemonInteractiveRequestKey,
@@ -231,6 +236,9 @@ export interface ServerClient {
     expectedByteLength: number;
   }): Promise<AsyncIterable<Uint8Array>>;
   postEvents(events: HostDaemonEventEnvelope[]): Promise<EventPostResult>;
+  requireProviderAdmission(
+    target: Omit<HostDaemonProviderAdmissionRequest, "sessionId">,
+  ): Promise<void>;
   callTool(
     request: ToolCallRequest,
     signal?: AbortSignal,
@@ -549,6 +557,26 @@ export function createServerClient(
         acceptedEvents: parsed.acceptedEvents,
         rejectedEvents: parsed.rejectedEvents,
       };
+    },
+
+    async requireProviderAdmission(target) {
+      let hold: string | null;
+      try {
+        const response = await fetchActive("/session/provider-admission", {
+          method: "POST",
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ ...target, sessionId: requireSessionId() }),
+        });
+        hold = response.ok
+          ? hostDaemonProviderAdmissionResponseSchema.parse(
+              await response.json(),
+            ).hold
+          : PROVIDER_ADMISSION_UNAVAILABLE;
+      } catch {
+        hold = PROVIDER_ADMISSION_UNAVAILABLE;
+      }
+      if (hold !== null)
+        throw new ExpectedCommandDispatchError(PROVIDER_HELD_CODE, hold);
     },
 
     async callTool(

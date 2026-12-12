@@ -22,6 +22,7 @@ import {
 import { promptTextInput } from "./test/prompt-input.js";
 import type {
   AgentRuntime,
+  AgentRuntimeOptions,
   AgentRuntimeProviderRecoveryHint,
 } from "./types.js";
 
@@ -52,6 +53,7 @@ describe("runtime recovery hints", () => {
   function createRecoveryRuntime(
     scripted: ScriptedEchoLaunchScript = {},
     processScript: ScriptedEchoLaunchScript = {},
+    beforeProviderRequest?: AgentRuntimeOptions["beforeProviderRequest"],
   ): RecoveryRuntime {
     const events: ThreadEvent[] = [];
     const hints: AgentRuntimeProviderRecoveryHint[] = [];
@@ -67,6 +69,7 @@ describe("runtime recovery hints", () => {
           ...scriptedEchoProcessEnv(processScript),
         },
         onEvent: (event) => events.push(event),
+        beforeProviderRequest,
         onProviderRecovery: (hint) => hints.push(hint),
         onStderr: (line) => stderr.push(line),
         rateLimitRetry: { delaysMs: [20, 40] },
@@ -76,6 +79,86 @@ describe("runtime recovery hints", () => {
     runtimes.push(runtime);
     return { events, hints, processLog, record, runtime, stderr };
   }
+
+  it("denies before starting a cold provider process", async () => {
+    const { runtime, processLog } = createRecoveryRuntime({}, {}, () => {
+      throw new Error("held");
+    });
+    await expect(startThread(runtime, "t-cold")).rejects.toThrow("held");
+    expect(countSpawns(processLog)).toBe(0);
+  });
+
+  it("rechecks admission between session construction and input, and on resume", async () => {
+    let checks = 0;
+    const { runtime, record } = createRecoveryRuntime(
+      {},
+      {},
+      async (request) => {
+        expect(request).toEqual({
+          threadId: "t-held",
+          providerId: "fake",
+          model: "test-model",
+        });
+        if (++checks > 2) throw new Error("held");
+      },
+    );
+    const args = {
+      projectId: "p1",
+      environmentId: "env-1",
+      threadId: "t-held",
+      providerId: PROVIDER_ID,
+      options: fullRuntimeOptions,
+    };
+    await expect(
+      runtime.startThread({
+        ...args,
+        input: [promptTextInput({ text: "withheld" })],
+        clientRequestId: "creq_rcvrhint23",
+      }),
+    ).rejects.toThrow("held");
+    expect(countRequests(record, "thread/start")).toBe(1);
+    expect(countRequests(record, "turn/start")).toBe(0);
+    await expect(
+      runtime.resumeThread({
+        ...args,
+        providerThreadId: "fake-session",
+        providerThreadPrompted: true,
+      }),
+    ).rejects.toThrow("held");
+    expect(countRequests(record, "thread/resume")).toBe(0);
+  });
+
+  it("rechecks admission after a rate limit wait instead of replaying a prior allow", async () => {
+    let checks = 0;
+    const { runtime, record } = createRecoveryRuntime(
+      {
+        failMethods: [
+          {
+            method: "turn/start",
+            message: "wait",
+            times: 1,
+            recovery: { kind: "rateLimited", retryable: true },
+          },
+        ],
+      },
+      {},
+      async () => {
+        if (++checks === 4) throw new Error("held");
+      },
+    );
+    await startThread(runtime, "t-held");
+    await expect(
+      runtime.runTurn({
+        additionalDirectories: [],
+        additionalWorkspaceWriteRoots: [],
+        threadId: "t-held",
+        clientRequestId: "creq_rcvrhint23",
+        input: [promptTextInput({ text: "once" })],
+        options: fullRuntimeOptions,
+      }),
+    ).rejects.toThrow("held");
+    expect(countRequests(record, "turn/start")).toBe(1);
+  });
 
   function countSpawns(processLog: RecoveryRuntime["processLog"]): number {
     return processLog.read().filter((line) => line.startsWith("spawn:")).length;

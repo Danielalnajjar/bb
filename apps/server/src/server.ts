@@ -70,6 +70,7 @@ import {
 import { setPluginAgentContributions } from "./services/plugins/plugin-agent-contributions.js";
 import { setPluginThreadEventEmitter } from "./services/plugins/plugin-thread-events.js";
 import { setPathPluginPreserver } from "./services/plugins/path-plugin-preservation.js";
+import { registerProviderAdmission } from "./services/threads/provider-admission.js";
 import { setPluginHookProvider } from "./services/plugins/plugin-hook-registry.js";
 import {
   setEnvironmentProviderRecheckHandler,
@@ -928,6 +929,7 @@ export function createApp(
   );
   // Bridge the dispatch pipeline to this service's hooks. Until this runs
   // there are no hooks, which is exactly the zero-overhead path.
+  registerProviderAdmission(deps.db, pluginService);
   setPluginHookProvider(pluginService.hooks);
   setPluginEnvironmentProviderBridge(pluginService.environmentProviders);
   setEnvironmentProvisioningRecheckHandler((threadId) =>
@@ -979,6 +981,7 @@ export function createApp(
   }
   for (const path of [
     "/internal/session/events",
+    "/internal/session/provider-admission",
     "/internal/session/tool-call",
     "/internal/session/interactive-request",
     "/internal/session/interactive-request/interrupt",

@@ -1,3 +1,4 @@
+import { providerHold } from "../threads/provider-admission.js";
 import { hostCommandMayWake } from "./wake-policy.js";
 import { isHostCleanupAllowed } from "./cleanup-context.js";
 import { assertMachineLifecycleAdmission } from "../machines/lifecycle.js";
@@ -10,6 +11,9 @@ import {
 import { randomUUID } from "node:crypto";
 import {
   hostDaemonSupportsEnvironmentCleanupInspection,
+  requiresProviderAdmission,
+  PROVIDER_HELD_CODE,
+  isCompatibleHostDaemonProtocolVersion,
   type HostDaemonOnlineRpcResponseMessage,
   type HostDaemonOnlineRpcResultForCommand,
   type HostDaemonRetryableOnlineRpcCommand,
@@ -395,10 +399,38 @@ export function isHostUnavailableApiError(error: unknown): boolean {
   );
 }
 
-function requestHostOnlineRpcResponse(
+async function requestHostOnlineRpcResponse(
   deps: Pick<WorkSessionDeps, "hub" | "db">,
   args: CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
 ): Promise<HostDaemonOnlineRpcResponseMessage> {
+  const { command, hostId } = args;
+  if (command.type === "thread.start" || command.type === "turn.submit") {
+    const providerId =
+      command.type === "thread.start"
+        ? command.providerId
+        : command.resumeContext.providerId;
+    if (requiresProviderAdmission(providerId, command.options.model)) {
+      const reason = await providerHold(
+        deps.db,
+        command.threadId,
+        providerId,
+        command.options.model,
+      );
+      if (reason !== null) throw new ApiError(409, PROVIDER_HELD_CODE, reason);
+      const sessionId = deps.hub.getDaemonSessionIdForHost(hostId);
+      const session = sessionId ? getSessionById(deps.db, { sessionId }) : null;
+      if (
+        !session ||
+        !isCompatibleHostDaemonProtocolVersion(session.protocolVersion)
+      ) {
+        throw new ApiError(
+          409,
+          PROVIDER_HELD_CODE,
+          "Waiting for a machine with provider admission support",
+        );
+      }
+    }
+  }
   if (args.command.type === "environment.inspect_cleanup") {
     const sessionId = deps.hub.getDaemonSessionIdForHost(args.hostId);
     const session = sessionId ? getSessionById(deps.db, { sessionId }) : null;

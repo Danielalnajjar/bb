@@ -13,6 +13,8 @@ import type {
   ResolvedThreadExecutionOptions,
   Thread,
 } from "@bb/domain";
+import { PROVIDER_HELD_CODE } from "@bb/host-daemon-contract";
+import { ProviderHeldError } from "./provider-admission.js";
 import { ApiError } from "../../errors.js";
 import type {
   AppDeps,
@@ -122,7 +124,10 @@ function refusedAnswer(
   const expectedTurnId = args.steer?.expectedTurnId ?? null;
   return {
     kind: "refused",
-    code: "provider_request_failed",
+    code:
+      error instanceof ProviderHeldError
+        ? PROVIDER_HELD_CODE
+        : "provider_request_failed",
     commandType: args.kind === "thread-start" ? "thread.start" : "turn.submit",
     expectedTurnCompleted:
       expectedTurnId !== null &&

@@ -1,5 +1,8 @@
 import {
   getActiveStoredTurnId,
+  listStoredClientTurnRequestRowsByKeys,
+  createQueuedThreadMessageInTransaction,
+  moveQueuedThreadMessageToFrontInTransaction,
   getEnvironment,
   getLatestStoredThreadEventOfTypes,
   getLatestThreadSequence,
@@ -12,6 +15,8 @@ import {
   type StoredThreadRunState,
 } from "@bb/db";
 import {
+  clientTurnRequestIdSchema,
+  permissionModeSchema,
   threadScope,
   turnScope,
   type Thread,
@@ -21,13 +26,22 @@ import type {
   AppDeps,
   LoggedPendingInteractionWorkSessionDeps,
 } from "../../../types.js";
+import { PROVIDER_HELD_CODE } from "@bb/host-daemon-contract";
+import { PROVIDER_RECHECK_MS } from "../provider-admission.js";
 import { NotificationBuffer } from "../../lib/notification-buffer.js";
 import {
   appendSystemErrorEventInTransaction,
   appendThreadEventInTransaction,
   getLastProviderThreadId,
+  parseStoredTurnRequestEvent,
 } from "../thread-events.js";
-import { getThreadProvisionContextFromRow } from "../thread-startup-store.js";
+import { retryChain } from "../turn-failed.js";
+import { isProviderSwitchHistory } from "../provider-switch-history.js";
+import {
+  readThreadStartupContextOfKind,
+  persistedThreadProvisionContextSchema,
+  getThreadProvisionContextFromRow,
+} from "../thread-startup-store.js";
 import { settleDanglingBackgroundTasksForStoppedThreadInTransaction } from "../background-task-reconciliation.js";
 import {
   transitionThreadLifecycle,
@@ -127,6 +141,74 @@ function hasInterruptedEvent(db: DbQueryConnection, threadId: string): boolean {
   );
 }
 
+function requeueHeldRequest(
+  deps: ThreadLifecycleTransactionDeps,
+  threadId: string,
+  id: string,
+  reason: string,
+): void {
+  const [row] = listStoredClientTurnRequestRowsByKeys(deps.db, {
+    keys: [
+      {
+        threadId,
+        requestId: clientTurnRequestIdSchema.parse(id),
+        acceptedSequence: Number.MAX_SAFE_INTEGER,
+      },
+    ],
+  });
+  if (!row) throw new Error("Held provider request not found");
+  const request = parseStoredTurnRequestEvent(row);
+  const chain = retryChain(request);
+  const startup =
+    request.target.kind === "thread-start"
+      ? readThreadStartupContextOfKind(
+          deps.db,
+          threadId,
+          "dispatched",
+          persistedThreadProvisionContextSchema,
+        )?.request
+      : null;
+  const input = startup?.clientRequestId === id ? startup.input : request.input;
+  const offset =
+    isProviderSwitchHistory(input[0]) &&
+    request.requestId === chain.originalRequestId
+      ? 1
+      : 0;
+  const { model, reasoningLevel, serviceTier, permissionMode } =
+    request.execution;
+  const queued = createQueuedThreadMessageInTransaction(deps.db, {
+    threadId,
+    model,
+    reasoningLevel,
+    serviceTier,
+    permissionMode: permissionModeSchema.parse(permissionMode),
+    content: input.slice(offset).map((block) => ({
+      ...block,
+      visibility: "agent-only",
+    })),
+    senderUserId: request.senderUserId ?? null,
+    originPluginId: request.originPluginId ?? null,
+    systemNotice: request.systemMessageKind
+      ? {
+          kind: request.systemMessageKind,
+          subject: request.systemMessageSubject ?? null,
+        }
+      : null,
+    payload: {
+      kind: "retry",
+      retryOfTurnRequestId: chain.originalRequestId,
+      attempt: chain.attemptNumber + 1,
+      reason,
+    },
+    waitingOn: { kind: "plugin", pluginId: "crew", reason },
+    deliveryMode: "queue",
+    sendAt: null,
+    recheckAt: Date.now() + PROVIDER_RECHECK_MS,
+  });
+  moveQueuedThreadMessageToFrontInTransaction(deps.db, queued);
+  deps.hub.notifyThread(threadId, ["queue-changed"]);
+}
+
 function applyTransactionEffect(
   deps: ThreadLifecycleTransactionDeps,
   thread: ThreadRow,
@@ -180,6 +262,9 @@ function applyTransactionEffect(
           message: effect.message,
         },
       });
+      if (effect.reason === PROVIDER_HELD_CODE && thread.archivedAt === null) {
+        requeueHeldRequest(deps, thread.id, effect.requestId, effect.message);
+      }
       appended.add("client/turn/rejected");
       return;
     case "append-system-error":

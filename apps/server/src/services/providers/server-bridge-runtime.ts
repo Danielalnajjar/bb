@@ -40,6 +40,11 @@ import type {
   experimental_PluginServerBridgeToolCallRequest as PluginServerBridgeToolCallRequest,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import {
+  providerHold,
+  ProviderHeldError,
+} from "../threads/provider-admission.js";
+import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import { ingestThreadEvents } from "../../internal/events.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { readAttachmentRange } from "../projects/attachments.js";
@@ -136,6 +141,15 @@ export function createServerBridgeRuntime(
   args: CreateServerBridgeRuntimeArgs,
 ): ServerBridgeRuntime {
   const { providerId } = args;
+  async function admit(target: ServerBridgeSessionArgs) {
+    const reason = await providerHold(
+      deps.db,
+      target.threadId,
+      providerId,
+      target.options.model,
+    );
+    if (reason !== null) throw new ProviderHeldError(reason);
+  }
   const sessions = new Map<string, Session>();
   const activeTurnIds = new Map<string, string>();
   const interactionWaiters = new Map<string, PendingInteractionWaiter>();
@@ -637,6 +651,8 @@ export function createServerBridgeRuntime(
 
     async submitTurn(turn) {
       const options = toBridgeOptions(turn.options, turn.instructions);
+      const guarded = requiresProviderAdmission(providerId, turn.options.model);
+      if (guarded) await admit(turn);
       let session = sessions.get(turn.threadId);
       if (session === undefined || !session.attached) {
         resetAssembly(turn.threadId);
@@ -662,6 +678,7 @@ export function createServerBridgeRuntime(
           providerThreadId: identity.providerThreadId,
         };
         sessions.set(turn.threadId, session);
+        if (guarded) await admit(turn);
       }
       await bridge.turnStart({
         threadId: turn.threadId,
@@ -681,6 +698,8 @@ export function createServerBridgeRuntime(
           `Thread ${steer.threadId} has no running turn on provider "${providerId}" to steer`,
         );
       }
+      if (requiresProviderAdmission(providerId, steer.options.model))
+        await admit(steer);
       await bridge.turnSteer({
         threadId: steer.threadId,
         providerThreadId: session.providerThreadId,

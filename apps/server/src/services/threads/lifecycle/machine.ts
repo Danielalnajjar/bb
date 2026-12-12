@@ -15,6 +15,7 @@ import {
 } from "@bb/domain";
 import {
   COMPETING_TURN_ERROR_CODE,
+  PROVIDER_HELD_CODE,
   STEER_UNCONFIRMED_ERROR_CODE,
   TURN_START_UNCONFIRMED_ERROR_CODE,
 } from "@bb/host-daemon-contract";
@@ -661,6 +662,16 @@ function refuseRequest(
     answer.code === COMPETING_TURN_ERROR_CODE &&
     draft.state.activeTurnId !== null
   ) {
+    return;
+  }
+  if (answer.code === PROVIDER_HELD_CODE) {
+    if (
+      request.kind !== "steer" &&
+      draft.state.activeTurnId === null &&
+      draft.status !== "stopping"
+    ) {
+      draft.move("run.succeeded");
+    }
     return;
   }
   if (answer.expectedTurnCompleted) return;

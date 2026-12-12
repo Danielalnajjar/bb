@@ -186,6 +186,7 @@ export interface RuntimeManagerOptions {
     error: DataDirSkillsWatchError;
   }) => void;
   onInteractiveRequest?: AgentRuntimeOptions["onInteractiveRequest"];
+  beforeProviderRequest?: AgentRuntimeOptions["beforeProviderRequest"];
   onToolCall?: AgentRuntimeOptions["onToolCall"];
   onStderr?: AgentRuntimeOptions["onStderr"];
   onProcessExit?: AgentRuntimeOptions["onProcessExit"];
@@ -204,7 +205,12 @@ export interface RuntimeManagerReapIdleProviderSessionsResult {
   reapedSessions: RuntimeManagerReapedIdleProviderSession[];
 }
 
-type ReleaseThreadActiveTurnPolicy = "interrupt" | "keep";
+interface ReleaseThreadArgs {
+  activeTurn: "interrupt" | "keep";
+  environmentId: string;
+  threadId: string;
+  submission?: { providerId: string; model: string };
+}
 
 interface ReleaseThreadFromOtherEnvironmentsResult {
   activeTurnEnvironmentIds: string[];
@@ -400,11 +406,9 @@ export class RuntimeManager {
     return runInSerialLane(this.threadControlTails, threadId, work);
   }
 
-  async releaseThreadFromOtherEnvironments(args: {
-    activeTurn: ReleaseThreadActiveTurnPolicy;
-    environmentId: string;
-    threadId: string;
-  }): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
+  async releaseThreadFromOtherEnvironments(
+    args: ReleaseThreadArgs,
+  ): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
     await this.waitForThreadCommandsInOtherEnvironments(args);
     return this.enqueueThreadControl(args.threadId, () =>
       this.releaseThreadFromOtherEnvironmentsOnce(args),
@@ -430,11 +434,9 @@ export class RuntimeManager {
     }
   }
 
-  private async releaseThreadFromOtherEnvironmentsOnce(args: {
-    activeTurn: ReleaseThreadActiveTurnPolicy;
-    environmentId: string;
-    threadId: string;
-  }): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
+  private async releaseThreadFromOtherEnvironmentsOnce(
+    args: ReleaseThreadArgs,
+  ): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
     const staleEntries = [...this.entries.values()].filter(
       (entry) =>
         entry.environmentId !== args.environmentId &&
@@ -450,6 +452,12 @@ export class RuntimeManager {
       (entry) => !keptEntries.includes(entry),
     );
 
+    if (releasedEntries.length && args.submission) {
+      await this.options.beforeProviderRequest?.({
+        threadId: args.threadId,
+        ...args.submission,
+      });
+    }
     const stopResults = await Promise.all(
       releasedEntries.map((entry) =>
         entry.runtime.stopThread({ threadId: args.threadId }),
@@ -1271,6 +1279,7 @@ export class RuntimeManager {
           event.threadId,
         );
       },
+      beforeProviderRequest: this.options.beforeProviderRequest,
       onToolCall:
         this.options.onToolCall ??
         (async () => ({
@@ -1327,6 +1336,7 @@ export class RuntimeManager {
           event,
         });
       },
+      beforeProviderRequest: this.options.beforeProviderRequest,
       onToolCall:
         this.options.onToolCall ??
         (async () => ({

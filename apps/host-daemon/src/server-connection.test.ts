@@ -119,6 +119,7 @@ function createServerClientFixture(args: CreateServerClientFixtureArgs = {}) {
     fetchSkillTreeContent: unused,
     fetchPluginHostArtifact: unused,
     postEvents: unused,
+    requireProviderAdmission: unused,
     callTool: unused,
     registerInteractiveRequest: unused,
     interruptInteractiveRequests: unused,

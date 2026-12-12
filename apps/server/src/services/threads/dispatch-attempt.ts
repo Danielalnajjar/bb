@@ -40,6 +40,8 @@ import type {
   MessageDispatchHookContext,
   PluginDispatchEnvironmentIntent,
 } from "@get-bb/plugin-sdk";
+import { providerHold, PROVIDER_RECHECK_MS } from "./provider-admission.js";
+import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import { z } from "zod";
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
@@ -480,6 +482,22 @@ async function runDispatchAttempt(
     }
     return { kind: "queued", entry };
   };
+
+  if (requiresProviderAdmission(thread.providerId, execution.model)) {
+    const reason = await providerHold(
+      deps.db,
+      thread.id,
+      thread.providerId,
+      execution.model,
+    );
+    if (reason !== null) {
+      if (claimed) noteDispatchRequeued(thread.id, "crew");
+      return waitOn(
+        { kind: "plugin", pluginId: "crew", reason },
+        Date.now() + PROVIDER_RECHECK_MS,
+      );
+    }
+  }
 
   const admitted: { value: PendingThreadAdmission | null } = {
     value: null,

@@ -65,6 +65,7 @@ import type {
   AgentRuntimeBridgeLaunch,
   AgentRuntimeExecutionOptions,
   AgentRuntimeOptions,
+  ProviderRequestTarget,
   AgentRuntimeSkillRoot,
   ReapedIdleProviderSession,
   RunTurnResult,
@@ -390,6 +391,26 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     });
   }
 
+  async function sessionProvider(
+    target: ProviderRequestTarget,
+    bridgeLaunch: AgentRuntimeBridgeLaunch,
+    sessionSkillRoots: readonly AgentRuntimeSkillRoot[],
+  ) {
+    const admission = options.beforeProviderRequest?.(target);
+    if (admission) await admission;
+    const args = {
+      bridgeLaunch,
+      providerId: target.providerId,
+      skillRoots: sessionSkillRoots,
+    };
+    const processKey = resolveProviderProcessKey(args);
+    await providerProcesses.ensureProvider({ ...args, processKey });
+    return providerProcesses.requireProviderProcess({
+      processKey,
+      providerId: target.providerId,
+    });
+  }
+
   function requireProviderProcessForThread(threadId: string): ProviderProcess {
     const providerId =
       threadIdentityRegistry.resolveProviderForThread(threadId);
@@ -466,7 +487,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
   }
 
+  type ProviderRequest<TResult> = SendJsonRpcRequestArgs<TResult> & {
+    target?: ProviderRequestTarget;
+  };
+
   async function sendCommand<TResult>(args: {
+    target?: ProviderRequestTarget;
     proc: ProviderProcess;
     message: SendJsonRpcRequestArgs<TResult>["message"];
     resultSchema: SendJsonRpcRequestArgs<TResult>["resultSchema"];
@@ -479,6 +505,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       proc: args.proc,
       recovery: args.recovery,
       request: {
+        target: args.target,
         child: args.proc.child,
         getNextId: () => nextRequestId++,
         message: args.message,
@@ -496,18 +523,30 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     allowUnarchive: boolean;
     proc: ProviderProcess;
     recovery: RequestRecoveryArgs | undefined;
-    request: SendJsonRpcRequestArgs<TResult>;
+    request: ProviderRequest<TResult>;
+  }
+
+  async function writeRequest<TResult>(
+    proc: ProviderProcess,
+    request: ProviderRequest<TResult>,
+  ): Promise<TResult> {
+    const { target, ...rpc } = request;
+    if (target) {
+      const admission = options.beforeProviderRequest?.(target);
+      if (admission) await admission;
+    }
+    return sendJsonRpcRequest({
+      ...rpc,
+      child: proc.child,
+      pending: proc.pending,
+    });
   }
 
   async function sendRequestWithRecovery<TResult>(
     args: RequestRecoveryPolicy<TResult>,
   ): Promise<TResult> {
     try {
-      return await sendJsonRpcRequest({
-        ...args.request,
-        child: args.proc.child,
-        pending: args.proc.pending,
-      });
+      return await writeRequest(args.proc, args.request);
     } catch (error) {
       const hint = rejectionHint(error, {
         providerId: args.proc.providerId,
@@ -591,7 +630,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     error: unknown;
     proc: ProviderProcess;
     recovery: RequestRecoveryArgs;
-    request: SendJsonRpcRequestArgs<TResult>;
+    request: ProviderRequest<TResult>;
   }
 
   async function unarchiveAndRetryRequest<TResult>(
@@ -642,11 +681,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         providerId: args.proc.providerId,
       });
       try {
-        return await sendJsonRpcRequest({
-          ...args.request,
-          child: proc.child,
-          pending: proc.pending,
-        });
+        return await writeRequest(proc, args.request);
       } catch (retryError) {
         const nextHint = rejectionHint(retryError, {
           providerId: args.recovery.providerId,
@@ -1642,21 +1677,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       return runThreadOperation({
         threadId,
         work: async () => {
-          const processKey = resolveProviderProcessKey({
+          const target = { threadId, providerId, model: execOpts.model };
+          const proc = await sessionProvider(
+            target,
             bridgeLaunch,
-            providerId,
-            skillRoots: sessionSkillRoots,
-          });
-          await runtime.ensureProvider({
-            providerId,
-            bridgeLaunch,
-            skillRoots: sessionSkillRoots,
-          });
-
-          const proc = providerProcesses.requireProviderProcess({
-            processKey,
-            providerId,
-          });
+            sessionSkillRoots,
+          );
+          const { processKey } = proc;
           assertProviderSupportsExecutionOptions({
             adapter: proc.adapter,
             options: execOpts,
@@ -1742,6 +1769,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const result = await sendCommand({
               proc,
               message: cmd,
+              target,
               resultSchema: threadIdentityResultSchema,
               timeoutMs: threadCreationRequestTimeoutMs,
               ...(fork
@@ -1830,20 +1858,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       const preparation = runThreadOperation({
         threadId,
         work: async () => {
-          const processKey = resolveProviderProcessKey({
+          const target = { threadId, providerId, model: execOpts.model };
+          const proc = await sessionProvider(
+            target,
             bridgeLaunch,
-            providerId,
-            skillRoots: sessionSkillRoots,
-          });
-          await runtime.ensureProvider({
-            providerId,
-            bridgeLaunch,
-            skillRoots: sessionSkillRoots,
-          });
-          const proc = providerProcesses.requireProviderProcess({
-            processKey,
-            providerId,
-          });
+            sessionSkillRoots,
+          );
+          const { processKey } = proc;
           if (!proc.adapter.capabilities.supportsFork) {
             throw new Error(
               `Preparing a thread rewind is not supported by ${providerId}`,
@@ -1901,6 +1922,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const result = await sendCommand({
               proc,
               message: command,
+              target,
               resultSchema: threadIdentityResultSchema,
               timeoutMs: threadCreationRequestTimeoutMs,
               recovery: {
@@ -2005,21 +2027,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       return runThreadOperation({
         threadId,
         work: async () => {
-          const processKey = resolveProviderProcessKey({
+          const target = { threadId, providerId, model: execOpts.model };
+          const proc = await sessionProvider(
+            target,
             bridgeLaunch,
-            providerId,
-            skillRoots: sessionSkillRoots,
-          });
-          await runtime.ensureProvider({
-            providerId,
-            bridgeLaunch,
-            skillRoots: sessionSkillRoots,
-          });
-
-          const proc = providerProcesses.requireProviderProcess({
-            processKey,
-            providerId,
-          });
+            sessionSkillRoots,
+          );
+          const { processKey } = proc;
           assertProviderSupportsExecutionOptions({
             adapter: proc.adapter,
             options: execOpts,
@@ -2109,6 +2123,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const result = await sendCommand({
               proc,
               message: plan,
+              target,
               resultSchema: threadIdentityResultSchema,
               timeoutMs: threadCreationRequestTimeoutMs,
               recovery: {
@@ -2226,6 +2241,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             await sendCommand({
               proc,
               message: cmd,
+              target: {
+                threadId,
+                providerId: proc.providerId,
+                model: execOpts.model,
+              },
               resultSchema: ignoredJsonRpcResultSchema,
               afterTimeout: {
                 resolve: () => {},
@@ -2380,6 +2400,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             await sendCommand({
               proc,
               message: cmd,
+              target: {
+                threadId,
+                providerId: proc.providerId,
+                model: execOpts.model,
+              },
               resultSchema: ignoredJsonRpcResultSchema,
               recovery: {
                 providerId: pid,

@@ -970,6 +970,34 @@ export function decodeHostDaemonDaemonWsMessage(
   };
 }
 
+export const PROVIDER_HELD_CODE = "provider_admission_held";
+export const PROVIDER_ADMISSION_UNAVAILABLE =
+  "Waiting for Crew provider eligibility";
+
+export function requiresProviderAdmission(
+  providerId: string,
+  model: string | null,
+): boolean {
+  return (
+    providerId === "acp-antigravity" ||
+    /gemini/iu.test(providerId) ||
+    (model !== null && /gemini/iu.test(model))
+  );
+}
+
+export const hostDaemonProviderAdmissionRequestSchema = z.strictObject({
+  sessionId: z.string().min(1),
+  threadId: z.string().min(1),
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+});
+export type HostDaemonProviderAdmissionRequest = z.infer<
+  typeof hostDaemonProviderAdmissionRequestSchema
+>;
+export const hostDaemonProviderAdmissionResponseSchema = z.strictObject({
+  hold: z.string().trim().min(1).nullable(),
+});
+
 export const hostDaemonToolCallRequestSchema = toolCallRequestSchema
   .pick({
     threadId: true,
@@ -1135,6 +1163,12 @@ export type HostDaemonInternalSchema = {
     $post: Endpoint<
       { json: HostDaemonEventBatchRequest },
       HostDaemonEventBatchResponse
+    >;
+  };
+  "/session/provider-admission": {
+    $post: Endpoint<
+      { json: HostDaemonProviderAdmissionRequest },
+      z.infer<typeof hostDaemonProviderAdmissionResponseSchema>
     >;
   };
   "/session/tool-call": {

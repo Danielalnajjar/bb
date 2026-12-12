@@ -18,6 +18,7 @@ import { startHostDaemonHealthMonitor } from "./host-daemon-health-monitor.js";
 import { startLocalApiServer, type LocalApiServer } from "./local-api.js";
 import type { HostDaemonLocalApiConfig } from "./local-api-config.js";
 import type { HostDaemonLogger } from "./logger.js";
+import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import type {
   HostDaemonDaemonWsMessage,
   HostDaemonInteractiveRequestKey,
@@ -667,6 +668,11 @@ export async function createHostDaemonApp(
         rootPath: error.rootPath,
         watchError: error.message,
       });
+    },
+    beforeProviderRequest(target) {
+      if (requiresProviderAdmission(target.providerId, target.model)) {
+        return serverClient.requireProviderAdmission(target);
+      }
     },
     onToolCall: async (request, signal) => {
       try {

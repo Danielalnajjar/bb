@@ -40,6 +40,8 @@ import type {
   AppDeps,
   LoggedPendingInteractionWorkSessionDeps,
 } from "../../types.js";
+import { providerHold, PROVIDER_RECHECK_MS } from "./provider-admission.js";
+import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import { ApiError } from "../../errors.js";
 import { isCommandTimeoutError } from "../lib/error-log-fields.js";
 import {
@@ -209,6 +211,9 @@ export async function createQueuedMessageForThread(
     senderThreadId: payload.senderThreadId,
     targetThread: thread,
   });
+  const hold = requiresProviderAdmission(thread.providerId, execution.model)
+    ? await providerHold(deps.db, thread.id, thread.providerId, execution.model)
+    : null;
   const { currentThread, hasProviderSession, queuedMessage } =
     deps.db.transaction(
       (tx) => {
@@ -231,8 +236,13 @@ export async function createQueuedMessageForThread(
             currentThread.status === "stopping" ||
             isThreadQueueAutoSendPaused(tx, thread.id)
               ? { kind: "stopping" }
-              : { kind: "thread-busy" },
+              : hold === null
+                ? { kind: "thread-busy" }
+                : { kind: "plugin", pluginId: "crew", reason: hold },
           sendAt: null,
+          ...(hold !== null
+            ? { recheckAt: Date.now() + PROVIDER_RECHECK_MS }
+            : {}),
           payload: { kind: "inline" },
           systemNotice: null,
           deliveryMode: "queue",

@@ -70,7 +70,16 @@ export interface AgentRuntimeProcessExitInfo {
   stderr: string | null;
 }
 
+export interface ProviderRequestTarget {
+  threadId: string;
+  providerId: string;
+  model: string;
+}
+
 export interface AgentRuntimeOptions {
+  beforeProviderRequest?: (
+    target: ProviderRequestTarget,
+  ) => Promise<void> | void;
   workspacePath: string;
 
   env?: Record<string, string>;

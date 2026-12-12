@@ -11,6 +11,7 @@ import {
 } from "@bb/db";
 import {
   HOST_DAEMON_PROTOCOL_VERSION,
+  hostDaemonProviderAdmissionRequestSchema,
   hostDaemonProjectAttachmentContentQuerySchema,
   isCompatibleHostDaemonProtocolVersion,
   hostDaemonSessionOpenRequestSchema,
@@ -29,11 +30,15 @@ import {
   LEASE_TIMEOUT_MS,
 } from "../constants.js";
 import { ApiError } from "../errors.js";
-import { requirePublicThreadEnvironment } from "../services/lib/entity-lookup.js";
+import {
+  requirePublicThreadEnvironment,
+  requireThreadEnvironment,
+} from "../services/lib/entity-lookup.js";
 import {
   assertAuthenticatedHostMatches,
   getAuthenticatedDaemon,
 } from "./auth.js";
+import { providerHold } from "../services/threads/provider-admission.js";
 import { requireAuthenticatedDaemonSession } from "./session-state.js";
 import { createAttachmentContentResponse } from "../services/projects/attachments.js";
 import { handleHostSessionOpened } from "./session-owner-side-effects.js";
@@ -153,7 +158,7 @@ export function registerInternalSessionRoutes(
       });
     }
   });
-  const { get } = typedRoutes<HostDaemonInternalSchema>(app, {
+  const { get, post } = typedRoutes<HostDaemonInternalSchema>(app, {
     onValidationError: (msg) => new ApiError(400, "invalid_request", msg),
   });
 
@@ -333,6 +338,40 @@ export function registerInternalSessionRoutes(
       201,
     );
   });
+
+  post(
+    "/session/provider-admission",
+    hostDaemonProviderAdmissionRequestSchema,
+    async (context, payload) => {
+      const session = requireAuthenticatedDaemonSession({
+        context,
+        db: deps.db,
+        sessionId: payload.sessionId,
+      });
+      const { thread, environment } = requireThreadEnvironment(
+        deps.db,
+        payload.threadId,
+      );
+      if (
+        environment.hostId !== session.hostId ||
+        thread.providerId !== payload.providerId
+      ) {
+        throw new ApiError(
+          403,
+          "forbidden",
+          "Provider target does not belong to this session",
+        );
+      }
+      return context.json({
+        hold: await providerHold(
+          deps.db,
+          thread.id,
+          thread.providerId,
+          payload.model,
+        ),
+      });
+    },
+  );
 
   get(
     "/session/project-attachment-content",

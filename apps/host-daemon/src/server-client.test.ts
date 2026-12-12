@@ -86,6 +86,34 @@ async function collectGarbage(): Promise<void> {
 }
 
 describe("createServerClient", () => {
+  it("holds on an old or malformed admission response and never caches a prior allow", async () => {
+    const fetchFn = vi
+      .fn<FetchFn>()
+      .mockResolvedValueOnce(Response.json({ hold: null }))
+      .mockResolvedValueOnce(Response.json({ allowed: true }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockRejectedValueOnce(new Error("disconnected"))
+      .mockResolvedValueOnce(Response.json({ hold: "Waiting for lift" }));
+    const client = createServerClient({
+      fetchFn,
+      getSessionId: () => "sess-1",
+      hostKey: "fixture",
+      logger: createLogger(),
+      ...anchorRoutes("https://bb.example.test"),
+    });
+    const check = () =>
+      client.requireProviderAdmission({
+        threadId: "t1",
+        providerId: "fake",
+        model: "gemini-test",
+      });
+    await expect(check()).resolves.toBeUndefined();
+    for (let i = 0; i < 3; i++)
+      await expect(check()).rejects.toMatchObject({
+        code: "provider_admission_held",
+      });
+    await expect(check()).rejects.toThrow("Waiting for lift");
+  });
   it("narrows a protocol update retry request from error details", async () => {
     const fetchFn = vi.fn<FetchFn>(async () =>
       Response.json(

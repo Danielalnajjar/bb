@@ -1,5 +1,14 @@
+import { fileURLToPath } from "node:url";
+import {
+  createServerPlacedThread,
+  completedTurns,
+} from "../helpers/server-placed.js";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
 import {
   getQueuedThreadMessage,
+  getThread,
   listQueuedThreadMessages,
   setQueuedThreadMessageGroupBoundary,
   getOwnerUserId,
@@ -11,11 +20,12 @@ import {
   type PromptInput,
   type TurnRequestEventData,
 } from "@bb/domain";
-import type {
-  MessageDispatchHookContext,
-  PluginHookName,
+import {
+  defineRpcContract,
+  type MessageDispatchHookContext,
+  type PluginHookName,
 } from "@get-bb/plugin-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   invokePluginInline,
   setPluginHookProvider,
@@ -25,6 +35,7 @@ import {
   createQueuedMessageForThread,
   releaseStaleQueuedMessageDispatchClaims,
   sendNextQueuedMessageIfPresent,
+  sendQueuedMessageNow,
 } from "../../src/services/threads/queued-messages.js";
 import { moveThreadStatus } from "../helpers/thread-status.js";
 import { setPluginThreadEventEmitter } from "../../src/services/plugins/plugin-thread-events.js";
@@ -34,7 +45,10 @@ import { createThreadFromRequest } from "../../src/services/threads/thread-creat
 import { toThreadQueuedMessage } from "../../src/services/threads/thread-queued-messages.js";
 import { acceptThreadSendRequest } from "../../src/services/threads/thread-send-request.js";
 import { buildTurnFailedEvent } from "../../src/services/threads/turn-failed.js";
-import { listQueuedThreadCommands } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  listQueuedThreadCommands,
+} from "../helpers/commands.js";
 import {
   EMPTY_WORKSPACE_AGENT_CONTEXT,
   registerHostRpcResponder,
@@ -666,6 +680,452 @@ describe("execution sources on a drained re-attempt", () => {
         permissionMode: null,
       };
       expect(seen).toEqual([expected, expected]);
+    });
+  });
+});
+
+const eligibilityInput = z.strictObject({
+  threadId: z.string(),
+  providerId: z.string(),
+  model: z.string().optional(),
+  originCrewIds: z.array(z.string()).optional(),
+});
+
+async function installCrew(
+  harness: TestAppHarness,
+  decide?: (input: z.infer<typeof eligibilityInput>) => unknown,
+) {
+  const root = join(harness.deps.config.dataDir, "crew-fixture");
+  await mkdir(root);
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({
+      name: "bb-plugin-crew",
+      version: "0.1.0",
+      bb: {
+        name: "Crew fixture",
+        description: "Offline dispatch test.",
+        branding: { icon: "Zap" },
+        server: "./server.ts",
+      },
+    }),
+  );
+  await writeFile(
+    join(root, "server.ts"),
+    "export default function plugin() {}",
+  );
+  expect((await harness.pluginService.installPath(root)).status).toBe(
+    "running",
+  );
+  if (decide) {
+    harness.pluginService.getApi("crew")!.rpc.register(
+      defineRpcContract({
+        providerEligibility: { input: eligibilityInput, output: z.unknown() },
+      }),
+      { providerEligibility: decide },
+    );
+  }
+}
+
+describe("Crew provider admission", () => {
+  it("uses the actual Antigravity provider even with an opaque model and fails closed across RPC replacement", async () => {
+    await withTestHarness(async (harness) => {
+      const {
+        environment,
+        session,
+        project,
+        thread: root,
+      } = seedRunnableThread(harness, {
+        hostId: "host-managed",
+        status: "idle",
+      });
+      const thread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        providerId: "acp-antigravity",
+        parentThreadId: root.id,
+      });
+      let result: unknown = { crewIds: ["a"], allowed: true, reason: null };
+      const decide = vi.fn(() => result);
+      await installCrew(harness, decide);
+      async function check(target = thread) {
+        const response = await harness.app.request(
+          "/internal/session/provider-admission",
+          {
+            method: "POST",
+            headers: internalAuthHeaders(harness),
+            body: JSON.stringify({
+              sessionId: session.id,
+              threadId: target.id,
+              providerId: target.providerId,
+              model: "opaque",
+            }),
+          },
+        );
+        expect(response.status).toBe(200);
+        return z
+          .object({ hold: z.string().nullable() })
+          .parse(await response.json()).hold;
+      }
+      expect(await check(root)).toBeNull();
+      expect(decide).not.toHaveBeenCalled();
+      expect(await check()).toBeNull();
+      expect(decide).toHaveBeenCalledOnce();
+      result = { allowed: true };
+      expect(await check()).toBeTruthy();
+      result = { crewIds: [], allowed: true, reason: null };
+      expect(await check()).toBeTruthy();
+      await harness.pluginService.remove("crew");
+      expect(await check()).toBeTruthy();
+      const nested = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        providerId: thread.providerId,
+        lifecycleOwnerThreadId: thread.id,
+      });
+      expect(await check(nested)).toBeTruthy();
+      const standalone = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        providerId: thread.providerId,
+      });
+      expect(await check(standalone)).toBeNull();
+    });
+  });
+
+  it("does not stop an active turn and permits an unrelated execution under the same Crew hold", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedRunnableThread(harness, {
+        hostId: "host-active",
+        status: "active",
+      });
+      await installCrew(harness, () => ({
+        crewIds: ["crew"],
+        allowed: false,
+        reason: "Paused",
+      }));
+      const send = (model: string) =>
+        acceptThreadSendRequest(harness.deps, {
+          thread,
+          senderUserId: null,
+          payload: { mode: "auto", model, input: textInput("next") },
+        });
+      expect(await send("gemini")).toMatchObject({ delivery: "queued" });
+      expect(getThread(harness.db, thread.id)?.status).toBe("active");
+      expect(
+        listQueuedThreadCommands(harness, "thread.stop", thread.id),
+      ).toHaveLength(0);
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toHaveLength(0);
+      await send("gpt-5");
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("checks between server session construction and turn start", async () => {
+    await withTestHarness(async (harness) => {
+      const entry = await harness.pluginService.installPath(
+        fileURLToPath(
+          new URL("../fixtures/plugins/bb-plugin-echo-server", import.meta.url),
+        ),
+      );
+      expect(entry.status).toBe("running");
+      const provider = "echo-server-placed";
+      const bridge = harness.deps.providerRegistry.get(provider)!.serverBridge!;
+      let checks = 0;
+      await installCrew(harness, () => {
+        const allowed = ++checks !== 3;
+        return {
+          crewIds: ["server"],
+          allowed,
+          reason: allowed ? null : "After construction",
+        };
+      });
+      const thread = await createServerPlacedThread(harness, provider, "echo", {
+        model: "gemini-server",
+      });
+      await vi.waitFor(() =>
+        expect(queuedRows(harness, thread.id)).toMatchObject([
+          { waitingOn: { reason: "After construction" } },
+        ]),
+      );
+      expect(bridge.hasSession(thread.id)).toBe(true);
+      expect(completedTurns(harness, thread.id)).toHaveLength(0);
+      await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
+      await vi.waitFor(() =>
+        expect(completedTurns(harness, thread.id)).toHaveLength(1),
+      );
+    });
+  });
+  it("reoffers the exact request once when eligibility changes during provisioning", async () => {
+    await withTestHarness(async (harness) => {
+      const { host, project } = seedRunnableThread(harness, {
+        hostId: "host-provision-hold",
+        status: "idle",
+      });
+      let paused = false;
+      let first = true;
+      await installCrew(harness, () => {
+        const allowed = !paused;
+        if (first) {
+          paused = true;
+          first = false;
+        }
+        return {
+          crewIds: ["a"],
+          allowed,
+          reason: allowed ? null : "Paused during setup",
+        };
+      });
+      const thread = await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
+        projectId: project.id,
+        providerId: "codex",
+        environment: {
+          type: "host",
+          hostId: host.id,
+          workspace: { type: "unmanaged", path: WORKSPACE_PATH },
+        },
+        input: textInput("first"),
+        model: "gemini-setup",
+        origin: "app",
+        startedOnBehalfOf: null,
+      });
+      const starts = () =>
+        listQueuedThreadCommands(harness, "thread.start", thread.id);
+      await vi.waitFor(() =>
+        expect(queuedRows(harness, thread.id)).toMatchObject([
+          {
+            waitingOn: { kind: "plugin", reason: "Paused during setup" },
+            payload: { kind: "retry", attempt: 2 },
+          },
+        ]),
+      );
+      expect(starts()).toHaveLength(0);
+      expect(getThread(harness.db, thread.id)?.status).toBe("idle");
+      await runQueuedMessageDispatch(harness.deps, {
+        kind: "time-reached",
+        now: Date.now() + 60000,
+      });
+      expect(starts()).toHaveLength(0);
+      expect(queuedRows(harness, thread.id)).toHaveLength(1);
+      paused = false;
+      await sendQueuedMessageNow(harness.deps, {
+        threadId: thread.id,
+        mode: "auto",
+        queuedMessageId: queuedRows(harness, thread.id)[0]!.id,
+      });
+      await vi.waitFor(() =>
+        expect(starts()).toMatchObject([{ input: [{ text: "first" }] }]),
+      );
+      expect(queuedRows(harness, thread.id)).toEqual([]);
+    });
+  });
+
+  it("holds after host handoff, uses the nested BB target and retries the original once on lift", async () => {
+    await withTestHarness(async (harness) => {
+      const {
+        host,
+        session,
+        thread: root,
+        environment,
+        project,
+      } = seedRunnableThread(harness, { hostId: "host-final", status: "idle" });
+      const parent = seedThread(harness.deps, {
+        projectId: project.id,
+        parentThreadId: root.id,
+      });
+      const thread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        lifecycleOwnerThreadId: parent.id,
+      });
+      seedThreadRuntimeState(harness.deps, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        providerThreadId: "prior-session",
+      });
+      let paused = false;
+      const decisions: string[] = [];
+      await installCrew(harness, ({ threadId }) => {
+        decisions.push(threadId);
+        const owner = getThread(harness.db, threadId)?.lifecycleOwnerThreadId;
+        const scoped =
+          owner && getThread(harness.db, owner)?.parentThreadId === root.id;
+        const allowed = !scoped || !paused;
+        return {
+          crewIds: scoped ? ["crew-b"] : [],
+          allowed,
+          reason: allowed ? null : "Scoped pause",
+        };
+      });
+      const submitted: string[] = [];
+      let offers = 0;
+      registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: async ({ command }) => {
+          if (command.type !== "turn.submit")
+            return { ok: true, result: EMPTY_WORKSPACE_AGENT_CONTEXT };
+          if (++offers === 1) paused = true;
+          const response = await harness.app.request(
+            "/internal/session/provider-admission",
+            {
+              method: "POST",
+              headers: internalAuthHeaders(harness),
+              body: JSON.stringify({
+                sessionId: session.id,
+                threadId: command.threadId,
+                providerId: command.resumeContext.providerId,
+                model: command.options.model,
+              }),
+            },
+          );
+          const { hold } = z
+            .object({ hold: z.string().nullable() })
+            .parse(await response.json());
+          if (hold)
+            return {
+              ok: false,
+              errorCode: "provider_admission_held",
+              errorMessage: hold,
+            };
+          submitted.push(command.requestId);
+          return { ok: true, result: { trace: { spans: [] } } };
+        },
+      });
+      await acceptThreadSendRequest(harness.deps, {
+        thread,
+        senderUserId: null,
+        payload: {
+          mode: "queue-if-active",
+          model: "gemini-alias",
+          input: textInput("threadId: other"),
+        },
+      });
+      await vi.waitFor(() =>
+        expect(queuedRows(harness, thread.id)).toMatchObject([
+          { waitingOn: { reason: "Scoped pause" } },
+        ]),
+      );
+      expect(submitted).toEqual([]);
+      expect(offers).toBe(1);
+      const [original] = turnRequests(harness, thread.id).slice(1);
+      paused = false;
+      await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
+      await vi.waitFor(() => expect(submitted).toHaveLength(1));
+      await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
+      expect(new Set(decisions)).toEqual(new Set([thread.id]));
+      expect(queuedRows(harness, thread.id)).toEqual([]);
+      expect(turnRequests(harness, thread.id).slice(2)).toMatchObject([
+        {
+          requestId: submitted[0],
+          retryOfRequestId: original!.requestId,
+          input: [{ text: "threadId: other" }],
+        },
+      ]);
+    });
+  });
+  it("holds a scheduled send-now despite the skipped hook, then reoffers the same input once", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedRunnableThread(harness, {
+        hostId: "host-hold",
+        status: "idle",
+      });
+      const { thread } = fixture;
+      respondToHost(harness, fixture);
+      let paused = false;
+      const calls: z.infer<typeof eligibilityInput>[] = [];
+      await installCrew(harness, (input) => {
+        calls.push(input);
+        const crewIds =
+          calls.length === 1 ? ["crew-a"] : (input.originCrewIds ?? []);
+        const allowed = !paused || !crewIds.includes("crew-a");
+        return { crewIds, allowed, reason: allowed ? null : "Crew paused" };
+      });
+      const model = "google/Gemini-fixture";
+      await acceptThreadSendRequest(harness.deps, {
+        thread,
+        senderUserId: null,
+        payload: {
+          mode: "queue-if-active",
+          model,
+          input: textInput("once"),
+          sendAt: Date.now() + 60000,
+        },
+      });
+      const queuedMessageId = queuedRows(harness, thread.id)[0]!.id;
+      paused = true;
+      const sendNow = () =>
+        sendQueuedMessageNow(harness.deps, {
+          threadId: thread.id,
+          mode: "auto",
+          queuedMessageId,
+        });
+      await expect(sendNow()).rejects.toMatchObject({
+        body: { code: "queued_message_still_waiting" },
+      });
+      expect(turnRequests(harness, thread.id).map(firstText)).toEqual([
+        "Prior task",
+      ]);
+      expect(queuedRows(harness, thread.id)).toMatchObject([
+        {
+          id: queuedMessageId,
+          waitingOn: {
+            kind: "plugin",
+            pluginId: "crew",
+            reason: "Crew paused",
+          },
+        },
+      ]);
+      expect(calls.at(-1)).toEqual({
+        threadId: thread.id,
+        providerId: thread.providerId,
+        model,
+        originCrewIds: ["crew-a"],
+      });
+      paused = false;
+      await sendNow();
+      expect(queuedRows(harness, thread.id)).toHaveLength(0);
+      expect(turnRequests(harness, thread.id).map(firstText)).toEqual([
+        "Prior task",
+        "once",
+      ]);
+    });
+  });
+
+  it("does not let an old Crew plugin authorize a managed start", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedRunnableThread(harness, {
+        hostId: "host-old",
+        status: "idle",
+      });
+      respondToHost(harness, fixture);
+      await installCrew(harness);
+      await acceptThreadSendRequest(harness.deps, {
+        thread: fixture.thread,
+        senderUserId: null,
+        payload: {
+          mode: "queue-if-active",
+          model: "gemini-test",
+          input: textInput("wait"),
+        },
+      });
+      expect(queuedRows(harness, fixture.thread.id)).toMatchObject([
+        { waitingOn: { kind: "plugin", pluginId: "crew" } },
+      ]);
+      await harness.pluginService.remove("crew");
+      await runQueuedMessageDispatch(harness.deps, {
+        kind: "plugin-unregistered",
+        pluginId: "crew",
+      });
+      expect(queuedRows(harness, fixture.thread.id)).toHaveLength(1);
+      expect(turnRequests(harness, fixture.thread.id).map(firstText)).toEqual([
+        "Prior task",
+      ]);
     });
   });
 });

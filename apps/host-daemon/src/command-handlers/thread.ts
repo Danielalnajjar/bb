@@ -358,6 +358,14 @@ export async function ensureThreadRuntime(
   const released =
     await options.runtimeManager.releaseThreadFromOtherEnvironments({
       activeTurn: command.type === "turn.submit" ? "interrupt" : "keep",
+      ...(command.type === "turn.submit"
+        ? {
+            submission: {
+              providerId: resumeContext.providerId,
+              model: command.options.model,
+            },
+          }
+        : {}),
       environmentId: command.environmentId,
       threadId: command.threadId,
     });

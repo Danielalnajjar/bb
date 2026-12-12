@@ -1575,6 +1575,38 @@ describe("RuntimeManager", () => {
     await manager.shutdownAll();
   });
 
+  it("does not interrupt another environment when admission closes while waiting for a handoff", async () => {
+    const oldRuntime = createFakeRuntime();
+    let paused = false;
+    const manager = new RuntimeManager({
+      provisionWorkspace: createProvisionWorkspaceMock("/tmp/env-old"),
+      createRuntime: () => oldRuntime,
+      beforeProviderRequest: () => {
+        if (paused) throw new Error("held");
+      },
+    });
+    await manager.ensureEnvironment({
+      environmentId: "env-old",
+      workspacePath: "/tmp/env-old",
+    });
+    oldRuntime.setActiveTurn("thread-1", "turn-old");
+    const release = await manager.retainEnvironmentForThreadCommand(
+      "env-old",
+      "thread-1",
+    );
+    const handoff = manager.releaseThreadFromOtherEnvironments({
+      activeTurn: "interrupt",
+      environmentId: "env-new",
+      threadId: "thread-1",
+      submission: { providerId: "fake", model: "gemini-fixture" },
+    });
+    paused = true;
+    release();
+    await expect(handoff).rejects.toThrow("held");
+    expect(oldRuntime.stopThread).not.toHaveBeenCalled();
+    await manager.shutdownAll();
+  });
+
   it("waits for an old-environment thread command before releasing a moved thread", async () => {
     const oldRuntime = createFakeRuntime();
     const manager = new RuntimeManager({
