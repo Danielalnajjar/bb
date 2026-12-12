@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +18,57 @@ async function* chunks(text: string): AsyncGenerator<Uint8Array> {
 }
 
 describe("stagePromptAttachments", () => {
+  it("stages MP4 audio under an M4A suffix without renaming video or replacing files", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bb-stage-audio-"));
+    roots.push(root);
+    const staged = await stagePromptAttachments({
+      fetchProjectAttachment: async ({ path }) => ({
+        content: chunks(path),
+        sizeBytes: path.length,
+      }),
+      input: [
+        {
+          type: "localFile",
+          path: "first",
+          name: "voice.MP4",
+          mimeType: "audio/mp4;codecs=mp4a.40.2",
+        },
+        {
+          type: "localFile",
+          path: "second",
+          name: "voice.m4a",
+          mimeType: "audio/mp4",
+        },
+        { type: "localFile", path: "clip.mp4", mimeType: "video/mp4" },
+        { type: "localFile", path: "other.mp4" },
+        { type: "localFile", path: "uploads/sound.mp4", mimeType: "audio/mp4" },
+      ],
+      projectId: "project-1",
+      requestId: "creq_23456789ab",
+      threadId: "thread-1",
+      threadStorageRootPath: root,
+    });
+    const paths = staged.input.flatMap((item) =>
+      item.type === "localFile" ? [item.path] : [],
+    );
+    expect(paths.map((p) => path.basename(p))).toEqual([
+      "voice.m4a",
+      "voice-2.m4a",
+      "clip.mp4",
+      "other.mp4",
+      "sound.m4a",
+    ]);
+    expect(await Promise.all(paths.map((p) => readFile(p, "utf8")))).toEqual([
+      "first",
+      "second",
+      "clip.mp4",
+      "other.mp4",
+      "uploads/sound.mp4",
+    ]);
+    await staged.cleanup();
+    expect(await readdir(path.join(root, "thread-1"))).toEqual([]);
+  });
+
   it.each<{ name: string; download: () => FetchedProjectAttachment }>([
     {
       name: "a download that ends before its reported length",

@@ -589,11 +589,28 @@ function codexSkillDirectoryName(skill: CodexCatalogSkill): string {
     : `${skill.name.slice(0, separator + 1)}${directory}`;
 }
 
+export function assertCodexAudioSupported(
+  input: readonly PromptInput[],
+  model: string | undefined,
+): void {
+  if (model !== "gpt-6.3-astra") return;
+  for (const chunk of input) {
+    if (chunk.type !== "localFile" || attachmentMediaType(chunk) !== "audio")
+      continue;
+    if (!/\.(wav|mp3|m4a|webm|ogg)$/i.test(chunk.path)) {
+      throw new Error(
+        `Codex cannot read audio from "${chunk.name ?? path.basename(chunk.path)}". Attach a WAV, MP3, M4A, WebM or OGG file instead.`,
+      );
+    }
+  }
+}
+
 export function toCodexUserInput(
   input: PromptInput[],
   skills: readonly CodexCatalogSkill[] = [],
   model?: string,
 ): CodexUserInput[] {
+  assertCodexAudioSupported(input, model);
   const selected = new Map<string, CodexUserInput>();
   for (const chunk of input) {
     if (chunk.type !== "text") continue;

@@ -98,6 +98,7 @@ import {
   codexRateLimitReadResponseSchema,
 } from "../schemas.js";
 import {
+  assertCodexAudioSupported,
   buildCodexMcpServersConfig,
   resolveCodexInstructionOverrides,
   toCodexDynamicTools,
@@ -2465,6 +2466,7 @@ async function handleTurnSteer(
   }
   try {
     const decoded = decodeCodexOptions(params.options);
+    const requested = decoded.sessionOptions.model ?? session.turnModel;
     const permissionSettings = toCodexPermissionSettings({
       additionalWorkspaceWriteRoots: decoded.additionalWorkspaceWriteRoots,
       gitWritableRoots: session.translator.getThreadGitWritableRoots(
@@ -2479,6 +2481,7 @@ async function handleTurnSteer(
         rejectStaleSteer(id, "The turn to steer is no longer active");
         return;
       }
+      assertCodexAudioSupported(params.input, requested);
       const failure = await interruptCodexTurn(
         session,
         session.codexThreadId,
@@ -2498,7 +2501,6 @@ async function handleTurnSteer(
       await handleTurnStart(id, params);
       return;
     }
-    const requested = decoded.sessionOptions.model ?? session.turnModel;
     if (
       (requested === "gpt-6.3-astra") !==
         (session.turnModel === "gpt-6.3-astra") &&

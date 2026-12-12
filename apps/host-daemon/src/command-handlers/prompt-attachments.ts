@@ -3,6 +3,7 @@ import { mkdir, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import {
   PROMPT_ATTACHMENT_MAX_BYTES,
+  attachmentMimeType,
   type ClientTurnRequestId,
   type PromptInput,
 } from "@bb/domain";
@@ -83,9 +84,13 @@ function shouldStageAttachment(
 }
 
 function attachmentName(attachment: AttachmentPromptInput): string {
-  return attachment.type === "localFile" && attachment.name
-    ? attachment.name
-    : attachment.path;
+  if (attachment.type !== "localFile") return attachment.path;
+  const name = attachment.name || attachment.path;
+  if (attachmentMimeType(attachment.mimeType) !== "audio/mp4") return name;
+  const extension = path.extname(name);
+  return !extension || extension.toLowerCase() === ".mp4"
+    ? name.slice(0, name.length - extension.length) + ".m4a"
+    : name;
 }
 
 function attachmentFetchErrorMessage(error: unknown): string {
