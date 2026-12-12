@@ -106,6 +106,7 @@ import {
   resolveMessageSenderThreadId,
   sendThreadMessage,
   type SendThreadMessageTransactionPreflight,
+  type ThreadHistoryReplacement,
 } from "./thread-send.js";
 import {
   resolveDispatchAuthor,
@@ -229,10 +230,7 @@ export type DispatchAttemptSource =
       kind: "operation";
       environment: EnvironmentRow;
       beforeAppendInTransaction?: SendThreadMessageTransactionPreflight;
-      historyReplacement?: {
-        forkSourceProviderThreadId: string | null;
-        onCommandSettled?: () => void | Promise<void>;
-      };
+      historyReplacement?: ThreadHistoryReplacement;
     };
 
 export interface DispatchAttemptArgs {

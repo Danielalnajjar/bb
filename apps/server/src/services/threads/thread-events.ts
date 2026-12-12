@@ -7,6 +7,7 @@ import {
   getLastStoredProviderThreadId,
   getLatestProviderSwitchSequence,
   getLastStoredTurnRequestEvent,
+  listStoredClientTurnRequestRowsByKeys,
   getStoredProviderSession,
   getStoredTurnRequestEventForTurn,
   getThread,
@@ -17,6 +18,7 @@ import {
   type StoredTurnRequestEventRow,
 } from "@bb/db";
 import {
+  QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX,
   CLIENT_TURN_REQUEST_ID_ALPHABET,
   CLIENT_TURN_REQUEST_ID_SUFFIX_LENGTH,
   encodeClientTurnRequestIdAlphabetIndexes,
@@ -50,6 +52,7 @@ import type {
   ThreadChangeMetadata,
   Thread,
 } from "@bb/domain";
+import type { RetryStart } from "./thread-startup-store.js";
 import { ApiError, TurnStartGuardError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
 import { parseStoredEventPayload } from "./thread-data.js";
@@ -66,11 +69,13 @@ interface ThreadEventTransactionDeps {
 }
 
 export interface TurnRequestRetryMarker {
+  start?: RetryStart;
   requestId: ClientTurnRequestId;
   attempt: number;
 }
 
 interface ClientTurnRequestedEventArgs {
+  retryStart?: RetryStart;
   retryOf?: TurnRequestRetryMarker;
   environmentId: string | null;
   execution: ResolvedThreadExecutionOptions;
@@ -183,7 +188,10 @@ function buildClientTurnBaseEventData(
     initiator: args.initiator,
     request: {
       method: args.requestMethod,
-      params: {},
+      params:
+        args.type === "client/turn/requested" && args.retryStart
+          ? { retryStart: args.retryStart }
+          : {},
     },
   };
 }
@@ -552,6 +560,7 @@ export function appendPreparedClientTurnRequestedEventWithNotificationInTransact
   const supersededRetries = supersedeQueuedRetriesInTransaction(db, {
     threadId: args.threadId,
     retryOfTurnRequestId: args.retryOf?.requestId ?? null,
+    preserveWaitHolder: `${QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX}crew`,
   });
   const notificationChanges = buildAppendThreadEventNotificationChanges(
     result.readStateUpdate,
@@ -569,6 +578,17 @@ export function appendPreparedClientTurnRequestedEventWithNotificationInTransact
       eventType: args.type,
     }),
   };
+}
+
+export function storedRequestById(
+  db: DbQueryConnection,
+  threadId: string,
+  requestId: ClientTurnRequestId,
+) {
+  const [row] = listStoredClientTurnRequestRowsByKeys(db, {
+    keys: [{ threadId, requestId, acceptedSequence: Number.MAX_SAFE_INTEGER }],
+  });
+  return row ? parseStoredTurnRequestEvent(row) : null;
 }
 
 export function parseStoredTurnRequestEvent(

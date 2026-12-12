@@ -1,6 +1,5 @@
 import {
   getActiveStoredTurnId,
-  listStoredClientTurnRequestRowsByKeys,
   createQueuedThreadMessageInTransaction,
   moveQueuedThreadMessageToFrontInTransaction,
   getEnvironment,
@@ -33,13 +32,12 @@ import {
   appendSystemErrorEventInTransaction,
   appendThreadEventInTransaction,
   getLastProviderThreadId,
-  parseStoredTurnRequestEvent,
+  storedRequestById,
 } from "../thread-events.js";
 import { retryChain } from "../turn-failed.js";
-import { isProviderSwitchHistory } from "../provider-switch-history.js";
+import { unacceptedRetryInput } from "../retry-input.js";
 import {
-  readThreadStartupContextOfKind,
-  persistedThreadProvisionContextSchema,
+  retryStartSchema,
   getThreadProvisionContextFromRow,
 } from "../thread-startup-store.js";
 import { settleDanglingBackgroundTasksForStoppedThreadInTransaction } from "../background-task-reconciliation.js";
@@ -147,33 +145,17 @@ function requeueHeldRequest(
   id: string,
   reason: string,
 ): void {
-  const [row] = listStoredClientTurnRequestRowsByKeys(deps.db, {
-    keys: [
-      {
-        threadId,
-        requestId: clientTurnRequestIdSchema.parse(id),
-        acceptedSequence: Number.MAX_SAFE_INTEGER,
-      },
-    ],
-  });
-  if (!row) throw new Error("Held provider request not found");
-  const request = parseStoredTurnRequestEvent(row);
+  const request = storedRequestById(
+    deps.db,
+    threadId,
+    clientTurnRequestIdSchema.parse(id),
+  );
+  if (!request) throw new Error("Held provider request not found");
   const chain = retryChain(request);
-  const startup =
-    request.target.kind === "thread-start"
-      ? readThreadStartupContextOfKind(
-          deps.db,
-          threadId,
-          "dispatched",
-          persistedThreadProvisionContextSchema,
-        )?.request
-      : null;
-  const input = startup?.clientRequestId === id ? startup.input : request.input;
-  const offset =
-    isProviderSwitchHistory(input[0]) &&
-    request.requestId === chain.originalRequestId
-      ? 1
-      : 0;
+  const start = retryStartSchema
+    .optional()
+    .parse(request.request.params.retryStart);
+  const input = start?.providerInput ?? request.input;
   const { model, reasoningLevel, serviceTier, permissionMode } =
     request.execution;
   const queued = createQueuedThreadMessageInTransaction(deps.db, {
@@ -182,10 +164,7 @@ function requeueHeldRequest(
     reasoningLevel,
     serviceTier,
     permissionMode: permissionModeSchema.parse(permissionMode),
-    content: input.slice(offset).map((block) => ({
-      ...block,
-      visibility: "agent-only",
-    })),
+    content: unacceptedRetryInput({ input }).input,
     senderUserId: request.senderUserId ?? null,
     originPluginId: request.originPluginId ?? null,
     systemNotice: request.systemMessageKind

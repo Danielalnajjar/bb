@@ -916,22 +916,38 @@ describe("dispatchCommand", () => {
       target: { mode: "start" },
     };
 
-    const result = await dispatchCommand(command, {
-      dataDir: "/tmp/bb-data",
-      logger: silentLogger,
-      eventSink: {
-        emit: vi.fn(),
-        flush: vi.fn(async () => undefined),
-      },
-      fetchProjectAttachment: async () => {
-        throw new Error("Unexpected project attachment fetch");
-      },
-      fetchPluginHostArtifact: fetchDispatchTestArtifact,
-      ...unexpectedProviderMaintenance,
-      runtimeManager: manager,
-      threadStorageRootPath: "/tmp/bb-thread-storage",
-    });
+    const submit = () =>
+      dispatchCommand(command, {
+        dataDir: "/tmp/bb-data",
+        logger: silentLogger,
+        eventSink: {
+          emit: vi.fn(),
+          flush: vi.fn(async () => undefined),
+        },
+        fetchProjectAttachment: async () => {
+          throw new Error("Unexpected project attachment fetch");
+        },
+        fetchPluginHostArtifact: fetchDispatchTestArtifact,
+        ...unexpectedProviderMaintenance,
+        runtimeManager: manager,
+        threadStorageRootPath: "/tmp/bb-thread-storage",
+      });
 
+    oldRuntime.setActiveTurn("thread-1", "turn-old");
+    command.options.model = "gemini-fixture";
+    await expect(submit()).rejects.toMatchObject({
+      code: "provider_admission_held",
+    });
+    expect(oldRuntime.stopThread).not.toHaveBeenCalled();
+    expect(newRuntime.resumeThread).not.toHaveBeenCalled();
+    oldRuntime.setIdle("thread-1");
+    vi.mocked(oldRuntime.getLiveThreadIds).mockReturnValueOnce(["thread-1"]);
+    await expect(submit()).rejects.toMatchObject({
+      code: "provider_admission_held",
+    });
+    expect(oldRuntime.stopThread).not.toHaveBeenCalled();
+    command.options.model = "gpt-5";
+    const result = await submit();
     expect(result).toEqual({ trace: { spans: [] } });
     expect(oldRuntime.stopThread).toHaveBeenCalledWith({
       threadId: "thread-1",

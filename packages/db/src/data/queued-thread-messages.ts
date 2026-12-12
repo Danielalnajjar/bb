@@ -1323,7 +1323,11 @@ function hasAcceptedQueuedRetryInput(
 
 export function supersedeQueuedRetriesInTransaction(
   tx: DbTransaction,
-  args: { threadId: string; retryOfTurnRequestId: string | null },
+  args: {
+    threadId: string;
+    retryOfTurnRequestId: string | null;
+    preserveWaitHolder?: QueuedMessageWaitHolder;
+  },
 ): number {
   const overtaken = tx
     .select()
@@ -1333,6 +1337,12 @@ export function supersedeQueuedRetriesInTransaction(
         eq(queuedThreadMessages.threadId, args.threadId),
         eq(queuedThreadMessages.payloadKind, "retry"),
         notSupersededQueuedThreadMessage(),
+        args.preserveWaitHolder
+          ? or(
+              isNull(queuedThreadMessages.waitHolder),
+              ne(queuedThreadMessages.waitHolder, args.preserveWaitHolder),
+            )
+          : undefined,
         ...(args.retryOfTurnRequestId === null
           ? []
           : [

@@ -61,6 +61,7 @@ export {
   HOST_DAEMON_PROTOCOL_VERSION,
   hostDaemonSupportsDesktopBrokerProof,
   hostDaemonSupportsEnvironmentCleanupInspection,
+  hostDaemonSupportsProviderAdmission,
   isCompatibleHostDaemonProtocolVersion,
 } from "./protocol.js";
 

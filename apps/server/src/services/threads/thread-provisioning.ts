@@ -2,6 +2,7 @@ import {
   getLatestThreadSequence,
   getNonDestroyedHostByLaunchKey,
 } from "@bb/db";
+import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import { sweepProviderMachine } from "../machines/provider-orchestration.js";
 import { cancelProviderEnvironmentCreation } from "../environments/environment-engine.js";
 import {
@@ -317,6 +318,17 @@ export function requestThreadProvision(
       type: "client/turn/requested",
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
       input: args.input,
+      ...(args.fork &&
+      requiresProviderAdmission(args.thread.providerId, args.execution.model)
+        ? {
+            retryStart: {
+              fork: args.fork,
+              ...(args.providerInput
+                ? { providerInput: args.providerInput }
+                : {}),
+            },
+          }
+        : {}),
       execution: args.execution,
       initiator,
       originPluginId: args.originPluginId,

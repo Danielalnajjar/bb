@@ -5,6 +5,8 @@ import { flattenPromptInputGroups } from "@bb/domain";
 import { killProcessesWithCwdUnder } from "@bb/process-utils";
 import {
   COMPETING_TURN_ERROR_CODE,
+  PROVIDER_HELD_CODE,
+  requiresProviderAdmission,
   STALE_TURN_ERROR_CODE,
   STEER_UNCONFIRMED_ERROR_CODE,
   TURN_START_UNCONFIRMED_ERROR_CODE,
@@ -355,24 +357,23 @@ export async function ensureThreadRuntime(
   });
   markTurnSubmitTraceSpan("skills.staged");
 
+  const guarded =
+    command.type === "turn.submit" &&
+    requiresProviderAdmission(resumeContext.providerId, command.options.model);
   const released =
     await options.runtimeManager.releaseThreadFromOtherEnvironments({
-      activeTurn: command.type === "turn.submit" ? "interrupt" : "keep",
-      ...(command.type === "turn.submit"
-        ? {
-            submission: {
-              providerId: resumeContext.providerId,
-              model: command.options.model,
-            },
-          }
-        : {}),
+      activeTurn: guarded
+        ? "keep-live"
+        : command.type === "turn.submit"
+          ? "interrupt"
+          : "keep",
       environmentId: command.environmentId,
       threadId: command.threadId,
     });
   const [busyEnvironmentId] = released.activeTurnEnvironmentIds;
   if (busyEnvironmentId !== undefined) {
     throw new ExpectedCommandDispatchError(
-      "thread_busy_in_other_environment",
+      guarded ? PROVIDER_HELD_CODE : "thread_busy_in_other_environment",
       `Thread ${command.threadId} still runs a turn in environment ${busyEnvironmentId}`,
     );
   }

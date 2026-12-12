@@ -1,5 +1,8 @@
+import { unacceptedRetryInput } from "./retry-input.js";
+import { isDeepStrictEqual } from "node:util";
 import {
   isAppUpdateSendHoldSet,
+  listStoredTurnRejectedRowsByClientRequestIds,
   claimNextQueuedThreadMessageGroup,
   claimQueuedThreadMessageGroup,
   createQueuedThreadMessageInTransaction,
@@ -41,7 +44,12 @@ import type {
   LoggedPendingInteractionWorkSessionDeps,
 } from "../../types.js";
 import { providerHold, PROVIDER_RECHECK_MS } from "./provider-admission.js";
-import { requiresProviderAdmission } from "@bb/host-daemon-contract";
+import { retryStartSchema } from "./thread-startup-store.js";
+import { parseStoredEvent } from "./thread-data.js";
+import {
+  PROVIDER_HELD_CODE,
+  requiresProviderAdmission,
+} from "@bb/host-daemon-contract";
 import { ApiError } from "../../errors.js";
 import { isCommandTimeoutError } from "../lib/error-log-fields.js";
 import {
@@ -53,6 +61,7 @@ import {
 import { buildExecutionOptions } from "./thread-commands.js";
 import {
   getActiveTurnId,
+  storedRequestById,
   isActiveTurnMainRunIdle,
   isManualCompactionActive,
 } from "./thread-events.js";
@@ -479,9 +488,52 @@ async function sendClaimedQueuedMessageForThread(
 ): Promise<ThreadQueuedMessage> {
   const queuedMessages = args.queuedMessages.map(toThreadQueuedMessage);
   const queuedMessage = queuedMessages[0]!;
-  const inputGroups = queuedMessages
-    .map((queuedMessage) => queuedMessage.content)
-    .filter((group) => group.length > 0);
+  const original =
+    queuedMessage.payload.kind === "retry" &&
+    requiresProviderAdmission(args.thread.providerId, queuedMessage.model)
+      ? storedRequestById(
+          deps.db,
+          args.thread.id,
+          queuedMessage.payload.retryOfTurnRequestId,
+        )
+      : null;
+  const savedStart = retryStartSchema
+    .optional()
+    .parse(original?.request.params.retryStart);
+  const retry =
+    original && (original.inputGroups || savedStart)
+      ? unacceptedRetryInput({
+          ...original,
+          input: savedStart?.providerInput ?? original.input,
+        })
+      : null;
+  const matchesOriginal =
+    queuedMessages.length === 1 &&
+    retry !== null &&
+    isDeepStrictEqual(retry.input, queuedMessage.content);
+  const inputGroups =
+    matchesOriginal && retry.inputGroups
+      ? retry.inputGroups
+      : queuedMessages
+          .map((row) => row.content)
+          .filter((group) => group.length > 0);
+  const start =
+    savedStart &&
+    matchesOriginal &&
+    original &&
+    listStoredTurnRejectedRowsByClientRequestIds(deps.db, {
+      threadId: args.thread.id,
+      clientRequestIds: [original.requestId],
+      afterSequence: 0,
+    }).some((row) => {
+      const event = parseStoredEvent(row);
+      return (
+        event.type === "client/turn/rejected" &&
+        event.reason === PROVIDER_HELD_CODE
+      );
+    })
+      ? savedStart
+      : undefined;
   const input = flattenPromptInputGroups(inputGroups);
   const lead = args.queuedMessages[0]!;
   const mode =
@@ -495,7 +547,7 @@ async function sendClaimedQueuedMessageForThread(
   const outcome = await attemptDispatch(deps, {
     thread: args.thread,
     payload: {
-      ...(systemNotice === null
+      ...(systemNotice === null || original !== null
         ? sendQueuedMessagePayload(
             { ...queuedMessage, content: input },
             mode,
@@ -522,6 +574,7 @@ async function sendClaimedQueuedMessageForThread(
           retryOf: {
             requestId: queuedMessage.payload.retryOfTurnRequestId,
             attempt: queuedMessage.payload.attempt,
+            ...(start ? { start } : {}),
           },
         }
       : {}),

@@ -99,6 +99,12 @@ export async function providerHold(
     )
       return PROVIDER_ADMISSION_UNAVAILABLE;
     const { originCrewIds, crewOrigin } = carriedAttribution(db, threadId);
+    if (
+      originCrewIds.length > 0 &&
+      originCrewIds.length !== origins(db, threadId)?.length
+    ) {
+      saveAttribution(db, threadId, originCrewIds);
+    }
     const method = "providerEligibility";
     const lookup = service.getRpcHandler("crew", method);
     if (lookup.outcome === "unknown-plugin" && !crewOrigin) return null;
@@ -125,7 +131,11 @@ export async function providerHold(
     if (!result.ok || !result.value.ok) throw new Error("Crew RPC failed");
     const decision = eligibility.parse(result.value.result);
     const active = service.getRpcHandler("crew", method);
-    if (active.outcome !== "found" || active.owner !== lookup.owner)
+    if (
+      active.outcome !== "found" ||
+      active.owner !== lookup.owner ||
+      active.value !== lookup.value
+    )
       throw new Error("Crew changed during admission");
     const current = origins(db, threadId);
     const union = new Set([
@@ -142,6 +152,15 @@ export async function providerHold(
       saveAttribution(db, threadId, null);
     }
     if ([...union].some((id) => !decision.crewIds.includes(id)))
+      return PROVIDER_ADMISSION_UNAVAILABLE;
+    const latest = getThread(db, threadId);
+    if (
+      !latest ||
+      latest.deletedAt !== null ||
+      latest.providerId !== providerId ||
+      latest.lifecycleOwnerThreadId !== thread.lifecycleOwnerThreadId ||
+      latest.parentThreadId !== thread.parentThreadId
+    )
       return PROVIDER_ADMISSION_UNAVAILABLE;
     if (decision.allowed) return null;
     return sliceUtf16Head(

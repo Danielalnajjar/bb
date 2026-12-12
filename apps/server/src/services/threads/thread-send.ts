@@ -1,3 +1,7 @@
+import type {
+  ThreadForkDescriptor,
+  RetryStart,
+} from "./thread-startup-store.js";
 import { getEnvironment, getThread } from "@bb/db";
 import type { DbConnection, DbTransaction, EnvironmentRow } from "@bb/db";
 import type {
@@ -96,14 +100,17 @@ type SendThreadMessagePayload = SendMessageRequest & {
   inputGroups?: PromptInput[][];
 };
 
+export interface ThreadHistoryReplacement {
+  forkSourceProviderThreadId: string | null;
+  retryFork?: ThreadForkDescriptor | null;
+  onCommandSettled?: () => void | Promise<void>;
+}
+
 interface SendThreadMessageArgs {
   beforeAppendInTransaction?: SendThreadMessageTransactionPreflight;
   retryOf?: TurnRequestRetryMarker;
   environment: EnvironmentRow;
-  historyReplacement?: {
-    forkSourceProviderThreadId: string | null;
-    onCommandSettled?: () => void | Promise<void>;
-  };
+  historyReplacement?: ThreadHistoryReplacement;
   originPluginId: string | null;
   payload: SendThreadMessagePayload;
   senderUserId: string | null;
@@ -151,6 +158,7 @@ interface SendThreadMessageQueueRequest {
 }
 
 interface AppendAndQueueSendThreadMessageArgs {
+  retryStart?: RetryStart;
   retryOf?: TurnRequestRetryMarker;
   beforeAppendInTransaction?: SendThreadMessageTransactionPreflight;
   db: DbConnection;
@@ -400,6 +408,7 @@ export function countMessageSent(
 }
 
 export function appendAndQueueSendThreadMessageInTransaction({
+  retryStart,
   retryOf,
   beforeAppendInTransaction,
   db,
@@ -430,6 +439,7 @@ export function appendAndQueueSendThreadMessageInTransaction({
             environmentId,
             type: "client/turn/requested",
             ...(retryOf !== undefined ? { retryOf } : {}),
+            ...(retryStart ? { retryStart } : {}),
             input,
             ...(inputGroups !== undefined ? { inputGroups } : {}),
             execution,
@@ -722,30 +732,37 @@ async function sendThreadMessageWithoutContextClear(
       providerId: thread.providerId,
       syncGeneratedTitle: false,
     };
-    const command = args.historyReplacement
-      ? {
-          command: await buildThreadStartCommand(deps, {
+    const replacement = args.historyReplacement;
+    const retryStart = args.retryOf?.start;
+    const command =
+      replacement || retryStart
+        ? {
+            command: await buildThreadStartCommand(deps, {
+              ...commandArgs,
+              fork: retryStart
+                ? retryStart.fork
+                : replacement?.forkSourceProviderThreadId
+                  ? {
+                      sourceProviderThreadId:
+                        replacement.forkSourceProviderThreadId,
+                    }
+                  : null,
+            }),
+            mode: "thread.start" as const,
+          }
+        : await prepareReadyThreadTurnCommand(deps, {
             ...commandArgs,
-            fork:
-              args.historyReplacement.forkSourceProviderThreadId === null
-                ? null
-                : {
-                    sourceProviderThreadId:
-                      args.historyReplacement.forkSourceProviderThreadId,
-                  },
-          }),
-          mode: "thread.start" as const,
-        }
-      : await prepareReadyThreadTurnCommand(deps, {
-          ...commandArgs,
-          joinRunningTurn:
-            payload.mode !== "start" &&
-            args.retryOf === undefined &&
-            !hasCommandMention(input)
-              ? { interrupt }
-              : null,
-        });
+            joinRunningTurn:
+              payload.mode !== "start" &&
+              args.retryOf === undefined &&
+              !hasCommandMention(input)
+                ? { interrupt }
+                : null,
+          });
     const queuedRequest = appendAndQueueSendThreadMessageInTransaction({
+      ...(replacement?.retryFork !== undefined
+        ? { retryStart: { fork: replacement.retryFork } }
+        : {}),
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
       beforeAppendInTransaction: ({ tx }) => {
         beforeAppendInTransaction({ tx });

@@ -40,6 +40,12 @@ export const threadForkDescriptorSchema = z.object({
   sourceProviderCheckpointId: z.string().min(1).optional(),
 });
 
+export const retryStartSchema = z.object({
+  fork: threadForkDescriptorSchema.nullable(),
+  providerInput: z.array(promptInputSchema).optional(),
+});
+export type RetryStart = z.infer<typeof retryStartSchema>;
+
 export const threadProvisionCommonPayloadSchema = z.object({
   clientRequestId: clientTurnRequestIdSchema,
   environmentIntent: threadProvisionEnvironmentIntentSchema,

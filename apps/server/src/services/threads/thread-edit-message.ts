@@ -37,6 +37,11 @@ import type {
   HostDaemonCommandResult,
 } from "@bb/host-daemon-contract";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
+import {
+  requiresProviderAdmission,
+  PROVIDER_HELD_CODE,
+} from "@bb/host-daemon-contract";
+import { providerHold } from "./provider-admission.js";
 import { ApiError } from "../../errors.js";
 import {
   appendThreadEventInTransaction,
@@ -476,6 +481,22 @@ export async function editThreadMessage(
     initialThread,
     args.payload.expectedRequestSequence,
   );
+  const execution = await buildExecutionOptions(deps, args.payload, {
+    threadId: initialThread.id,
+  });
+  const guarded = requiresProviderAdmission(
+    initialThread.providerId,
+    execution.model,
+  );
+  if (guarded) {
+    const hold = await providerHold(
+      deps.db,
+      initialThread.id,
+      initialThread.providerId,
+      execution.model,
+    );
+    if (hold !== null) throw new ApiError(409, PROVIDER_HELD_CODE, hold);
+  }
   let editableThread = await stopThreadBeforeMessageEdit(deps, {
     environment: args.environment,
     threadId: initialThread.id,
@@ -504,9 +525,6 @@ export async function editThreadMessage(
   const readyEnvironment = requireReadyThreadEnvironment(args.environment);
   await ensureHostSessionReadyForWork(deps, {
     hostId: readyEnvironment.hostId,
-  });
-  const execution = await buildExecutionOptions(deps, args.payload, {
-    threadId: editableThread.id,
   });
 
   let stagedProviderThreadId: string | null = null;
@@ -654,6 +672,19 @@ export async function editThreadMessage(
         },
         historyReplacement: {
           forkSourceProviderThreadId: stagedProviderThreadId,
+          ...(guarded
+            ? {
+                retryFork:
+                  target.sourceProviderThreadId &&
+                  target.precedingProviderCheckpoint
+                    ? {
+                        sourceProviderThreadId: target.sourceProviderThreadId,
+                        sourceProviderCheckpointId:
+                          target.precedingProviderCheckpoint,
+                      }
+                    : null,
+              }
+            : {}),
           ...(discardStagedRewind !== undefined
             ? { onCommandSettled: discardStagedRewind }
             : {}),

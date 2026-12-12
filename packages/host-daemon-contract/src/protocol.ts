@@ -6,6 +6,7 @@ export const HOST_DAEMON_ENVIRONMENT_CLEANUP_INSPECTION_PROTOCOL_VERSION =
   249 as const;
 
 export const HOST_DAEMON_COMPATIBLE_PROTOCOL_VERSIONS: readonly number[] = [
+  297,
   HOST_DAEMON_PROTOCOL_VERSION,
 ];
 
@@ -13,6 +14,12 @@ export function isCompatibleHostDaemonProtocolVersion(
   protocolVersion: number,
 ): boolean {
   return HOST_DAEMON_COMPATIBLE_PROTOCOL_VERSIONS.includes(protocolVersion);
+}
+
+export function hostDaemonSupportsProviderAdmission(
+  protocolVersion: number,
+): boolean {
+  return protocolVersion >= 298;
 }
 
 export function hostDaemonSupportsDesktopBrokerProof(

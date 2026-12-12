@@ -1,3 +1,7 @@
+import { acceptThreadSendRequest } from "../../src/services/threads/thread-send-request.js";
+import { moveThreadStatus } from "../helpers/thread-status.js";
+import { installCrew } from "../helpers/crew-eligibility.js";
+import { runQueuedMessageDispatch } from "../../src/services/threads/queued-message-dispatch.js";
 import {
   claimQueuedThreadMessageGroup,
   createQueuedThreadMessage,
@@ -826,6 +830,87 @@ describe("editThreadMessage", () => {
     });
   });
 
+  it("reoffers a held edit from the durable checkpoint, not the discarded staging lease", async () => {
+    await withTestHarness(async (harness) => {
+      const { environment, thread } = seedEditableThread(harness);
+      let paused = false;
+      await installCrew(harness, () => ({
+        crewIds: ["crew"],
+        allowed: !paused,
+        reason: paused ? "Held after staging" : null,
+      }));
+      const edit = editThreadMessage(harness.deps, {
+        senderUserId: null,
+        environment,
+        thread,
+        payload: {
+          operationId: "held-edit",
+          expectedRequestSequence: 7,
+          input: [{ type: "text", text: "Changed", mentions: [] }],
+          model: "gemini-fixture",
+        },
+      });
+      const rewind = await waitForQueuedCommand(
+        harness,
+        (row) => row.command.type === "thread.rewind.prepare",
+      );
+      paused = true;
+      await reportQueuedCommandSuccess(harness, rewind, {
+        providerThreadId: "transient-lease",
+      });
+      await edit;
+      const discard = await waitForQueuedCommand(
+        harness,
+        (row) => row.command.type === "thread.rewind.discard",
+      );
+      await reportQueuedCommandSuccess(harness, discard, {});
+      expect(
+        listQueuedThreadCommands(harness, "thread.start", thread.id),
+      ).toEqual([]);
+      expect(listQueuedThreadMessages(harness.db, thread.id)).toHaveLength(1);
+      await acceptThreadSendRequest(harness.deps, {
+        thread: getThread(harness.db, thread.id)!,
+        senderUserId: null,
+        payload: {
+          model: "gpt-5",
+          mode: "auto",
+          input: [{ type: "text", text: "Unrelated", mentions: [] }],
+        },
+      });
+      const unrelated = await waitForQueuedCommand(
+        harness,
+        (row) => row.command.type === "turn.submit",
+      );
+      await reportQueuedCommandSuccess(harness, unrelated, {
+        trace: { spans: [] },
+      });
+      expect(
+        moveThreadStatus(harness.deps, {
+          threadId: thread.id,
+          move: "run.succeeded",
+        }).applied,
+      ).toBe(true);
+      paused = false;
+      await runQueuedMessageDispatch(harness.deps, { kind: "plugin-recheck" });
+      await vi.waitFor(() =>
+        expect(
+          listQueuedThreadCommands(harness, "thread.start", thread.id),
+        ).toMatchObject([
+          {
+            fork: {
+              sourceProviderThreadId: "provider-original",
+              sourceProviderCheckpointId: "checkpoint-first",
+            },
+            input: [{ text: "Changed" }],
+          },
+        ]),
+      );
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toEqual([]);
+    });
+  });
+
   it("keeps an edit refused as a competing turn out of the running turn", async () => {
     await withTestHarness(async (harness) => {
       const { environment, thread } = seedEditableThread(harness);
@@ -1521,6 +1606,28 @@ describe("editThreadMessage", () => {
         turnId: "turn-running",
       });
 
+      await installCrew(harness, () => ({
+        allowed: false,
+        crewIds: ["crew"],
+        reason: "Paused",
+      }));
+      await expect(
+        editThreadMessage(harness.deps, {
+          senderUserId: null,
+          environment,
+          thread,
+          payload: {
+            operationId: "held-edit",
+            expectedRequestSequence: 12,
+            model: "gemini-fixture",
+            input: [{ type: "text", text: "Replacement", mentions: [] }],
+          },
+        }),
+      ).rejects.toMatchObject({ body: { code: "provider_admission_held" } });
+      expect(
+        listQueuedThreadCommands(harness, "thread.stop", thread.id),
+      ).toEqual([]);
+      expect(getThread(harness.db, thread.id)?.status).toBe("active");
       const editPromise = editThreadMessage(harness.deps, {
         senderUserId: null,
         environment,

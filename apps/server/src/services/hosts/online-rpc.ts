@@ -13,7 +13,7 @@ import {
   hostDaemonSupportsEnvironmentCleanupInspection,
   requiresProviderAdmission,
   PROVIDER_HELD_CODE,
-  isCompatibleHostDaemonProtocolVersion,
+  hostDaemonSupportsProviderAdmission,
   type HostDaemonOnlineRpcResponseMessage,
   type HostDaemonOnlineRpcResultForCommand,
   type HostDaemonRetryableOnlineRpcCommand,
@@ -404,11 +404,16 @@ async function requestHostOnlineRpcResponse(
   args: CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
 ): Promise<HostDaemonOnlineRpcResponseMessage> {
   const { command, hostId } = args;
-  if (command.type === "thread.start" || command.type === "turn.submit") {
+  if (
+    command.type === "thread.start" ||
+    command.type === "turn.submit" ||
+    command.type === "thread.rewind.prepare" ||
+    command.type === "thread.goal.clear"
+  ) {
     const providerId =
-      command.type === "thread.start"
-        ? command.providerId
-        : command.resumeContext.providerId;
+      command.type === "turn.submit" || command.type === "thread.goal.clear"
+        ? command.resumeContext.providerId
+        : command.providerId;
     if (requiresProviderAdmission(providerId, command.options.model)) {
       const reason = await providerHold(
         deps.db,
@@ -421,7 +426,7 @@ async function requestHostOnlineRpcResponse(
       const session = sessionId ? getSessionById(deps.db, { sessionId }) : null;
       if (
         !session ||
-        !isCompatibleHostDaemonProtocolVersion(session.protocolVersion)
+        !hostDaemonSupportsProviderAdmission(session.protocolVersion)
       ) {
         throw new ApiError(
           409,

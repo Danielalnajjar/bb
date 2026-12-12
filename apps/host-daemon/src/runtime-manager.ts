@@ -205,12 +205,7 @@ export interface RuntimeManagerReapIdleProviderSessionsResult {
   reapedSessions: RuntimeManagerReapedIdleProviderSession[];
 }
 
-interface ReleaseThreadArgs {
-  activeTurn: "interrupt" | "keep";
-  environmentId: string;
-  threadId: string;
-  submission?: { providerId: string; model: string };
-}
+type ReleaseThreadActiveTurnPolicy = "interrupt" | "keep" | "keep-live";
 
 interface ReleaseThreadFromOtherEnvironmentsResult {
   activeTurnEnvironmentIds: string[];
@@ -406,9 +401,11 @@ export class RuntimeManager {
     return runInSerialLane(this.threadControlTails, threadId, work);
   }
 
-  async releaseThreadFromOtherEnvironments(
-    args: ReleaseThreadArgs,
-  ): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
+  async releaseThreadFromOtherEnvironments(args: {
+    activeTurn: ReleaseThreadActiveTurnPolicy;
+    environmentId: string;
+    threadId: string;
+  }): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
     await this.waitForThreadCommandsInOtherEnvironments(args);
     return this.enqueueThreadControl(args.threadId, () =>
       this.releaseThreadFromOtherEnvironmentsOnce(args),
@@ -434,9 +431,11 @@ export class RuntimeManager {
     }
   }
 
-  private async releaseThreadFromOtherEnvironmentsOnce(
-    args: ReleaseThreadArgs,
-  ): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
+  private async releaseThreadFromOtherEnvironmentsOnce(args: {
+    activeTurn: ReleaseThreadActiveTurnPolicy;
+    environmentId: string;
+    threadId: string;
+  }): Promise<ReleaseThreadFromOtherEnvironmentsResult> {
     const staleEntries = [...this.entries.values()].filter(
       (entry) =>
         entry.environmentId !== args.environmentId &&
@@ -445,19 +444,15 @@ export class RuntimeManager {
     const keptEntries =
       args.activeTurn === "interrupt"
         ? []
-        : staleEntries.filter(
-            (entry) => entry.runtime.getActiveTurnId(args.threadId) !== null,
+        : staleEntries.filter((entry) =>
+            args.activeTurn === "keep-live"
+              ? entry.runtime.getLiveThreadIds().includes(args.threadId)
+              : entry.runtime.getActiveTurnId(args.threadId) !== null,
           );
     const releasedEntries = staleEntries.filter(
       (entry) => !keptEntries.includes(entry),
     );
 
-    if (releasedEntries.length && args.submission) {
-      await this.options.beforeProviderRequest?.({
-        threadId: args.threadId,
-        ...args.submission,
-      });
-    }
     const stopResults = await Promise.all(
       releasedEntries.map((entry) =>
         entry.runtime.stopThread({ threadId: args.threadId }),

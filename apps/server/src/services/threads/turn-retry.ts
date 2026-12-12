@@ -22,7 +22,7 @@ import type {
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { emitPluginMessageQueued } from "../plugins/plugin-thread-events.js";
-import { isProviderSwitchHistory } from "./provider-switch-history.js";
+import { unacceptedRetryInput } from "./retry-input.js";
 import { attemptDispatch } from "./dispatch-attempt.js";
 import { toThreadQueuedMessage } from "./thread-queued-messages.js";
 import {
@@ -148,22 +148,7 @@ function retryInput(
       ],
     };
   }
-  const agentOnly = (block: PromptInput): PromptInput => ({
-    ...block,
-    visibility: "agent-only",
-  });
-  const { input, inputGroups: groups } = args.failed.request;
-  const offset = isProviderSwitchHistory(input[0]) ? 1 : 0;
-  return {
-    input: input.slice(offset).map(agentOnly),
-    ...(groups === undefined
-      ? {}
-      : {
-          inputGroups: groups.map((group, index) =>
-            group.slice(index === 0 ? offset : 0).map(agentOnly),
-          ),
-        }),
-  };
+  return unacceptedRetryInput(args.failed.request);
 }
 
 function retryExecution(failed: FailedTurnRecord): {
