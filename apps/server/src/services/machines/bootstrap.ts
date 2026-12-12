@@ -1,8 +1,7 @@
 import type { MachineBootstrapApi } from "@get-bb/plugin-sdk";
 import type { PluginMachineProviderProgress } from "@get-bb/plugin-sdk/machine-provider";
 import type { EnrollmentBootstrap, MachineEnrollments } from "./enrollments.js";
-import { readFile } from "node:fs/promises";
-import { INSTALL_MACHINE_SCRIPT_PATH } from "../../install-machine-asset.js";
+import { readMachineInstaller } from "../../install-machine-asset.js";
 
 const installerScript = `
 set -eu
@@ -29,7 +28,7 @@ function installerCommand(bootstrap: EnrollmentBootstrap) {
   };
 }
 
-const installerSource = readFile(INSTALL_MACHINE_SCRIPT_PATH, "utf8");
+const installerSource = readMachineInstaller();
 
 function createOutputReporter(report: PluginMachineProviderProgress) {
   let pending = "";

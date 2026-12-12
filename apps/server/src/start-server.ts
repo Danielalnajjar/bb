@@ -10,11 +10,11 @@ import {
 } from "./services/system/app-update-send-hold.js";
 import { createDesktopUpdateChannel } from "./services/system/desktop-update-channel.js";
 import { serve } from "@hono/node-server";
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ServerConfig } from "@bb/config/server";
+import {
+  resolveStaticAppDirectory,
+  type ServerConfig,
+} from "@bb/config/server";
 import { isLoopbackHostname } from "@bb/config/loopback";
 import { toOptionalString } from "@bb/config/strings";
 import { createLogger } from "@bb/logger";
@@ -216,12 +216,10 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
   const lifecycleDedupers = createLifecycleDedupers();
   const appUrl = toOptionalString(serverConfig.BB_APP_URL);
 
-  const selfDir = dirname(fileURLToPath(import.meta.url));
-  const appDir = resolve(selfDir, "../../app");
-  const appDistDir = join(appDir, "dist");
   const isProduction = process.env.NODE_ENV === "production";
-  const staticDir =
-    isProduction && existsSync(appDistDir) ? appDistDir : undefined;
+  const staticDir = isProduction
+    ? resolveStaticAppDirectory(import.meta.url)
+    : undefined;
   const runtimeConfig: ServerRuntimeConfig = {
     appVersion: serverConfig.BB_APP_VERSION,
     builtinSkillsRootPath: resolveBuiltinSkillsRootPath(),

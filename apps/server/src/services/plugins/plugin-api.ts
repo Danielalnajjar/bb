@@ -18,9 +18,7 @@ import type { MachineEnrollments } from "../machines/enrollments.js";
 import { listServerAccessProviders } from "./plugin-server-access-registry.js";
 import { detachActivePluginToolCallForUserInput } from "./plugin-tool-calls.js";
 import { fillPluginPresentation } from "./plugin-presentation.js";
-import { pluginDirectory } from "./plugin-directory.js";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { preparePluginStorage } from "@bb/config/server";
 import Database from "better-sqlite3";
 import { CronExpressionParser } from "cron-parser";
 import {
@@ -175,17 +173,10 @@ export function isNeedsConfigurationError(error: unknown): error is Error {
   return error instanceof Error && error.name === "NeedsConfigurationError";
 }
 
-/**
- * The handler this plugin registered per hook, or null where it registered
- * none. A mapped type over the hook-name union rather than a loose map: a hook
- * added to the contract without an entry here fails to compile, which is what
- * keeps the registry and the contract from drifting.
- */
 export type PluginHookRecords = {
   [K in PluginHookName]: PluginHookHandler<K> | null;
 };
 
-/** Per-event handler lists recorded by `bb.events.on`; dropped with the handle. */
 type PluginThreadEventHandlers = {
   [E in PluginThreadEventName]: Array<PluginThreadEventHandler<E>>;
 };
@@ -274,22 +265,15 @@ type PluginSettingsListener = (
 export interface PluginApiHandle {
   api: BbPluginApi;
   disposeHooks: Array<() => void | Promise<void>>;
-  /** Handlers recorded by `bb.onInstall`; run once after a fresh install. */
   installHandlers: Array<() => void | Promise<void>>;
   settings: {
     descriptors: PluginSettingDescriptors;
     listeners: PluginSettingsListener[];
   };
   databaseHandles: Database.Database[];
-  /** Each experiment key the plugin read, with the value it was given. */
   experimentsRead: Map<string, boolean>;
   threadEventHandlers: PluginThreadEventHandlers;
-  /**
-   * Holds this plugin's events for a thread its own `threads.spawn` or
-   * `threads.fork` call may have created until that call has returned to it.
-   */
   threadEventGate: ThreadEventGate;
-  /** Hook handlers recorded by `bb.experimental_hooks.on`. */
   hooks: PluginHookRecords;
   environmentCompositions: Map<string, NormalizedPluginEnvironmentComposition>;
   environmentProviders: Map<string, NormalizedPluginEnvironmentProvider>;
@@ -298,7 +282,6 @@ export interface PluginApiHandle {
     string,
     import("@get-bb/plugin-sdk").ServerAccessProviderDeclaration
   >;
-  /** HTTP routes recorded by `bb.http.route`; dropped with the handle. */
   httpRoutes: PluginHttpRouteRecord[];
   websocketRoutes: PluginWebSocketRouteRecord[];
   rpcHandlers: Map<string, PluginRpcHandler>;
@@ -535,11 +518,6 @@ export function createPluginApi(options: {
   getAppUrl: () => string | null;
   tunnelMarker: { header: string; value: string } | null;
   getLoopbackBaseUrl: () => string | undefined;
-  /**
-   * This load's rpc caller token, attached to the plugin's
-   * `bb.sdk.plugins.callRpc` requests so handlers see it as the caller.
-   * Revoked when the handle is invalidated.
-   */
   rpcCaller: PluginRpcCallerCredential;
   invalidateRpc: (tags: readonly string[] | null) => void;
   whileRpcWatched?: (
@@ -553,18 +531,7 @@ export function createPluginApi(options: {
   isEnvironmentProviderIdTaken: (id: string) => string | undefined;
   isMachineProviderIdTaken: (id: string) => string | undefined;
   reportRegistrationProblem: (message: string) => void;
-  /**
-   * Schedules a re-attempt of every plugin-queued row
-   * (`bb.experimental_hooks.recheck`). Coalescing, pacing and the walk
-   * itself belong to the queue; this only asks for it.
-   */
   requestQueueDrain: () => void;
-  /**
-   * The names this plugin's manifest declares under
-   * `bb.branding.experimental_icons`: what a namespaced glyph
-   * (`"<pluginId>/<name>"`) in a tool presentation or a provider icon must
-   * name. Empty when the manifest declares none.
-   */
   declaredIconNames: ReadonlySet<string>;
   brandingIcon: string | undefined;
   requestInteraction: (
@@ -791,8 +758,7 @@ export function createPluginApi(options: {
         if (index !== -1) databaseHandles.splice(index, 1);
         void walCheckpointer?.detach(databaseHandle);
       }
-      const databasePath = pluginDirectory(dataDir, pluginId, "data.db");
-      mkdirSync(dirname(databasePath), { recursive: true });
+      const databasePath = preparePluginStorage(dataDir, pluginId, "data.db");
       const database = new Database(databasePath);
       database.pragma("auto_vacuum = INCREMENTAL");
       database.pragma("journal_mode = WAL");
@@ -808,9 +774,7 @@ export function createPluginApi(options: {
     },
     experimental_directory() {
       assertLive();
-      const directory = pluginDirectory(dataDir, pluginId, "files");
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      return directory;
+      return preparePluginStorage(dataDir, pluginId, "files");
     },
   };
 
@@ -1267,20 +1231,12 @@ export function createPluginApi(options: {
     on(hook, handler) {
       assertLive();
       if (hooks[hook] !== null) {
-        // Two handlers from one plugin for one hook would make the order
-        // within the plugin invisible. Say so at registration rather than
-        // silently keeping one.
         throw new Error(pluginHookAlreadyRegisteredMessage(hook));
       }
       storePluginHook(hooks, hook, handler);
     },
     async recheck(hook) {
       assertLive();
-      // `thread.delete_finalize` is asked again on every purge pass, so only
-      // `message.dispatch` has a re-attempt to schedule. Resolves on
-      // SCHEDULING. The walk runs on a later macrotask, and the caller is not
-      // the one it reports to — a failed re-attempt lands on the row it
-      // failed, like every other background drain.
       if (hook === "message.dispatch") requestQueueDrain();
     },
   };

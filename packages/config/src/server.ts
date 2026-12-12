@@ -1,4 +1,8 @@
 import type { FeatureFlags } from "@bb/domain";
+import { existsSync, mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AppInstallKind, AppSourceOrigin } from "./app-install.js";
 import type { AppSurface } from "./app-surface.js";
 import type { AppUpdateMode } from "./app-update.js";
@@ -78,6 +82,43 @@ type LoadServerConfigArgs = LoadCommonConfigArgs;
 
 export { parseServerBindHost };
 export type { ServerBindHost };
+
+export function resolveStaticAppDirectory(serverModuleUrl: string) {
+  const directory = fileURLToPath(new URL("../../app/dist", serverModuleUrl));
+  return existsSync(directory) ? directory : undefined;
+}
+
+export function resolveMachineInstallers(serverModuleUrl: string) {
+  const script = fileURLToPath(
+    new URL("./assets/install-machine.sh", serverModuleUrl),
+  );
+  return {
+    script,
+    windowsScript: fileURLToPath(
+      new URL("./assets/install-machine-windows.mjs", serverModuleUrl),
+    ),
+    readScript: () => readFile(script, "utf8"),
+  };
+}
+
+export function resolveServerPluginRoot(dataDir: string, pluginId: string) {
+  return join(dataDir, "plugins", pluginId);
+}
+
+export function preparePluginStorage(
+  dataDir: string,
+  pluginId: string,
+  part: "data.db" | "files",
+) {
+  const root = resolveServerPluginRoot(dataDir, pluginId);
+  const path = join(root, part);
+  if (part === "data.db") {
+    mkdirSync(root, { recursive: true });
+  } else {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+  }
+  return path;
+}
 
 export function loadServerConfig(
   args: LoadServerConfigArgs = {},
