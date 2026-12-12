@@ -2581,6 +2581,12 @@ describe("automationRunOrigin", () => {
       expect(
         await harness.callRpc("automationRunOrigin", { threadId: THREAD_ID }),
       ).toEqual(expected);
+      await expect(
+        harness.callRpc("automationRunOrigin", {
+          threadId: THREAD_ID,
+          unattributedQueue: true,
+        }),
+      ).rejects.toThrow("Ambiguous");
     } finally {
       await harness.dispose();
     }
@@ -2625,6 +2631,21 @@ describe("automationRunOrigin", () => {
       });
       resume();
       await competing;
+      expect(await lookup()).toEqual(expected);
+      harness.sdk.stub(
+        "threads.queue.list",
+        async () =>
+          [
+            makeQueueEntry({
+              threadId: THREAD_ID,
+              originPluginId: "automations",
+            }),
+          ] as never,
+      );
+      await settle();
+      expect(await lookup()).toEqual(expected);
+      harness.sdk.stub("threads.queue.list", async () => []);
+      await settle();
       expect(await lookup()).toBeNull();
     } finally {
       resume();

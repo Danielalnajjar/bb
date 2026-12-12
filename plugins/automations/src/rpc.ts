@@ -27,6 +27,7 @@ const runOrigin = z
 
 const originInput = z.strictObject({
   threadId: z.string().min(1),
+  unattributedQueue: z.literal(true).optional(),
   submission: z
     .strictObject({
       runId: z.string().min(1),
@@ -91,6 +92,7 @@ export function createRpcHandlers(
     async automationRunOrigin({
       threadId,
       submission,
+      unattributedQueue,
     }: z.infer<typeof originInput>) {
       if (submission)
         return runOrigin.parse(
@@ -110,6 +112,11 @@ export function createRpcHandlers(
       const origin = runOrigin.parse(
         automationRunOrigin(db, threadId, spawned, runId),
       );
+      if (unattributedQueue && spawned && runId) {
+        const linked = runOrigin.parse(automationRunOrigin(db, threadId, true));
+        if (linked && linked.automationId !== origin?.automationId)
+          throw new Error("Ambiguous automation run origin");
+      }
       if (
         thread.id !== threadId ||
         (origin && origin.projectId !== thread.projectId)

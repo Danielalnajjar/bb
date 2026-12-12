@@ -313,12 +313,52 @@ export async function providerHold(
     )
       return PROVIDER_ADMISSION_UNAVAILABLE;
     const spawned = thread.originPluginId === "automations";
+    if (
+      source?.claimed &&
+      source.claimed.filter((row) => row.originPluginId === "automations")
+        .length > 1
+    ) {
+      const scopes: AutomationWork[] = [];
+      for (const row of source.claimed) {
+        if (row.originPluginId !== "automations") continue;
+        const scope: AutomationScope = {};
+        const hold = await providerHold(db, threadId, providerId, model, {
+          ...source,
+          claimed: [row],
+          originPluginId: row.originPluginId,
+          scope,
+        });
+        if (hold) return hold;
+        if (scope.work) scopes.push(scope.work);
+      }
+      if (scopes.length) source.scope.work = mergeAutomationWork(scopes);
+      return null;
+    }
     const work = automationScope(db, threadId, source);
     if (work?.missing && source?.submission !== undefined)
       source.scope.pending = pendingSubmission.parse(source.submission);
     const submission = work?.queuedSubmission
       ? { ...work.queuedSubmission, queued: true }
       : source?.scope.pending;
+    if (
+      spawned &&
+      work?.missing &&
+      !submission &&
+      source?.claimed &&
+      guarded &&
+      service.getRpcHandler("crew", "providerEligibility").outcome !==
+        "unknown-plugin"
+    ) {
+      automationOrigin.parse(
+        await readAdmissionRpc(
+          service,
+          db,
+          "automations",
+          "automationRunOrigin",
+          { threadId, unattributedQueue: true },
+        ),
+      );
+    }
     const scoped = spawned && work?.missing && !submission ? undefined : work;
     if (
       scoped?.missing &&

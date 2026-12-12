@@ -840,13 +840,22 @@ describe("Crew provider admission", () => {
     try {
       harness.pluginService.bindSdk({ baseUrl: harness.baseUrl });
       const { thread, db } = await seedTargetAutomation(harness);
+      db.exec(`INSERT INTO automations (id,project_id,target_thread_id,name,enabled,trigger_type,trigger_config,run_mode,execution,origin,created_at,updated_at)
+          SELECT 'other',project_id,target_thread_id,name,enabled,trigger_type,trigger_config,run_mode,execution,origin,2,2 FROM automations WHERE id='auto';
+          INSERT INTO automation_runs (id,automation_id,run_mode,thread_id,status,trigger,scheduled_for,started_at)
+          SELECT 'later','other',run_mode,thread_id,'running',trigger,2,2 FROM automation_runs WHERE id='run'`);
       const observed: string[] = [];
-      await installCrew(harness, ({ targetAutomation }) => {
+      let held = true;
+      await installCrew(harness, ({ targetAutomation, originCrewIds = [] }) => {
         if (targetAutomation) observed.push(targetAutomation.automationId);
+        const crewIds = targetAutomation
+          ? [targetAutomation.automationId]
+          : originCrewIds;
+        const denied = held && crewIds.includes("other");
         return {
-          allowed: false,
-          reason: "Target paused",
-          crewIds: ["scheduled"],
+          allowed: !denied,
+          reason: denied ? "Target paused" : null,
+          crewIds,
         };
       });
       const get = harness.pluginService.getRpcHandler.bind(
@@ -859,19 +868,31 @@ describe("Crew provider admission", () => {
             ? { outcome: "unknown-plugin" }
             : get(plugin, method),
         );
-      const sent = await acceptThreadSendRequest(harness.deps, {
-        thread,
-        senderUserId: null,
-        payload: {
-          input: textInput("target"),
-          mode: "steer-if-active",
-          originPluginId: "automations",
-          pluginSubmission: { pluginId: "automations", data: { runId: "run" } },
-          model: "gemini-alias",
-        },
-      });
+      for (const runId of ["run", "later"]) {
+        const sent = await acceptThreadSendRequest(harness.deps, {
+          thread,
+          senderUserId: null,
+          payload: {
+            input: textInput("target"),
+            mode: "steer-if-active",
+            originPluginId: "automations",
+            pluginSubmission: { pluginId: "automations", data: { runId } },
+            model: "gemini-alias",
+          },
+        });
+        expect(sent.delivery).toBe("queued");
+      }
       spy.mockRestore();
-      expect(sent.delivery).toBe("queued");
+      const ids = queuedRows(harness, thread.id).map((row) => row.id);
+      expect(
+        setQueuedThreadMessageGroupBoundary({
+          db: harness.db,
+          notifier: harness.hub,
+          threadId: thread.id,
+          expectedGroupedPrefixQueuedMessageIds: ids,
+          groupBoundaryQueuedMessageId: ids.at(-1)!,
+        }).kind,
+      ).toBe("updated");
       db.exec("UPDATE automation_runs SET status='succeeded'");
       await expect(
         sendQueuedMessageNow(harness.deps, {
@@ -882,10 +903,21 @@ describe("Crew provider admission", () => {
       ).rejects.toMatchObject({
         body: { code: "queued_message_still_waiting" },
       });
-      expect(observed).toEqual(["auto"]);
+      expect(observed).toEqual(["auto", "other"]);
       expect(
         listQueuedThreadCommands(harness, "turn.submit", thread.id),
       ).toHaveLength(0);
+      held = false;
+      await sendQueuedMessageNow(harness.deps, {
+        threadId: thread.id,
+        mode: "auto",
+        queuedMessageId: ids[0]!,
+      });
+      await vi.waitFor(() =>
+        expect(
+          listQueuedThreadCommands(harness, "turn.submit", thread.id),
+        ).toHaveLength(1),
+      );
     } finally {
       await harness.close();
     }

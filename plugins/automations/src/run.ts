@@ -395,9 +395,10 @@ async function hasQueuedAutomation(bb: ReconcileApi, threadId: string) {
 }
 
 export async function settleAutomationRunsForThread(
-  bb: Pick<BbPluginApi, "realtime" | "pluginId">,
+  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
   db: Db,
   event: PluginThreadSettledEvent,
+  uncheckedRuns: Set<string>,
 ): Promise<void> {
   if (event.outcome === "deleted") {
     disableAutomationsForDeletedThreadEvent(bb, db, event.thread.id);
@@ -411,6 +412,15 @@ export async function settleAutomationRunsForThread(
     (event.outcome === "completed" || event.outcome === "failed")
   ) {
     await Promise.allSettled(runs.map((run) => sendingTargets.get(run.id)));
+    try {
+      if (await hasQueuedAutomation(bb, threadId)) return;
+    } catch (error) {
+      for (const run of runs) uncheckedRuns.add(run.id);
+      bb.log.warn(
+        `Could not check queued work of thread ${threadId}: ${errorMessage(error)}`,
+      );
+      return;
+    }
   }
   const now = Date.now();
   const changedProjects = new Set<string>();
@@ -523,10 +533,7 @@ async function reconcileOutcome(
       }`,
     };
   }
-  if (
-    (thread.status === "idle" || thread.status === "error") &&
-    thread.originPluginId !== "automations"
-  ) {
+  if (thread.status === "idle" || thread.status === "error") {
     try {
       if (await hasQueuedAutomation(bb, run.threadId)) return null;
     } catch (error) {

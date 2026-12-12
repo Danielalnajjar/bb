@@ -34,24 +34,27 @@ export default async function plugin(bb: BbPluginApi) {
   );
   registerAutomationCli({ bb, service });
 
+  const uncheckedRuns = new Set(
+    listRunningAutomationRuns(db).map((run) => run.id),
+  );
   bb.events.on("experimental_thread.settled", (event) => {
-    return settleAutomationRunsForThread(bb, db, event);
+    return settleAutomationRunsForThread(bb, db, event, uncheckedRuns);
   });
 
   bb.background.service("automation-sweep", {
     async start(signal) {
-      let uncheckedRuns: ReadonlySet<string> = new Set(
-        listRunningAutomationRuns(db).map((run) => run.id),
-      );
       let serverHostId: string | null = null;
       while (!signal.aborted) {
         try {
           if (uncheckedRuns.size > 0) {
-            uncheckedRuns = await reconcileRunningAutomationRuns(
+            const checking = new Set(uncheckedRuns);
+            const retry = await reconcileRunningAutomationRuns(
               bb,
               db,
-              uncheckedRuns,
+              checking,
             );
+            for (const id of checking)
+              if (!retry.has(id)) uncheckedRuns.delete(id);
           }
           serverHostId ??= (await bb.sdk.system.config()).primaryHostId;
           await sweepDueAutomations(bb, db, {
