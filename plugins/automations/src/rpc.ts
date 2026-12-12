@@ -14,10 +14,22 @@ import {
   updateAutomationInputSchema,
 } from "./rpc-types.js";
 import { z } from "zod";
-import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { automationRunOrigin, type Db } from "./data.js";
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { AutomationService } from "./service.js";
 
+const runOrigin = z
+  .strictObject({
+    projectId: z.string().min(1),
+    automationId: z.string().min(1),
+  })
+  .nullable();
+
 export const automationRpcContract = defineRpcContract({
+  automationRunOrigin: {
+    input: z.strictObject({ threadId: z.string().min(1) }),
+    output: runOrigin,
+  },
   automations_overview: {
     input: z.null(),
     output: automationsOverviewResponseSchema,
@@ -60,8 +72,34 @@ export const automationRpcContract = defineRpcContract({
   },
 });
 
-export function createRpcHandlers(service: AutomationService) {
+export function createRpcHandlers(
+  service: AutomationService,
+  db: Db,
+  threads: BbPluginApi["sdk"]["threads"],
+) {
   return {
+    async automationRunOrigin({ threadId }: { threadId: string }) {
+      const thread = await threads.get({ threadId });
+      const spawned = thread.originPluginId === "automations";
+      const runId = spawned
+        ? z
+            .string()
+            .min(1)
+            .optional()
+            .parse(
+              (await threads.getPluginMetadata({ threadId })).automationRunId,
+            )
+        : undefined;
+      const origin = runOrigin.parse(
+        automationRunOrigin(db, threadId, spawned, runId),
+      );
+      if (
+        thread.id !== threadId ||
+        (origin && origin.projectId !== thread.projectId)
+      )
+        throw new Error("Mismatched automation run origin");
+      return origin;
+    },
     automations_overview() {
       return service.overview();
     },

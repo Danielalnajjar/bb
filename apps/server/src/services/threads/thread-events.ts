@@ -82,6 +82,7 @@ interface ClientTurnRequestedEventArgs {
   initiator: ThreadTurnInitiator;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
+  automationCrewIds?: string[] | undefined;
   originPluginId: string | null;
   requestMethod: "thread/start" | "turn/start";
   senderThreadId: string | null;
@@ -189,8 +190,13 @@ function buildClientTurnBaseEventData(
     request: {
       method: args.requestMethod,
       params:
-        args.type === "client/turn/requested" && args.retryStart
-          ? { retryStart: args.retryStart }
+        args.type === "client/turn/requested"
+          ? {
+              ...(args.retryStart ? { retryStart: args.retryStart } : {}),
+              ...(args.automationCrewIds
+                ? { automationCrewIds: args.automationCrewIds }
+                : {}),
+            }
           : {},
     },
   };

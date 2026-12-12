@@ -1,11 +1,20 @@
 import {
+  getQueuedThreadMessage,
+  readThreadRunState,
+  type DbQueryConnection,
+  type ClaimedQueuedThreadMessageRow,
   getOwnerUserId,
   getThread,
   getThreadPluginMetadata,
   patchThreadPluginMetadata,
   type DbConnection,
 } from "@bb/db";
-import { QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH } from "@bb/domain";
+import { storedRequestById } from "./thread-events.js";
+import {
+  clientTurnRequestIdSchema,
+  type ClientTurnRequestId,
+  QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH,
+} from "@bb/domain";
 import {
   PROVIDER_ADMISSION_UNAVAILABLE,
   requiresProviderAdmission,
@@ -32,6 +41,90 @@ const eligibility = z.strictObject({
 });
 
 const attribution = "bb:provider-admission";
+
+export interface AutomationScope {
+  ids: string[] | undefined;
+}
+
+interface DispatchSource {
+  scope: AutomationScope;
+  originPluginId: string | null;
+  claimed: readonly ClaimedQueuedThreadMessageRow[] | null;
+  retryOf: ClientTurnRequestId | undefined;
+}
+
+function queuedScopes(db: DbQueryConnection, threadId: string) {
+  const { metadata, corrupt } = getThreadPluginMetadata(
+    db,
+    threadId,
+    attribution,
+  );
+  if (corrupt) throw new Error("Invalid automation attribution");
+  return z.record(z.string(), crewIds).parse(metadata.queued ?? {});
+}
+
+export function saveQueuedAutomationScope(
+  db: DbQueryConnection,
+  threadId: string,
+  keys: string[],
+  ids: string[],
+) {
+  const queued = queuedScopes(db, threadId);
+  for (const key of Object.keys(queued)) {
+    if (!getQueuedThreadMessage(db, key)) delete queued[key];
+  }
+  for (const key of keys) queued[key] = ids;
+  if (
+    !patchThreadPluginMetadata(db, {
+      threadId,
+      pluginId: attribution,
+      set: { queued },
+      remove: [],
+    }).ok
+  )
+    throw new Error("Cannot preserve queued automation attribution");
+}
+
+function requestScope(db: DbConnection, threadId: string, id: string) {
+  const event = storedRequestById(
+    db,
+    threadId,
+    clientTurnRequestIdSchema.parse(id),
+  );
+  return crewIds.optional().parse(event?.request.params.automationCrewIds);
+}
+
+function automationScope(
+  db: DbConnection,
+  threadId: string,
+  source?: DispatchSource,
+) {
+  if (source?.scope.ids) return source.scope.ids;
+  const scopes: string[][] = [];
+  if (source) {
+    if (source.retryOf) {
+      const previous = requestScope(db, threadId, source.retryOf);
+      if (previous) scopes.push(previous);
+    }
+    if (source.claimed) {
+      const queued = queuedScopes(db, threadId);
+      for (const row of source.claimed) {
+        if (queued[row.id]) scopes.push(queued[row.id]!);
+      }
+    }
+    if (
+      source.originPluginId === "automations" ||
+      source.claimed?.some((row) => row.originPluginId === "automations")
+    )
+      if (!scopes.length) return null;
+  } else {
+    for (const { requestId } of readThreadRunState(db, threadId).requests) {
+      const ids = requestScope(db, threadId, requestId);
+      if (ids) scopes.push(ids);
+    }
+  }
+  return scopes.length ? [...new Set(scopes.flat())] : undefined;
+}
 
 function origins(db: DbConnection, threadId: string) {
   const { metadata, corrupt } = getThreadPluginMetadata(
@@ -77,6 +170,40 @@ function saveAttribution(
   if (!saved.ok) throw new Error("Could not preserve provider attribution");
 }
 
+async function readAdmissionRpc(
+  service: PluginService,
+  db: DbConnection,
+  plugin: string,
+  method: string,
+  input: unknown,
+) {
+  const lookup = service.getRpcHandler(plugin, method);
+  if (lookup.outcome !== "found") throw new Error("Admission RPC unavailable");
+  const timeout = 10_000;
+  const result = await decideWithinBox(
+    () =>
+      service.invokeRpcHandler(
+        lookup.owner,
+        method,
+        lookup.value,
+        input,
+        { kind: "client" },
+        { id: getOwnerUserId(db) },
+        AbortSignal.timeout(timeout),
+      ),
+    timeout,
+  );
+  if (!result.ok || !result.value.ok) throw new Error("Admission RPC failed");
+  const active = service.getRpcHandler(plugin, method);
+  if (
+    active.outcome !== "found" ||
+    active.owner !== lookup.owner ||
+    active.value !== lookup.value
+  )
+    throw new Error("Plugin changed during admission");
+  return result.value.result;
+}
+
 export class ProviderHeldError extends Error {}
 
 export const PROVIDER_RECHECK_MS = 30_000;
@@ -86,6 +213,7 @@ export async function providerHold(
   threadId: string,
   providerId: string,
   model: string | null,
+  source?: DispatchSource,
 ): Promise<string | null> {
   if (!requiresProviderAdmission(providerId, model)) return null;
   try {
@@ -105,47 +233,62 @@ export async function providerHold(
     ) {
       saveAttribution(db, threadId, originCrewIds);
     }
+    const scoped =
+      thread.originPluginId === "automations"
+        ? undefined
+        : automationScope(db, threadId, source);
+    if (scoped) {
+      if (source) source.scope.ids = scoped;
+      for (const id of scoped)
+        if (!originCrewIds.includes(id)) originCrewIds.push(id);
+    }
     const method = "providerEligibility";
     const lookup = service.getRpcHandler("crew", method);
-    if (lookup.outcome === "unknown-plugin" && !crewOrigin) return null;
+    if (lookup.outcome === "unknown-plugin" && !crewOrigin && !scoped?.length)
+      return null;
     if (lookup.outcome !== "found") throw new Error("Crew RPC unavailable");
-    const timeout = 10_000;
-    const result = await decideWithinBox(
-      () =>
-        service.invokeRpcHandler(
-          lookup.owner,
-          method,
-          lookup.value,
-          {
-            threadId,
-            providerId,
-            ...(model !== null ? { model } : {}),
-            ...(originCrewIds.length ? { originCrewIds } : {}),
-          },
-          { kind: "client" },
-          { id: getOwnerUserId(db) },
-          AbortSignal.timeout(timeout),
-        ),
-      timeout,
+    const spawned = thread.originPluginId === "automations";
+    const liveTarget =
+      !spawned &&
+      !scoped &&
+      service.getRpcHandler("automations", "automationRunOrigin").outcome ===
+        "found" &&
+      (await readAdmissionRpc(
+        service,
+        db,
+        "automations",
+        "automationRunOrigin",
+        { threadId },
+      )) !== null;
+    if (scoped === null && !liveTarget) throw new Error("Missing target run");
+    const decision = eligibility.parse(
+      await readAdmissionRpc(service, db, "crew", method, {
+        threadId,
+        providerId,
+        ...(model !== null ? { model } : {}),
+        ...(originCrewIds.length ? { originCrewIds } : {}),
+      }),
     );
-    if (!result.ok || !result.value.ok) throw new Error("Crew RPC failed");
-    const decision = eligibility.parse(result.value.result);
-    const active = service.getRpcHandler("crew", method);
-    if (
-      active.outcome !== "found" ||
-      active.owner !== lookup.owner ||
-      active.value !== lookup.value
-    )
-      throw new Error("Crew changed during admission");
     const current = origins(db, threadId);
     const union = new Set([
       ...(current ?? []),
       ...originCrewIds,
       ...decision.crewIds,
     ]);
-    if (
-      union.size > (current?.length ?? 0) ||
-      (!decision.allowed && current === null)
+    if (scoped !== undefined) {
+      if (source && (decision.allowed || union.size)) {
+        source.scope.ids = [...union];
+        if (source.claimed)
+          saveQueuedAutomationScope(
+            db,
+            threadId,
+            source.claimed.map((row) => row.id),
+            source.scope.ids,
+          );
+      }
+    } else if (
+      (!liveTarget && union.size > (current?.length ?? 0)) ||
+      (!liveTarget && !decision.allowed && current === null)
     ) {
       saveAttribution(db, threadId, [...union]);
     } else if (decision.allowed && current?.length === 0) {

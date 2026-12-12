@@ -63,7 +63,11 @@ import {
   seedThreadRuntimeState,
   seedTurnStarted,
 } from "../helpers/seed.js";
-import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
+import {
+  startTestServer,
+  withTestHarness,
+  type TestAppHarness,
+} from "../helpers/test-app.js";
 import { listEvents } from "@bb/db/testing";
 
 const WORKSPACE_PATH = "/tmp/dispatcher-paths-project";
@@ -691,6 +695,142 @@ describe("execution sources on a drained re-attempt", () => {
 });
 
 describe("Crew provider admission", () => {
+  it("resolves automationRunOrigin over nested SDK calls and isolates target retries from later turns", async () => {
+    const harness = await startTestServer();
+    try {
+      harness.pluginService.bindSdk({ baseUrl: harness.baseUrl });
+      const { thread, project } = seedRunnableThread(harness, {
+        hostId: "host-automation",
+        status: "idle",
+      });
+      const entry = await harness.pluginService.install("builtin:automations", {
+        kind: "root",
+      });
+      expect(entry.status, entry.statusDetail ?? undefined).toBe("running");
+      const db = harness.pluginService
+        .getApi("automations")!
+        .storage.database();
+      db.prepare(`INSERT INTO automations
+        (id,project_id,target_thread_id,name,enabled,trigger_type,trigger_config,run_mode,execution,origin,created_at,updated_at)
+        VALUES ('auto',?,?,'Task',0,'once','{}','agent','{}','human',1,1)`).run(
+        project.id,
+        thread.id,
+      );
+      db.prepare(`INSERT INTO automation_runs
+        (id,automation_id,run_mode,thread_id,status,trigger,scheduled_for,started_at)
+        VALUES ('run','auto','agent',?,'running','manual',1,1)`).run(thread.id);
+      const lookup = async () => {
+        const sdk = harness.pluginService.getApi("crew")!.sdk;
+        const current = await sdk.threads.get({ threadId: thread.id });
+        return sdk.plugins.callRpc({
+          pluginId: "automations",
+          method: "automationRunOrigin",
+          input: { threadId: current.id },
+          outputSchema: z
+            .strictObject({ projectId: z.string(), automationId: z.string() })
+            .nullable(),
+        });
+      };
+      const calls: string[][] = [];
+      let holdOnNextBoundary = false;
+      let paused = true;
+      await installCrew(harness, async ({ originCrewIds = [] }) => {
+        calls.push(originCrewIds);
+        const origin = await lookup();
+        const crewIds =
+          origin?.projectId === project.id && origin.automationId === "auto"
+            ? ["scheduled"]
+            : originCrewIds;
+        const allowed = !paused || !crewIds.includes("scheduled");
+        if (holdOnNextBoundary) {
+          paused = true;
+          holdOnNextBoundary = false;
+        }
+        return { crewIds, allowed, reason: allowed ? null : "Target paused" };
+      });
+      const hook = vi.fn(async () => {
+        await lookup();
+        return { action: "proceed" as const };
+      });
+      installDispatchHook(hook);
+      const send = (targeted: boolean) =>
+        acceptThreadSendRequest(harness.deps, {
+          thread,
+          senderUserId: null,
+          payload: {
+            mode: "steer-if-active",
+            input: textInput("same content"),
+            model: "gemini-alias",
+            ...(targeted
+              ? { originPluginId: "automations" }
+              : { sendAt: Date.now() + 60_000 }),
+          },
+        });
+      const held = await send(true);
+      expect(held).toMatchObject({
+        delivery: "queued",
+        queuedMessage: { waitingOn: { reason: "Target paused" } },
+      });
+      expect(await send(false)).toMatchObject({
+        queuedMessage: { waitingOn: { reason: "Target paused" } },
+      });
+      db.exec("UPDATE automation_runs SET status = 'succeeded'");
+      expect(await lookup()).toBeNull();
+      const unrelated = async () => {
+        expect(await send(false)).toMatchObject({
+          delivery: "queued",
+          queuedMessage: { waitingOn: { kind: "time" } },
+        });
+        expect(calls.at(-1)).toEqual([]);
+      };
+      const offer = () =>
+        sendQueuedMessageNow(harness.deps, {
+          threadId: thread.id,
+          mode: "auto",
+          queuedMessageId: queuedRows(harness, thread.id)[0]!.id,
+        });
+      await expect(offer()).rejects.toMatchObject({
+        body: { code: "queued_message_still_waiting" },
+      });
+      expect(calls.at(-1)).toEqual(["scheduled"]);
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toHaveLength(0);
+      await unrelated();
+      expect(await send(true)).toMatchObject({
+        queuedMessage: { waitingOn: { kind: "plugin", pluginId: "crew" } },
+      });
+      expect(hook).toHaveBeenCalled();
+      paused = false;
+      const before = calls.length;
+      holdOnNextBoundary = true;
+      await offer();
+      await vi.waitFor(() =>
+        expect(queuedRows(harness, thread.id)[0]).toMatchObject({
+          payload: { kind: "retry" },
+          waitingOn: { reason: "Target paused" },
+        }),
+      );
+      expect(calls.slice(before)).toEqual([["scheduled"], ["scheduled"]]);
+      await expect(offer()).rejects.toMatchObject({
+        body: { code: "queued_message_still_waiting" },
+      });
+      expect(calls.at(-1)).toEqual(["scheduled"]);
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toHaveLength(0);
+      paused = false;
+      await offer();
+      await vi.waitFor(() =>
+        expect(
+          listQueuedThreadCommands(harness, "turn.submit", thread.id),
+        ).toHaveLength(1),
+      );
+    } finally {
+      await harness.close();
+    }
+  });
+
   it("parks guarded starts on a 297 lease while allowing other work and resumes on upgrade", async () => {
     await withTestHarness(async (harness) => {
       const { thread, session, project, environment } = seedRunnableThread(

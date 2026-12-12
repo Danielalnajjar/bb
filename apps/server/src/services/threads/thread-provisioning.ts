@@ -70,6 +70,7 @@ interface RequestThreadProvisionArgs {
   execution: ResolvedThreadExecutionOptions;
   fork: ThreadForkDescriptor | null;
   input: PromptInput[];
+  automationCrewIds?: string[] | undefined;
   originPluginId: string | null;
   providerInput?: PromptInput[];
   retryOf?: TurnRequestRetryMarker;
@@ -86,6 +87,7 @@ interface RequestThreadTargetReprovisionArgs {
   input: PromptInput[];
   inputGroups?: PromptInput[][];
   initiator: ThreadTurnInitiator;
+  automationCrewIds?: string[] | undefined;
   originPluginId: string | null;
   retryOf?: TurnRequestRetryMarker;
   senderThreadId: string | null;
@@ -331,6 +333,7 @@ export function requestThreadProvision(
         : {}),
       execution: args.execution,
       initiator,
+      automationCrewIds: args.automationCrewIds,
       originPluginId: args.originPluginId,
       senderThreadId,
       senderUserId: args.senderUserId,
@@ -481,6 +484,7 @@ function appendReprovisionTurnRequest(
               : {}),
             execution: args.execution,
             initiator: args.initiator,
+            automationCrewIds: args.automationCrewIds,
             originPluginId: args.originPluginId,
             senderThreadId: args.senderThreadId,
             senderUserId: args.senderUserId,

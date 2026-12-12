@@ -139,6 +139,7 @@ export async function executeAgentRun(
     }
     const thread = sdkThreadSchema.parse(
       await bb.sdk.threads.spawn({
+        pluginMetadata: { automationRunId: args.run.id },
         projectId: args.automation.projectId,
         environment: args.execution.environment,
         prompt: renderAutomationDueMessage({

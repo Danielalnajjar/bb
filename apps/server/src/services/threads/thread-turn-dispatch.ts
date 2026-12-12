@@ -34,6 +34,7 @@ interface DispatchTurnDuringReprovisionArgs {
   initiator: ThreadTurnInitiator;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
+  automationCrewIds?: string[] | undefined;
   originPluginId: string | null;
   retryOf?: TurnRequestRetryMarker;
   senderThreadId: string | null;
@@ -90,6 +91,7 @@ export async function dispatchTurnDuringReprovision(
       initiator: args.initiator,
       input: args.input,
       inputGroups: args.inputGroups,
+      automationCrewIds: args.automationCrewIds,
       originPluginId: args.originPluginId,
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
       senderThreadId: args.senderThreadId,

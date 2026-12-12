@@ -950,6 +950,39 @@ function getAutomationRun(db: Db, id: string): AutomationRunRow | null {
   );
 }
 
+export function automationRunOrigin(
+  db: Db,
+  threadId: string,
+  spawned: boolean,
+  runId?: string,
+) {
+  const origins = statement(
+    db,
+    `SELECT DISTINCT a.project_id AS projectId, r.automation_id AS automationId
+      FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+      WHERE r.run_mode = 'agent' AND (
+        (r.thread_id = @threadId AND (r.status = 'running' OR @legacy))
+        OR (r.id = @runId AND (r.thread_id IS NULL OR r.thread_id = @threadId))
+      ) LIMIT 2`,
+  ).all({
+    threadId,
+    runId: runId ?? null,
+    legacy: Number(spawned && runId === undefined),
+  });
+  if (origins.length > 1) throw new Error("Ambiguous automation run origin");
+  if (runId !== undefined) {
+    const run = getAutomationRun(db, runId);
+    if (
+      !run ||
+      run.runMode !== "agent" ||
+      (run.threadId !== null && run.threadId !== threadId) ||
+      !origins.length
+    )
+      throw new Error("Invalid automation run link");
+  }
+  return origins[0] ?? null;
+}
+
 export function setAutomationRunThread(
   db: Db,
   args: { runId: string; threadId: string },

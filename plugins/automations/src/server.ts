@@ -28,7 +28,10 @@ export default async function plugin(bb: BbPluginApi) {
     scriptRuns,
   });
 
-  bb.rpc.register(automationRpcContract, createRpcHandlers(service));
+  bb.rpc.register(
+    automationRpcContract,
+    createRpcHandlers(service, db, bb.sdk.threads),
+  );
   registerAutomationCli({ bb, service });
 
   bb.events.on("experimental_thread.settled", (event) => {

@@ -55,6 +55,7 @@ interface SendServerPlacedThreadMessageArgs {
   execution: ResolvedThreadExecutionOptions;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
+  automationCrewIds?: string[] | undefined;
   originPluginId: string | null;
   retryOf?: TurnRequestRetryMarker;
   senderUserId: string | null;
@@ -268,6 +269,7 @@ export function sendServerPlacedThreadMessage(
     initiator: args.author.initiator,
     input: args.input,
     inputGroups: args.inputGroups,
+    automationCrewIds: args.automationCrewIds,
     originPluginId: args.originPluginId,
     senderUserId: args.senderUserId,
     queueInTransaction: ({ tx }) => {

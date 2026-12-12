@@ -1,4 +1,8 @@
 import {
+  saveQueuedAutomationScope,
+  type AutomationScope,
+} from "./provider-admission.js";
+import {
   moveQueuedThreadMessageToFrontInTransaction,
   clearQueuedThreadMessageWaitingOn,
   createQueuedThreadMessageInTransaction,
@@ -62,6 +66,7 @@ export interface SettleQueueRowArgs {
 }
 
 export interface QueuedDispatchMessage {
+  scope?: AutomationScope;
   beforePersistInTransaction?: SendThreadMessageTransactionPreflight;
   input: PromptInput[];
   execution: ResolvedThreadExecutionOptions;
@@ -128,6 +133,13 @@ export function recordQueuedMessageWait(
           executionInputSources: args.message.executionInputSources,
           compactFirst: args.message.compactFirst,
         });
+        if (args.message.scope?.ids)
+          saveQueuedAutomationScope(
+            tx,
+            args.thread.id,
+            [created.id],
+            args.message.scope.ids,
+          );
         return args.placement === "front"
           ? moveQueuedThreadMessageToFrontInTransaction(tx, created)
           : created;
