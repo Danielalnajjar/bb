@@ -474,6 +474,14 @@ and `sdk.files.remove({ recursive: true, ... })` first stop processes whose
 working directory is inside the directory, including dev servers in nested
 checkouts (macOS and Linux only).
 
+In Codex GPT-6.3 Astra chats, the microphone attaches the original recording.
+Stop stages it for playback or editing the message; Send submits the draft.
+On Mac, tap Right Command alone in focused bb to start, tap again to send,
+or press Escape to cancel. Use Transcribe in message history for an optional
+transcript. Attach audio and video with the composer,
+`bb thread tell <id> --file <path>`, or SDK `localFile` input. Astra receives audio
+directly and can inspect attached video with the video understanding tools.
+
 Voice transcription uses the Voice input service chosen with
 `bb settings ai-services set voice <automatic|off|service-id>`. bb accepts
 recordings up to 25 MB, and each service may set a lower limit; Codex takes up

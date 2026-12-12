@@ -1,4 +1,5 @@
-import { isVideoAttachment } from "@/lib/video-attachments";
+import { attachmentMediaType } from "@bb/domain";
+import { AudioAttachment } from "./AudioAttachment";
 import { VideoThumbnail } from "@bb/shared-ui/video-thumbnail";
 import { useState } from "react";
 import type { TimelineConversationAttachments } from "@bb/server-contract";
@@ -82,8 +83,13 @@ export function buildAttachmentItems({
     })),
   ];
 
-  const videoPaths = attachments.localFilePaths.filter((path) =>
-    isVideoAttachment({ path }),
+  const videoPaths = attachments.localFilePaths.filter(
+    (path) =>
+      attachmentMediaType(
+        attachments.localFileDetails.find((file) => file.path === path) ?? {
+          path,
+        },
+      ) === "video",
   );
   imageItems.push(
     ...videoPaths.map((path) => ({
@@ -99,7 +105,7 @@ export function buildAttachmentItems({
 
   return {
     filePaths: attachments.localFilePaths.filter(
-      (path) => !isVideoAttachment({ path }),
+      (path) => !videoPaths.includes(path),
     ),
     fileDetails: attachments.localFileDetails,
     imageItems,
@@ -192,50 +198,58 @@ export function ConversationAttachments({
             );
             const attachmentHref = projectAttachmentHref({ path, projectId });
 
-            if (attachmentHref && openAttachment && projectId) {
-              return (
-                <button
-                  key={path}
-                  type="button"
-                  className={cn(
-                    className,
-                    "cursor-pointer hover:bg-state-hover",
-                  )}
-                  onClick={() =>
-                    openAttachment({
-                      name: detail?.name ?? fileNameFromPath(path),
-                      path,
-                      projectId,
-                    })
-                  }
-                >
-                  {label}
-                </button>
-              );
-            }
-
             if (attachmentHref) {
-              return (
-                <a
-                  key={path}
-                  href={attachmentHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(event) => {
-                    if (!canSaveFileNatively()) return;
-                    event.preventDefault();
-                    void saveFile({
-                      url: attachmentHref,
-                      fileName: detail?.name ?? fileNameFromPath(path),
-                    });
-                  }}
-                  className={cn(
-                    className,
-                    "cursor-pointer hover:bg-state-hover",
-                  )}
+              const link =
+                openAttachment && projectId ? (
+                  <button
+                    key={path}
+                    type="button"
+                    className={cn(
+                      className,
+                      "cursor-pointer hover:bg-state-hover",
+                    )}
+                    onClick={() =>
+                      openAttachment({
+                        name: detail?.name ?? fileNameFromPath(path),
+                        path,
+                        projectId,
+                      })
+                    }
+                  >
+                    {label}
+                  </button>
+                ) : (
+                  <a
+                    key={path}
+                    href={attachmentHref}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(event) => {
+                      if (!canSaveFileNatively()) return;
+                      event.preventDefault();
+                      void saveFile({
+                        url: attachmentHref,
+                        fileName: detail?.name ?? fileNameFromPath(path),
+                      });
+                    }}
+                    className={cn(
+                      className,
+                      "cursor-pointer hover:bg-state-hover",
+                    )}
+                  >
+                    {label}
+                  </a>
+                );
+              return attachmentMediaType(detail ?? { path }) === "audio" ? (
+                <AudioAttachment
+                  key={attachmentHref}
+                  src={attachmentHref}
+                  name={detail?.name ?? fileNameFromPath(path)}
                 >
-                  {label}
-                </a>
+                  {link}
+                </AudioAttachment>
+              ) : (
+                link
               );
             }
 

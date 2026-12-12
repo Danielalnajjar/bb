@@ -45,7 +45,7 @@ Pass long or multi-line text from a file, not inline: `bb thread tell <id>
 stdin). Inside double quotes the shell runs `backticks` and `$(...)` before bb
 sees the message.
 
-Transcribe audio files, such as attached voice memos, with `bb voice transcribe
+Listen to native audio directly. For a transcript or audio supplied only as a file path, use `bb voice transcribe
 <path>`. It uses the voice service chosen with `bb settings ai-services`;
 `bb guide customization` lists its size limits.
 

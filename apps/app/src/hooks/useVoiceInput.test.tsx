@@ -9,6 +9,19 @@ import { useAudioInputDevicePreferenceValue } from "@/lib/audio-input-device-pre
 import { saveFile } from "@/lib/save-file";
 import { resetNativeShellForTests } from "@/lib/native-shell/native-shell";
 import { useVoiceInput } from "./useVoiceInput";
+import type { VoiceDelivery } from "@/lib/voice-recording-store";
+import type { PromptDraftState } from "@bb/client-core";
+import { usePromptVoice } from "@/components/promptbox/usePromptVoice";
+import { transcribeVoiceInput } from "@/lib/api";
+
+const active = vi.hoisted(() => ({ getCurrent: () => ({}) }));
+vi.mock("@/lib/active-composer", () => ({
+  getActiveComposer: () => ({ host: active }),
+  subscribeActiveComposer: () => () => {},
+}));
+vi.mock("@/lib/api", () => ({
+  transcribeVoiceInput: vi.fn(async () => ({ text: "words" })),
+}));
 
 vi.mock("@/components/ui/app-toast", () => ({ appToast: { error: vi.fn() } }));
 vi.mock("@/lib/save-file", () => ({ saveFile: vi.fn() }));
@@ -766,7 +779,9 @@ it("keeps the same recorder and captured audio when a microphone disconnects, an
   expect(result.current.levels).toBeNull();
 });
 
-function renderNativeVoiceInput() {
+function renderNativeVoiceInput(
+  onRecording?: (file: File, delivery: VoiceDelivery) => Promise<void>,
+) {
   const listeners = new Set<(event: unknown) => void>();
   const request = vi.fn(async (_kind: string, { action }: { action: string }) =>
     action === "stop" ? btoa("native audio") : null,
@@ -794,6 +809,7 @@ function renderNativeVoiceInput() {
   const hook = renderHook(() =>
     useVoiceInput({
       recordingKey: "thread/native",
+      onRecording,
       onTranscribe: transcribe,
       onTranscript,
     }),
@@ -880,4 +896,228 @@ it("warns when the iOS shell reports silence", async () => {
     vi.advanceTimersByTime(100);
   });
   expect(result.current.microphoneWarning).toBeNull();
+});
+
+it("delivers the iOS shell's original M4A without transcription", async () => {
+  const attach = vi.fn(async (_file: File, _delivery: VoiceDelivery) => {});
+  const { result, transcribe } = renderNativeVoiceInput(attach);
+  await act(() => result.current.start());
+  vi.advanceTimersByTime(1500);
+  await act(async () => result.current.stop("send"));
+  expect(transcribe).not.toHaveBeenCalled();
+  const [file, delivery] = attach.mock.calls[0]!;
+  expect([file.name, file.type, delivery]).toEqual([
+    "recording.m4a",
+    "audio/mp4",
+    "send",
+  ]);
+  expect(await file.text()).toBe("native audio");
+});
+
+function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
+  let draft: PromptDraftState = {
+    text: "Listen",
+    mentions: [],
+    attachments: [{ path: "notes", name: "notes", type: "localFile" }],
+  };
+  const submit = vi.fn(async () => {});
+  const getCurrent = () => draft;
+  active.getCurrent = getCurrent;
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+  const attach = vi.fn(async ([file]: File[]) => {
+    const item = {
+      path: "voice",
+      name: file!.name,
+      mimeType: file!.type,
+      type: "localFile" as const,
+    };
+    draft = { ...draft, attachments: [...draft.attachments, item] };
+    return [item];
+  });
+  const hook = renderHook(
+    ({ id, selected }) =>
+      usePromptVoice(
+        { current: null },
+        {
+          getCurrent,
+          setDraft: (next) => {
+            draft = next;
+          },
+          submit,
+        },
+        id,
+        {
+          execution: {
+            provider: { selectedId: provider },
+            model: {
+              selected,
+              options: [],
+              moreOptions: [],
+              isLoading: false,
+              loadFailed: false,
+              onChange: vi.fn(),
+            },
+            reasoning: {
+              value: "medium",
+              options: [],
+              isLoading: false,
+              onChange: vi.fn(),
+            },
+          },
+          isSubmitting: false,
+          canSubmit: true,
+          attachments: { onAttachFiles: attach },
+          destination: id,
+        },
+      ),
+    { initialProps: { id: key, selected: model } },
+  );
+  return {
+    ...hook,
+    getCurrent,
+    submit,
+    attach,
+    edit: (text: string) => {
+      draft = { ...draft, text };
+    },
+  };
+}
+
+function keyEvent(type: string, code: string) {
+  window.dispatchEvent(
+    new KeyboardEvent(type, {
+      code,
+      key: code.startsWith("Meta") ? "Meta" : code,
+      metaKey: type === "keydown",
+      cancelable: true,
+    }),
+  );
+}
+async function tap() {
+  await act(async () => {
+    keyEvent("keydown", "MetaRight");
+    keyEvent("keyup", "MetaRight");
+  });
+}
+
+it("sends original audio once with the existing draft on a second isolated right Command tap", async () => {
+  const { result, attach, submit, getCurrent } = chatVoice("thread/tap");
+  await act(async () => {
+    keyEvent("keydown", "MetaLeft");
+    keyEvent("keyup", "MetaLeft");
+    keyEvent("keydown", "MetaRight");
+    keyEvent("keydown", "KeyK");
+    keyEvent("keyup", "MetaRight");
+    keyEvent("keydown", "MetaRight");
+    window.dispatchEvent(new Event("blur"));
+    keyEvent("keyup", "MetaRight");
+  });
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  await tap();
+  expect(result.current.state).toBe("recording");
+  vi.advanceTimersByTime(1500);
+  await tap();
+  keyEvent("keyup", "MetaRight");
+  expect(attach).toHaveBeenCalledOnce();
+  expect(await attach.mock.calls[0]![0][0]!.text()).toBe("recorded audio");
+  expect(getCurrent()).toMatchObject({
+    text: "Listen",
+    attachments: [{ path: "notes" }, { mimeType: "audio/webm" }],
+  });
+  expect(submit).toHaveBeenCalledOnce();
+  expect(transcribeVoiceInput).not.toHaveBeenCalled();
+});
+
+it("keeps failed recordings for an explicit stage-only retry, not a later transcription", async () => {
+  const { result, rerender, attach, submit } = chatVoice("thread/recover");
+  attach.mockResolvedValueOnce([]);
+  await act(async () => result.current.start());
+  vi.advanceTimersByTime(1500);
+  await act(async () => result.current.send());
+  expect(result.current.failedRecordings).toHaveLength(1);
+  rerender({ id: "thread/recover", selected: "gpt-6.2-sol" });
+  expect(result.current.failedRecordings).toHaveLength(0);
+  rerender({ id: "thread/recover", selected: "gpt-6.3-astra" });
+  await act(async () =>
+    result.current.retry(result.current.failedRecordings[0]!),
+  );
+  expect(result.current.failedRecordings).toHaveLength(0);
+  expect(attach.mock.calls[1]![0][0]).toBe(attach.mock.calls[0]![0][0]);
+  expect(submit).not.toHaveBeenCalled();
+  expect(transcribeVoiceInput).not.toHaveBeenCalled();
+});
+
+it.each(["change chat", "change model", "blur", "stop", "cancel"])(
+  "never sends a late recording on %s",
+  async (action) => {
+    vi.stubGlobal("MediaRecorder", DeferredRecorder);
+    const { result, rerender, attach, submit } = chatVoice("thread/" + action);
+    await tap();
+    vi.advanceTimersByTime(1500);
+    act(() => {
+      if (action === "stop") result.current.stop();
+      else if (action === "cancel") result.current.cancel();
+      else result.current.send();
+    });
+    if (action === "change chat")
+      rerender({ id: "thread/other", selected: "gpt-6.3-astra" });
+    if (action === "change model")
+      rerender({ id: "thread/" + action, selected: "gpt-6.2-sol" });
+    if (action === "blur") window.dispatchEvent(new Event("blur"));
+    await act(async () => DeferredRecorder.current.finish());
+    expect(submit).not.toHaveBeenCalled();
+    expect(attach).toHaveBeenCalledTimes(
+      action === "stop" || action === "blur" ? 1 : 0,
+    );
+    expect(transcribeVoiceInput).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["codex", "gpt-6-astra"],
+  ["other", "gpt-6.3-astra"],
+])("keeps transcription in %s %s", async (provider, model) => {
+  const { result, attach, getCurrent } = chatVoice(
+    "thread/transcribe",
+    model,
+    provider,
+  );
+  await tap();
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  await act(async () => result.current.start());
+  vi.advanceTimersByTime(1500);
+  await act(async () => result.current.stop());
+  expect(transcribeVoiceInput).toHaveBeenCalledOnce();
+  expect(getCurrent().text).toBe("Listen words");
+  expect(attach).not.toHaveBeenCalled();
+});
+
+it("stages instead of submitting a draft edited while the recording finalizes", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const { result, edit, getCurrent, submit } = chatVoice("thread/edit-late");
+  await tap();
+  vi.advanceTimersByTime(1500);
+  act(() => result.current.send());
+  edit("unsent edit");
+  await act(async () => DeferredRecorder.current.finish());
+  expect(submit).not.toHaveBeenCalled();
+  expect(getCurrent().text).toBe("unsent edit");
+  expect(getCurrent().attachments).toHaveLength(2);
+});
+
+it("does not transcribe a pending Sol recording into an Astra draft", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const id = "thread/sol-to-astra";
+  const { result, rerender, submit, attach } = chatVoice(id, "gpt-6.2-sol");
+  await act(async () => result.current.start());
+  vi.advanceTimersByTime(1500);
+  act(() => result.current.send());
+  rerender({ id, selected: "gpt-6.3-astra" });
+  await act(async () => DeferredRecorder.current.finish());
+  expect(submit).not.toHaveBeenCalled();
+  expect(attach).not.toHaveBeenCalled();
+  expect(transcribeVoiceInput).not.toHaveBeenCalled();
+  rerender({ id, selected: "gpt-6.2-sol" });
+  expect(result.current.failedRecordings).toHaveLength(1);
 });
