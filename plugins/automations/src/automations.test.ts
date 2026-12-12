@@ -462,6 +462,11 @@ describe("startup reconciliation", () => {
         status: "succeeded",
       },
       {
+        id: "auto_queued",
+        thread: thread("thr_queued", "idle"),
+        status: "running",
+      },
+      {
         id: "auto_error",
         thread: thread("thr_error", "error"),
         status: "failed",
@@ -522,7 +527,12 @@ describe("startup reconciliation", () => {
         if (value === "boom") throw new Error("connection refused");
         return value;
       },
-      queued: (threadId) => (threadId === "thr_pending" ? [{}] : []),
+      queued: (threadId) =>
+        threadId === "thr_queued"
+          ? [{ originPluginId: "automations" }]
+          : threadId === "thr_pending"
+            ? [{}]
+            : [],
     });
     const unchecked = await reconcileRunningAutomationRuns(
       bb,

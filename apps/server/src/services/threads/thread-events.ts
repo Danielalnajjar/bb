@@ -1,3 +1,4 @@
+import type { AutomationWork } from "./provider-admission.js";
 import {
   appendStoredThreadEventsInTransaction,
   createEventId,
@@ -82,7 +83,7 @@ interface ClientTurnRequestedEventArgs {
   initiator: ThreadTurnInitiator;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
-  automationCrewIds?: string[] | undefined;
+  automationWork?: AutomationWork | undefined;
   originPluginId: string | null;
   requestMethod: "thread/start" | "turn/start";
   senderThreadId: string | null;
@@ -193,8 +194,8 @@ function buildClientTurnBaseEventData(
         args.type === "client/turn/requested"
           ? {
               ...(args.retryStart ? { retryStart: args.retryStart } : {}),
-              ...(args.automationCrewIds
-                ? { automationCrewIds: args.automationCrewIds }
+              ...(args.automationWork
+                ? { automationWork: args.automationWork }
                 : {}),
             }
           : {},

@@ -9,6 +9,10 @@ export const eligibilityInput = z.strictObject({
   providerId: z.string(),
   model: z.string().optional(),
   originCrewIds: z.array(z.string()).optional(),
+  targetAutomation: z
+    .strictObject({ projectId: z.string(), automationId: z.string() })
+    .optional(),
+  skipTargetAutomation: z.literal(true).optional(),
 });
 
 export async function installCrew(

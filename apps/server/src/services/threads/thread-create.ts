@@ -1,3 +1,4 @@
+import { automationLaunch } from "./provider-admission.js";
 import { requestThreadStorageDeletion } from "./thread-lifecycle.js";
 import { seedThreadSessionOptionSelections } from "./thread-session-options.js";
 import {
@@ -387,10 +388,11 @@ interface CreateServerPlacedThreadArgs {
   project: Pick<Project, "id" | "kind" | "name" | "gitRemoteUrl">;
   providerId: string;
   requestInput: ThreadCreateServiceRequestInput;
-  requestRest: Omit<
-    ThreadCreateServiceRequestInput,
-    "originKind" | "parentThreadId" | "pluginMetadata" | "sourceThreadId"
-  >;
+  requestRest: Pick<ThreadCreateServiceRequest, "automationLaunch"> &
+    Omit<
+      ThreadCreateServiceRequestInput,
+      "originKind" | "parentThreadId" | "pluginMetadata" | "sourceThreadId"
+    >;
 }
 
 async function createServerPlacedThread(
@@ -699,7 +701,14 @@ export async function createThreadFromRequest(
     );
   }
   const pluginMetadata = resolveCreateThreadPluginMetadata(rawRequestInput);
-  const requestInput = { ...rawRequestInput };
+  const requestInput = {
+    ...rawRequestInput,
+    automationLaunch: automationLaunch(
+      deps.db,
+      rawRequestInput.originKind ? undefined : rawRequestInput.parentThreadId,
+      rawRequestInput.lifecycleOwnerThreadId,
+    ),
+  };
   requestInput.input = (
     await appendPluginMentionContext({ input: requestInput.input })
   ).input;

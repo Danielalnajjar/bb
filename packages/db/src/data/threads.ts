@@ -342,6 +342,7 @@ export interface CreateThreadInput {
   sourceThreadId?: string | null;
   originKind?: ThreadOriginKind | null;
   originPluginId?: string | null;
+  automationLaunch?: JsonObject | undefined;
   pluginMetadata?: { pluginId: string; metadata: JsonObject } | null;
   startupContext?: string;
   visibility?: ThreadVisibility;
@@ -446,6 +447,13 @@ export function createThread(
           threadId: createdThread.id,
           pluginId: input.pluginMetadata.pluginId,
           metadata: input.pluginMetadata.metadata,
+        });
+      }
+      if (input.automationLaunch) {
+        insertThreadPluginMetadata(tx, {
+          threadId: createdThread.id,
+          pluginId: "bb:automation-origin",
+          metadata: input.automationLaunch,
         });
       }
       return createdThread;

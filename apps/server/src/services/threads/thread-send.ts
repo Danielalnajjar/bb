@@ -1,3 +1,4 @@
+import type { AutomationWork } from "./provider-admission.js";
 import type {
   ThreadForkDescriptor,
   RetryStart,
@@ -111,7 +112,7 @@ interface SendThreadMessageArgs {
   retryOf?: TurnRequestRetryMarker;
   environment: EnvironmentRow;
   historyReplacement?: ThreadHistoryReplacement;
-  automationCrewIds?: string[] | undefined;
+  automationWork?: AutomationWork | undefined;
   originPluginId: string | null;
   payload: SendThreadMessagePayload;
   senderUserId: string | null;
@@ -168,7 +169,7 @@ interface AppendAndQueueSendThreadMessageArgs {
   initiator: ThreadTurnInitiator;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
-  automationCrewIds?: string[] | undefined;
+  automationWork?: AutomationWork | undefined;
   originPluginId: string | null;
   queueInTransaction: SendThreadMessageQueueRequest;
   requestId: ClientTurnRequestId;
@@ -419,7 +420,7 @@ export function appendAndQueueSendThreadMessageInTransaction({
   initiator,
   input,
   inputGroups,
-  automationCrewIds,
+  automationWork,
   originPluginId,
   queueInTransaction,
   requestId,
@@ -447,7 +448,7 @@ export function appendAndQueueSendThreadMessageInTransaction({
             ...(inputGroups !== undefined ? { inputGroups } : {}),
             execution,
             initiator,
-            automationCrewIds,
+            automationWork,
             originPluginId,
             senderThreadId,
             senderUserId,
@@ -674,7 +675,7 @@ async function sendThreadMessageWithoutContextClear(
     initiator,
     input,
     inputGroups,
-    automationCrewIds: args.automationCrewIds,
+    automationWork: args.automationWork,
     originPluginId: args.originPluginId,
     ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
     senderThreadId,
@@ -779,7 +780,7 @@ async function sendThreadMessageWithoutContextClear(
       initiator,
       input,
       inputGroups,
-      automationCrewIds: args.automationCrewIds,
+      automationWork: args.automationWork,
       originPluginId: args.originPluginId,
       queueInTransaction: ({ tx }) => ({
         lifecycle: recordSentTurnRequestInTransaction(
@@ -866,7 +867,7 @@ async function sendThreadMessageWithoutContextClear(
     initiator,
     input,
     inputGroups,
-    automationCrewIds: args.automationCrewIds,
+    automationWork: args.automationWork,
     originPluginId: args.originPluginId,
     queueInTransaction: ({ tx }) => ({
       lifecycle: recordSentTurnRequestInTransaction(

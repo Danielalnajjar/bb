@@ -179,6 +179,12 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
       thread.id,
       query.pluginId,
     );
+    if (corrupt && query.pluginId === "bb:automation-origin")
+      throw new ApiError(
+        500,
+        "internal_error",
+        "Invalid automation launch origin",
+      );
     if (corrupt) {
       deps.logger.warn(
         `Ignoring corrupt plugin metadata for thread ${thread.id}, plugin ${query.pluginId}`,

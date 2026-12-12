@@ -9,7 +9,11 @@ import {
   patchThreadPluginMetadata,
   type DbConnection,
 } from "@bb/db";
-import { storedRequestById } from "./thread-events.js";
+import { listOpenTurnRequestRows } from "./thread-head-state.js";
+import {
+  parseStoredTurnRequestEvent,
+  storedRequestById,
+} from "./thread-events.js";
 import {
   clientTurnRequestIdSchema,
   type ClientTurnRequestId,
@@ -42,8 +46,17 @@ const eligibility = z.strictObject({
 
 const attribution = "bb:provider-admission";
 
+const automationOrigin = z.strictObject({
+  projectId: z.string().min(1),
+  automationId: z.string().min(1),
+});
+const automationWork = z.strictObject({
+  origins: z.array(automationOrigin).min(1),
+  crewIds: crewIds.nullable(),
+});
+export type AutomationWork = z.infer<typeof automationWork>;
 export interface AutomationScope {
-  ids: string[] | undefined;
+  work?: AutomationWork;
 }
 
 interface DispatchSource {
@@ -60,20 +73,20 @@ function queuedScopes(db: DbQueryConnection, threadId: string) {
     attribution,
   );
   if (corrupt) throw new Error("Invalid automation attribution");
-  return z.record(z.string(), crewIds).parse(metadata.queued ?? {});
+  return z.record(z.string(), automationWork).parse(metadata.queued ?? {});
 }
 
 export function saveQueuedAutomationScope(
   db: DbQueryConnection,
   threadId: string,
   keys: string[],
-  ids: string[],
+  work: AutomationWork,
 ) {
   const queued = queuedScopes(db, threadId);
   for (const key of Object.keys(queued)) {
     if (!getQueuedThreadMessage(db, key)) delete queued[key];
   }
-  for (const key of keys) queued[key] = ids;
+  for (const key of keys) queued[key] = work;
   if (
     !patchThreadPluginMetadata(db, {
       threadId,
@@ -85,13 +98,35 @@ export function saveQueuedAutomationScope(
     throw new Error("Cannot preserve queued automation attribution");
 }
 
-function requestScope(db: DbConnection, threadId: string, id: string) {
-  const event = storedRequestById(
-    db,
-    threadId,
-    clientTurnRequestIdSchema.parse(id),
+function mergeAutomationWork(scopes: AutomationWork[]) {
+  const origins = new Map(
+    scopes
+      .flatMap((work) => work.origins)
+      .map((origin) => [origin.automationId, origin]),
   );
-  return crewIds.optional().parse(event?.request.params.automationCrewIds);
+  const ids = new Set(scopes.flatMap((work) => work.crewIds ?? []));
+  return { origins: [...origins.values()], crewIds: [...ids] };
+}
+
+export function automationLaunch(
+  db: DbConnection,
+  parent?: string,
+  owner?: string,
+) {
+  const threadIds = [
+    ...new Set([parent, owner].filter((id): id is string => !!id)),
+  ];
+  if (!threadIds.length) return undefined;
+  const scopes: AutomationWork[] = [];
+  for (const row of listOpenTurnRequestRows(db, threadIds)) {
+    if (row.type !== "client/turn/requested") continue;
+    const request = parseStoredTurnRequestEvent(row);
+    const work = automationWork
+      .optional()
+      .parse(request.request.params.automationWork);
+    if (work) scopes.push(work);
+  }
+  return scopes.length ? mergeAutomationWork(scopes) : undefined;
 }
 
 function automationScope(
@@ -99,31 +134,58 @@ function automationScope(
   threadId: string,
   source?: DispatchSource,
 ) {
-  if (source?.scope.ids) return source.scope.ids;
-  const scopes: string[][] = [];
-  if (source) {
-    if (source.retryOf) {
-      const previous = requestScope(db, threadId, source.retryOf);
-      if (previous) scopes.push(previous);
-    }
+  const scopes: AutomationWork[] = [];
+  const captureKeys: string[] = [];
+  let missing = false;
+  function addRequest(id: string) {
+    const request = storedRequestById(
+      db,
+      threadId,
+      clientTurnRequestIdSchema.parse(id),
+    );
+    const work = automationWork
+      .optional()
+      .parse(request?.request.params.automationWork);
+    if (work) scopes.push(work);
+    else if (request?.originPluginId === "automations") missing = true;
+  }
+  if (!source) {
+    for (const { requestId } of readThreadRunState(db, threadId).requests)
+      addRequest(requestId);
+  } else if (source.scope.work) {
+    scopes.push(source.scope.work);
+  } else {
+    if (source.retryOf) addRequest(source.retryOf);
     if (source.claimed) {
       const queued = queuedScopes(db, threadId);
       for (const row of source.claimed) {
-        if (queued[row.id]) scopes.push(queued[row.id]!);
+        const work = queued[row.id];
+        if (work) {
+          scopes.push(work);
+          if (work.crewIds === null) captureKeys.push(row.id);
+        } else if (
+          row.originPluginId === "automations" &&
+          !(row.retryOfTurnRequestId && scopes.length)
+        ) {
+          captureKeys.push(row.id);
+          missing = true;
+        }
       }
     }
-    if (
-      source.originPluginId === "automations" ||
-      source.claimed?.some((row) => row.originPluginId === "automations")
-    )
-      if (!scopes.length) return null;
-  } else {
-    for (const { requestId } of readThreadRunState(db, threadId).requests) {
-      const ids = requestScope(db, threadId, requestId);
-      if (ids) scopes.push(ids);
-    }
+    missing ||= source.originPluginId === "automations" && !scopes.length;
   }
-  return scopes.length ? [...new Set(scopes.flat())] : undefined;
+  if (!scopes.length && !missing) return;
+  const pending = mergeAutomationWork(
+    scopes.filter((work) => work.crewIds === null),
+  ).origins;
+  if (pending.length > 1 || (missing && pending.length))
+    throw new Error("Ambiguous automation group");
+  return {
+    ...mergeAutomationWork(scopes),
+    captureKeys,
+    missing,
+    pair: pending[0],
+  };
 }
 
 function origins(db: DbConnection, threadId: string) {
@@ -146,7 +208,15 @@ function carriedAttribution(db: DbConnection, threadId: string) {
     const thread = getThread(db, id);
     if (!thread) throw new Error("Missing origin thread");
     const previous = origins(db, id);
-    if (previous !== null || thread.originPluginId === "crew")
+    const launch = getThreadPluginMetadata(db, id, "bb:automation-origin");
+    if (launch.corrupt) throw new Error("Invalid automation launch");
+    const inherited = crewIds.optional().parse(launch.metadata.crewIds) ?? [];
+    for (const origin of inherited) ids.add(origin);
+    if (
+      previous !== null ||
+      inherited.length ||
+      thread.originPluginId === "crew"
+    )
       crewOrigin = true;
     for (const origin of previous ?? []) ids.add(origin);
     if (thread.lifecycleOwnerThreadId)
@@ -215,7 +285,7 @@ export async function providerHold(
   model: string | null,
   source?: DispatchSource,
 ): Promise<string | null> {
-  if (!requiresProviderAdmission(providerId, model)) return null;
+  const guarded = requiresProviderAdmission(providerId, model);
   try {
     const service = plugins.get(db);
     const thread = getThread(db, threadId);
@@ -226,45 +296,67 @@ export async function providerHold(
       thread.providerId !== providerId
     )
       return PROVIDER_ADMISSION_UNAVAILABLE;
+    if (
+      !guarded &&
+      service.getRpcHandler("automations", "automationRunOrigin").outcome !==
+        "found"
+    )
+      return null;
+    const spawned = thread.originPluginId === "automations";
+    const scoped = spawned ? undefined : automationScope(db, threadId, source);
+    const targetAutomation = scoped?.missing
+      ? automationOrigin.parse(
+          await readAdmissionRpc(
+            service,
+            db,
+            "automations",
+            "automationRunOrigin",
+            { threadId },
+          ),
+        )
+      : scoped?.pair;
+    if (targetAutomation && targetAutomation.projectId !== thread.projectId)
+      throw new Error("Mismatched target");
+    if (scoped && source) {
+      if (scoped.missing && targetAutomation)
+        scoped.origins.push(targetAutomation);
+      source.scope.work = {
+        origins: scoped.origins,
+        crewIds: targetAutomation ? null : scoped.crewIds,
+      };
+      if (targetAutomation && scoped.captureKeys.length)
+        saveQueuedAutomationScope(db, threadId, scoped.captureKeys, {
+          origins: [targetAutomation],
+          crewIds: null,
+        });
+    }
+    if (!guarded) return null;
     const { originCrewIds, crewOrigin } = carriedAttribution(db, threadId);
     if (
       originCrewIds.length > 0 &&
       originCrewIds.length !== origins(db, threadId)?.length
-    ) {
+    )
       saveAttribution(db, threadId, originCrewIds);
-    }
-    const scoped =
-      thread.originPluginId === "automations"
-        ? undefined
-        : automationScope(db, threadId, source);
-    if (scoped) {
-      if (source) source.scope.ids = scoped;
-      for (const id of scoped)
-        if (!originCrewIds.includes(id)) originCrewIds.push(id);
-    }
+    for (const id of scoped?.crewIds ?? [])
+      if (!originCrewIds.includes(id)) originCrewIds.push(id);
     const method = "providerEligibility";
     const lookup = service.getRpcHandler("crew", method);
-    if (lookup.outcome === "unknown-plugin" && !crewOrigin && !scoped?.length)
+    if (
+      lookup.outcome === "unknown-plugin" &&
+      !crewOrigin &&
+      !originCrewIds.length
+    )
       return null;
     if (lookup.outcome !== "found") throw new Error("Crew RPC unavailable");
-    const spawned = thread.originPluginId === "automations";
-    const liveTarget =
-      !spawned &&
-      !scoped &&
-      service.getRpcHandler("automations", "automationRunOrigin").outcome ===
-        "found" &&
-      (await readAdmissionRpc(
-        service,
-        db,
-        "automations",
-        "automationRunOrigin",
-        { threadId },
-      )) !== null;
-    if (scoped === null && !liveTarget) throw new Error("Missing target run");
     const decision = eligibility.parse(
       await readAdmissionRpc(service, db, "crew", method, {
         threadId,
         providerId,
+        ...(targetAutomation
+          ? { targetAutomation }
+          : spawned
+            ? {}
+            : { skipTargetAutomation: true }),
         ...(model !== null ? { model } : {}),
         ...(originCrewIds.length ? { originCrewIds } : {}),
       }),
@@ -277,18 +369,16 @@ export async function providerHold(
     ]);
     if (scoped !== undefined) {
       if (source && (decision.allowed || union.size)) {
-        source.scope.ids = [...union];
-        if (source.claimed)
-          saveQueuedAutomationScope(
-            db,
-            threadId,
-            source.claimed.map((row) => row.id),
-            source.scope.ids,
-          );
+        source.scope.work = { origins: scoped.origins, crewIds: [...union] };
+        if (targetAutomation && scoped.captureKeys.length)
+          saveQueuedAutomationScope(db, threadId, scoped.captureKeys, {
+            origins: [targetAutomation],
+            crewIds: [...union],
+          });
       }
     } else if (
-      (!liveTarget && union.size > (current?.length ?? 0)) ||
-      (!liveTarget && !decision.allowed && current === null)
+      union.size > (current?.length ?? 0) ||
+      (!decision.allowed && current === null)
     ) {
       saveAttribution(db, threadId, [...union]);
     } else if (decision.allowed && current?.length === 0) {

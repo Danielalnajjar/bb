@@ -54,6 +54,7 @@ export interface ThreadCreateServiceRequest extends Omit<
   ThreadCreateServiceRequestInput,
   "environment" | "pluginMetadata" | "providerId"
 > {
+  automationLaunch?: JsonObject | undefined;
   environment: EnvironmentArgs | ProviderEnvironmentArgs | null;
   pluginMetadata: { pluginId: string; metadata: JsonObject } | null;
   providerId: string;

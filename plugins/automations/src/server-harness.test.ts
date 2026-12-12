@@ -2527,6 +2527,56 @@ describe("automationRunOrigin", () => {
     }
   });
 
+  it("retains the live link across a competing idle event during send and queue wait", async () => {
+    const { harness } = await bootAutomationsPlugin();
+    let resume!: () => void;
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      const automation = await createAgentAutomation(harness, {
+        targetThreadId: THREAD_ID,
+      });
+      const expected = { projectId: PROJECT_ID, automationId: automation.id };
+      const thread = makeThreadResponse({
+        id: THREAD_ID,
+        projectId: PROJECT_ID,
+      });
+      harness.sdk.stub("threads.get", async () => thread);
+      harness.sdk.stub("threads.send", async () => {
+        await release;
+        return { ok: true };
+      });
+      const lookup = () =>
+        harness.callRpc("automationRunOrigin", { threadId: THREAD_ID });
+      await harness.callRpc("automations_run", expected);
+      await vi.waitFor(() =>
+        expect(harness.sdk.callsTo("threads.send")).toHaveLength(1),
+      );
+      const settle = () =>
+        harness.emitThreadEvent("experimental_thread.settled", {
+          outcome: "completed",
+          thread,
+          lastAssistantText: null,
+        });
+      const competing = settle();
+      expect(await lookup()).toEqual(expected);
+      harness.sdk.stub("threads.queue.list", async () => [
+        makeQueueEntry({ threadId: THREAD_ID, originPluginId: "automations" }),
+      ]);
+      resume();
+      await competing;
+      await settle();
+      expect(await lookup()).toEqual(expected);
+      harness.sdk.stub("threads.queue.list", async () => []);
+      await settle();
+      expect(await lookup()).toBeNull();
+    } finally {
+      resume();
+      await harness.dispose();
+    }
+  });
+
   it("uses only live target links, not completed runs or definitions", async () => {
     const { harness } = await bootAutomationsPlugin();
     try {

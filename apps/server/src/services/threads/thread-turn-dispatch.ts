@@ -1,3 +1,4 @@
+import type { AutomationWork } from "./provider-admission.js";
 import type {
   PromptInput,
   ResolvedThreadExecutionOptions,
@@ -34,7 +35,7 @@ interface DispatchTurnDuringReprovisionArgs {
   initiator: ThreadTurnInitiator;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
-  automationCrewIds?: string[] | undefined;
+  automationWork?: AutomationWork | undefined;
   originPluginId: string | null;
   retryOf?: TurnRequestRetryMarker;
   senderThreadId: string | null;
@@ -91,7 +92,7 @@ export async function dispatchTurnDuringReprovision(
       initiator: args.initiator,
       input: args.input,
       inputGroups: args.inputGroups,
-      automationCrewIds: args.automationCrewIds,
+      automationWork: args.automationWork,
       originPluginId: args.originPluginId,
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
       senderThreadId: args.senderThreadId,

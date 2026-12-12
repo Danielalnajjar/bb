@@ -133,12 +133,12 @@ export function recordQueuedMessageWait(
           executionInputSources: args.message.executionInputSources,
           compactFirst: args.message.compactFirst,
         });
-        if (args.message.scope?.ids)
+        if (args.message.scope?.work)
           saveQueuedAutomationScope(
             tx,
             args.thread.id,
             [created.id],
-            args.message.scope.ids,
+            args.message.scope.work,
           );
         return args.placement === "front"
           ? moveQueuedThreadMessageToFrontInTransaction(tx, created)

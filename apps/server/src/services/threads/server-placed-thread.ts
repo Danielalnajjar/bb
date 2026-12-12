@@ -1,3 +1,4 @@
+import type { AutomationWork } from "./provider-admission.js";
 import {
   getThread,
   hasStoredProviderTurnCompletedSince,
@@ -55,7 +56,7 @@ interface SendServerPlacedThreadMessageArgs {
   execution: ResolvedThreadExecutionOptions;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
-  automationCrewIds?: string[] | undefined;
+  automationWork?: AutomationWork | undefined;
   originPluginId: string | null;
   retryOf?: TurnRequestRetryMarker;
   senderUserId: string | null;
@@ -269,7 +270,7 @@ export function sendServerPlacedThreadMessage(
     initiator: args.author.initiator,
     input: args.input,
     inputGroups: args.inputGroups,
-    automationCrewIds: args.automationCrewIds,
+    automationWork: args.automationWork,
     originPluginId: args.originPluginId,
     senderUserId: args.senderUserId,
     queueInTransaction: ({ tx }) => {

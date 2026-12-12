@@ -196,6 +196,8 @@ function settleDispatchFailure(
   );
 }
 
+const sendingTargets = new Map<string, Promise<unknown>>();
+
 async function reuseTargetThreadForRun(
   bb: AgentRunApi,
   db: Db,
@@ -228,7 +230,7 @@ async function reuseTargetThreadForRun(
     runId: args.run.id,
     threadId: args.targetThreadId,
   });
-  await bb.sdk.threads.send({
+  const sending = bb.sdk.threads.send({
     threadId: args.targetThreadId,
     mode: "steer-if-active",
     input: [
@@ -243,6 +245,12 @@ async function reuseTargetThreadForRun(
     ],
     permissionMode: args.execution.permissionMode,
   });
+  sendingTargets.set(args.run.id, sending);
+  try {
+    await sending;
+  } finally {
+    sendingTargets.delete(args.run.id);
+  }
 }
 
 function closeRunForUnusableTargetThread(
@@ -376,11 +384,20 @@ function settledRunOutcome(
   }
 }
 
-export function settleAutomationRunsForThread(
-  bb: Pick<BbPluginApi, "realtime" | "pluginId">,
+async function hasQueuedAutomation(bb: ReconcileApi, threadId: string) {
+  const entries = await bb.sdk.threads.queue.list({ threadId });
+  return entries.some(
+    (entry) =>
+      z.object({ originPluginId: z.literal("automations") }).safeParse(entry)
+        .success,
+  );
+}
+
+export async function settleAutomationRunsForThread(
+  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
   db: Db,
   event: PluginThreadSettledEvent,
-): void {
+): Promise<void> {
   if (event.outcome === "deleted") {
     disableAutomationsForDeletedThreadEvent(bb, db, event.thread.id);
   }
@@ -388,6 +405,14 @@ export function settleAutomationRunsForThread(
   if (outcome === null) return;
   const threadId = event.thread.id;
   const runs = listRunningAutomationRunsByThread(db, threadId);
+  if (
+    runs.length &&
+    event.thread.originPluginId !== bb.pluginId &&
+    (event.outcome === "completed" || event.outcome === "failed")
+  ) {
+    await Promise.allSettled(runs.map((run) => sendingTargets.get(run.id)));
+    if (await hasQueuedAutomation(bb, threadId)) return;
+  }
   const now = Date.now();
   const changedProjects = new Set<string>();
   for (const run of runs) {
@@ -498,6 +523,19 @@ async function reconcileOutcome(
         thread.deletedAt !== null ? "deleted" : "archived"
       }`,
     };
+  }
+  if (
+    (thread.status === "idle" || thread.status === "error") &&
+    thread.originPluginId !== "automations"
+  ) {
+    try {
+      if (await hasQueuedAutomation(bb, run.threadId)) return null;
+    } catch (error) {
+      bb.log.warn(
+        `Could not check queued work of thread ${run.threadId}: ${errorMessage(error)}`,
+      );
+      return "unchecked";
+    }
   }
   switch (thread.status) {
     case "idle":

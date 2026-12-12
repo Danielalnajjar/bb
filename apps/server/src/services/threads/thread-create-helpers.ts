@@ -112,6 +112,7 @@ export function createThreadRecord(
       lifecycleOwnerThreadId: args.request.lifecycleOwnerThreadId,
       originKind: args.request.originKind,
       originPluginId: args.request.originPluginId ?? null,
+      automationLaunch: args.request.automationLaunch,
       pluginMetadata: args.request.pluginMetadata,
       visibility: args.request.visibility,
       parentNotifications: args.request.parentNotifications,

@@ -35,7 +35,7 @@ export default async function plugin(bb: BbPluginApi) {
   registerAutomationCli({ bb, service });
 
   bb.events.on("experimental_thread.settled", (event) => {
-    settleAutomationRunsForThread(bb, db, event);
+    return settleAutomationRunsForThread(bb, db, event);
   });
 
   bb.background.service("automation-sweep", {

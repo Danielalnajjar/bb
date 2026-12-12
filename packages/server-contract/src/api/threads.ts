@@ -576,7 +576,9 @@ export type ThreadGetQuery = z.infer<typeof threadGetQuerySchema>;
 
 export type ThreadPluginMetadataResponse = z.infer<typeof pluginMetadataSchema>;
 export const threadPluginMetadataQuerySchema = z
-  .object({ pluginId: pluginIdSchema })
+  .object({
+    pluginId: z.union([pluginIdSchema, z.literal("bb:automation-origin")]),
+  })
   .strict();
 export type ThreadPluginMetadataQuery = z.infer<
   typeof threadPluginMetadataQuerySchema

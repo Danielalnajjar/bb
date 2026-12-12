@@ -44,6 +44,7 @@ import {
   providerHold,
   PROVIDER_RECHECK_MS,
   type AutomationScope,
+  type AutomationWork,
 } from "./provider-admission.js";
 import { requiresProviderAdmission } from "@bb/host-daemon-contract";
 import { z } from "zod";
@@ -278,6 +279,7 @@ export function attemptDispatch(
   return runDispatchAttempt(deps, args, {
     deliveryMode: deliveryModeForSendMode(args.payload.mode),
     reattempted: false,
+    scope: {},
   });
 }
 
@@ -313,7 +315,7 @@ async function runOperationDispatch(
 interface DispatchAttemptRun {
   deliveryMode: QueuedMessageDeliveryMode;
   reattempted: boolean;
-  scope?: AutomationScope;
+  scope: AutomationScope;
 }
 
 async function runDispatchAttempt(
@@ -442,7 +444,7 @@ async function runDispatchAttempt(
     messagePayload,
     execution,
   );
-  const scope = (run.scope ??= { ids: undefined });
+  const { scope } = run;
   const queuedMessage: QueuedDispatchMessage = {
     scope,
     ...(beforePersist ? { beforePersistInTransaction: beforePersist } : {}),
@@ -488,7 +490,12 @@ async function runDispatchAttempt(
     return { kind: "queued", entry };
   };
 
-  if (requiresProviderAdmission(thread.providerId, execution.model)) {
+  if (
+    requiresProviderAdmission(thread.providerId, execution.model) ||
+    args.originPluginId === "automations" ||
+    claimed?.some((row) => row.originPluginId === "automations") ||
+    args.retryOf
+  ) {
     const reason = await providerHold(
       deps.db,
       thread.id,
@@ -670,7 +677,7 @@ async function runDispatchAttempt(
 
     if (firstDispatch && !serverPlaced) {
       admitted.value = await admitPendingThread(deps, {
-        automationCrewIds: scope.ids,
+        automationWork: scope.work,
         author,
         beforeDispatch,
         claimed,
@@ -780,7 +787,7 @@ async function runDispatchAttempt(
     let messageSequence: number;
     try {
       messageSequence = sendServerPlacedThreadMessage(deps, {
-        automationCrewIds: scope.ids,
+        automationWork: scope.work,
         author,
         beforeAppendInTransaction,
         execution,
@@ -836,7 +843,7 @@ async function runDispatchAttempt(
   try {
     messageSequence = await sendThreadMessage(deps, {
       environment,
-      automationCrewIds: scope.ids,
+      automationWork: scope.work,
       originPluginId: args.originPluginId,
       payload: resolvedPayload,
       senderUserId: args.senderUserId,
@@ -928,7 +935,7 @@ function consumeClaimedRows(
 }
 
 interface AdmitPendingThreadArgs {
-  automationCrewIds: string[] | undefined;
+  automationWork: AutomationWork | undefined;
   author: DispatchAuthor;
   beforeDispatch: SendThreadMessageTransactionPreflight | undefined;
   claimed: ClaimedQueuedThreadMessageRow[] | null;
@@ -992,7 +999,7 @@ async function admitPendingThread(
         const starting = getThread(tx, args.thread.id);
         if (starting === null) throw new PendingThreadAdmissionLost();
         const { messageSequence } = requestThreadProvision(deps, {
-          automationCrewIds: args.automationCrewIds,
+          automationWork: args.automationWork,
           author: args.author,
           thread: starting,
           environmentIntent: startContext.environmentIntent,
