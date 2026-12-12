@@ -1,5 +1,9 @@
 import { type PromptInput } from "./shared-types.js";
 
+export function attachmentMimeType(mimeType: string | undefined) {
+  return mimeType?.split(";")[0]?.trim().toLowerCase();
+}
+
 export function attachmentMediaType({
   path,
   mimeType,
@@ -7,7 +11,7 @@ export function attachmentMediaType({
   path: string;
   mimeType?: string;
 }): "audio" | "video" | null {
-  const type = mimeType?.split(";")[0]?.trim().toLowerCase();
+  const type = attachmentMimeType(mimeType);
   if (type?.startsWith("audio/")) return "audio";
   if (type?.startsWith("video/")) return "video";
   if (type && type !== "application/octet-stream") return null;

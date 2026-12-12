@@ -842,6 +842,23 @@ describe("toCodexDynamicTools", () => {
 });
 
 describe("toCodexUserInput", () => {
+  it.each(["flac", "mp4", "aac", "opus"])(
+    "rejects unsupported .%s audio before dispatch rather than pretending it was heard",
+    (extension) => {
+      const input: PromptInput[] = [
+        {
+          type: "localFile",
+          path: "/host/voice." + extension,
+          mimeType: "audio/" + extension,
+        },
+      ];
+      expect(() => toCodexUserInput(input, [], "gpt-6.3-astra")).toThrow(
+        /Codex.*audio.*M4A/i,
+      );
+      expect(toCodexUserInput(input, [], "gpt-6.2-sol")[0]?.type).toBe("text");
+    },
+  );
+
   it("routes original Astra audio and only the selected video at its staged path", () => {
     const input: PromptInput[] = [
       {
@@ -849,7 +866,7 @@ describe("toCodexUserInput", () => {
         path: "/host/recording.webm",
         mimeType: "audio/webm;codecs=opus",
       },
-      { type: "localFile", path: "/host/recording.mp4", mimeType: "audio/mp4" },
+      { type: "localFile", path: "/host/recording.m4a", mimeType: "audio/mp4" },
       { type: "localFile", path: "/host/drop.WAV" },
       {
         type: "localFile",
@@ -861,7 +878,7 @@ describe("toCodexUserInput", () => {
     const result = toCodexUserInput(input, [], "gpt-6.3-astra");
     expect(result.slice(0, 3)).toEqual([
       { type: "localAudio", path: "/host/recording.webm" },
-      { type: "localAudio", path: "/host/recording.mp4" },
+      { type: "localAudio", path: "/host/recording.m4a" },
       { type: "localAudio", path: "/host/drop.WAV" },
     ]);
     expect(result[3]).toMatchObject({

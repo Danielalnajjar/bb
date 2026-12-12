@@ -1001,6 +1001,23 @@ async function tap() {
   });
 }
 
+it("stages the browser MP4 audio fallback as M4A without altering its bytes", async () => {
+  class Mp4Recorder extends Recorder {
+    static isTypeSupported = (type?: string) => type === "audio/mp4";
+    mimeType = "audio/mp4;codecs=mp4a.40.2";
+  }
+  vi.stubGlobal("MediaRecorder", Mp4Recorder);
+  const { result, attach } = chatVoice("thread/mp4");
+  await act(async () => result.current.start());
+  vi.advanceTimersByTime(1500);
+  await act(async () => result.current.stop());
+  const file = attach.mock.calls[0]![0][0]!;
+  expect(file.name).toBe("recording.m4a");
+  expect(file.type).toBe("audio/mp4;codecs=mp4a.40.2");
+  expect(await file.text()).toBe("recorded audio");
+  expect(transcribeVoiceInput).not.toHaveBeenCalled();
+});
+
 it("sends original audio once with the existing draft on a second isolated right Command tap", async () => {
   const { result, attach, submit, getCurrent } = chatVoice("thread/tap");
   await act(async () => {

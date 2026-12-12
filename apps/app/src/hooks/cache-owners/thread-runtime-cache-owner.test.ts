@@ -213,6 +213,49 @@ describe("thread runtime cache owner", () => {
     });
   });
 
+  it("keeps audio and video MIME distinct on the pending row, even without a name", async () => {
+    const queryClient = createAppQueryClient();
+    const key = threadTimelineQueryKey("thread-1");
+    queryClient.setQueryData(key, makeTimelineResponse());
+    await beginSendThreadMessageTransaction({
+      queryClient,
+      request: {
+        id: "thread-1",
+        mode: "auto",
+        input: [
+          {
+            type: "localFile",
+            path: "uploads/recording.webm",
+            name: "voice.webm",
+            mimeType: "audio/webm;codecs=opus",
+          },
+          {
+            type: "localFile",
+            path: "uploads/memo.mp4",
+            mimeType: "audio/mp4",
+          },
+          {
+            type: "localFile",
+            path: "uploads/movie.mp4",
+            name: "movie.mp4",
+            mimeType: "video/mp4",
+          },
+        ],
+      },
+    });
+    expect(
+      queryClient.getQueryData<ThreadTimelineResponse>(key)?.rows[0],
+    ).toMatchObject({
+      attachments: {
+        localFileDetails: [
+          { name: "voice.webm", mimeType: "audio/webm;codecs=opus" },
+          { name: "memo.mp4", mimeType: "audio/mp4" },
+          { name: "movie.mp4", mimeType: "video/mp4" },
+        ],
+      },
+    });
+  });
+
   it("updates queued message content without changing its queue position", async () => {
     const queryClient = createAppQueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retry: false } },

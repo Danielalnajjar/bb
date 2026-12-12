@@ -32,7 +32,7 @@ import {
   OPTIMISTIC_TIMELINE_ROW_ID_PREFIX,
   shouldQueueFollowUpMessage,
 } from "@bb/client-core";
-import { collectPromptAttachments } from "@/lib/prompt-attachments";
+import { parsePromptInput } from "@bb/thread-view";
 import { prependPromptHistoryEntry } from "@/lib/prompt-history";
 import {
   applyQueuedMessageReorder,
@@ -631,17 +631,18 @@ function buildOptimisticUserMessageRow({
     )
     .map((entry) => entry.text)
     .join("\n\n");
-  const attachments = collectPromptAttachments(input);
+  const attachments = parsePromptInput(input);
   const timelineAttachments: TimelineConversationAttachments | null =
-    attachments
+    attachments &&
+    (attachments.webImages || attachments.localImages || attachments.localFiles)
       ? {
           webImages: attachments.webImages,
           localImages: attachments.localImages,
           localFiles: attachments.localFiles,
-          imageUrls: attachments.imageUrls ?? [],
-          localImagePaths: attachments.localImagePaths ?? [],
-          localFilePaths: attachments.localFilePaths ?? [],
-          localFileDetails: attachments.localFileDetails ?? [],
+          imageUrls: attachments.imageUrls,
+          localImagePaths: attachments.localImagePaths,
+          localFilePaths: attachments.localFilePaths,
+          localFileDetails: attachments.localFileDetails,
         }
       : null;
   return {
