@@ -3878,6 +3878,10 @@ export interface ExperimentalComposerRendererApi {
    * given. bb releases local previews when attachments leave the draft.
    */
   attachmentSrc(path: string, projectId?: string): string;
+  attachmentMediaType(attachment: {
+    path: string;
+    mimeType?: string;
+  }): "audio" | "video" | null;
 }
 
 /**

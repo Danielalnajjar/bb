@@ -5,6 +5,7 @@ import type { BridgeMcpServer } from "@get-bb/plugin-sdk/provider-bridge";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  experimental_attachmentMediaType as attachmentMediaType,
   isStandaloneBuiltinCompactCommand,
   type DynamicTool,
   type PromptInput,
@@ -500,6 +501,7 @@ interface CodexBridgeSession {
   constructionSignature: string;
   grantedWriteRoots: string[];
   environmentHash: string;
+  turnModel: string | undefined;
   turnPermissionSettings: ReturnType<typeof toCodexPermissionSettings>;
   openCodexTurnIds: Set<string>;
   responseOpenedTurns: Map<string, ResponseOpenedTurn>;
@@ -1465,6 +1467,7 @@ async function constructThreadSession(
     ),
     grantedWriteRoots: decoded.additionalWorkspaceWriteRoots,
     environmentHash: envHash,
+    turnModel: decoded.sessionOptions.model,
     turnPermissionSettings: toCodexPermissionSettings({
       additionalWorkspaceWriteRoots: decoded.additionalWorkspaceWriteRoots,
       gitWritableRoots: [],
@@ -1746,6 +1749,7 @@ function registerResumableSession(session: CodexBridgeSession): void {
     constructionSignature: session.constructionSignature,
     grantedWriteRoots: session.grantedWriteRoots,
     environmentHash: session.environmentHash,
+    turnModel: session.turnModel,
     turnPermissionSettings: session.turnPermissionSettings,
     openCodexTurnIds: new Set(),
     pendingChildRequests: new Map(),
@@ -2273,9 +2277,10 @@ const skillListSchema = z.object({
   ),
 });
 
-async function resolveCodexSkillInput(
+async function resolveCodexInput(
   session: CodexBridgeSession,
   input: PromptInput[],
+  model: string | undefined,
 ) {
   if (
     !input.some(
@@ -2283,7 +2288,7 @@ async function resolveCodexSkillInput(
         chunk.type === "text" && selectedSkillMentions(chunk).length > 0,
     )
   )
-    return toCodexUserInput(input);
+    return toCodexUserInput(input, [], model);
   if (session.connection === null)
     throw new Error("Codex session is disconnected");
   const result = await session.connection.request({
@@ -2297,6 +2302,7 @@ async function resolveCodexSkillInput(
     result.data.flatMap((entry) =>
       entry.skills.filter((skill) => skill.enabled),
     ),
+    model,
   );
 }
 
@@ -2384,14 +2390,18 @@ async function handleTurnStart(
         codexThreadId,
         decoded,
       );
+      const previousModel = session.turnModel;
+      const model = decoded.sessionOptions.model ?? previousModel;
+      const turnInput = await resolveCodexInput(session, input, model);
       const previousPermissions = session.turnPermissionSettings;
+      session.turnModel = model;
       session.turnPermissionSettings = permissionSettings;
       result = await connection
         .request({
           method: "turn/start",
           params: {
             threadId: codexThreadId,
-            input: await resolveCodexSkillInput(session, input),
+            input: turnInput,
             approvalPolicy: permissionSettings.approvalPolicy,
             approvalsReviewer: permissionSettings.approvalsReviewer,
             sandboxPolicy: permissionSettings.sandboxPolicy,
@@ -2403,6 +2413,7 @@ async function handleTurnStart(
         })
         .catch((error: unknown) => {
           if (session.turnPermissionSettings === permissionSettings) {
+            session.turnModel = previousModel;
             session.turnPermissionSettings = previousPermissions;
           }
           throw error;
@@ -2487,12 +2498,28 @@ async function handleTurnSteer(
       await handleTurnStart(id, params);
       return;
     }
+    const requested = decoded.sessionOptions.model ?? session.turnModel;
+    if (
+      (requested === "gpt-6.3-astra") !==
+        (session.turnModel === "gpt-6.3-astra") &&
+      params.input.some(
+        (chunk) => chunk.type === "localFile" && attachmentMediaType(chunk),
+      )
+    ) {
+      throw new Error(
+        "The active turn uses a different model. Queue the media or wait for the turn to finish.",
+      );
+    }
     await session.connection.request({
       method: "turn/steer",
       params: {
         threadId: session.codexThreadId,
         expectedTurnId: params.expectedTurnId,
-        input: await resolveCodexSkillInput(session, params.input),
+        input: await resolveCodexInput(
+          session,
+          params.input,
+          session.turnModel,
+        ),
       },
       resultSchema: ignoredChildResultSchema,
     });

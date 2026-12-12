@@ -630,6 +630,7 @@ async function applyNewThreadComposerSelection(
 
 async function uploadNewThreadAttachments({
   files,
+  reportFor,
   projectId,
   promptDraft,
   uploadPromptAttachment,
@@ -639,6 +640,7 @@ async function uploadNewThreadAttachments({
   setAttachmentError,
 }: {
   files: File[];
+  reportFor?: "origin";
   projectId: string;
   promptDraft: PromptDraftController;
   uploadPromptAttachment: Pick<
@@ -665,7 +667,10 @@ async function uploadNewThreadAttachments({
           file: upload.file,
         });
         promptDraft.addAttachment(uploaded);
-        if (currentUploadTargetRef.current === capturedTarget) {
+        if (
+          reportFor === "origin" ||
+          currentUploadTargetRef.current === capturedTarget
+        ) {
           added.push(uploaded);
         }
       } catch (error) {
@@ -1765,9 +1770,10 @@ export function NewThreadComposer({
     currentUploadTargetRef.current = uploadTargetKey;
   }, [uploadTargetKey]);
   const handleAttachFiles = useCallback(
-    (files: File[]) =>
+    (files: File[], reportFor?: "origin") =>
       uploadNewThreadAttachments({
         files,
+        reportFor,
         projectId,
         promptDraft,
         uploadPromptAttachment,

@@ -44,10 +44,13 @@ export function buildPromptInputs(args: {
   images?: readonly string[];
   plan?: boolean;
 }): PromptInput[] {
+  const text: PromptInput[] = args.plan
+    ? [createBuiltinPlanCommandTextInput(args.message)]
+    : args.message
+      ? [{ type: "text", text: args.message, mentions: [] }]
+      : [];
   return [
-    args.plan
-      ? createBuiltinPlanCommandTextInput(args.message)
-      : { type: "text", text: args.message, mentions: [] },
+    ...text,
     ...(args.files ?? []).map((path): PromptInput => ({
       type: "localFile",
       path,

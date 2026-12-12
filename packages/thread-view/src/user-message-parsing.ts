@@ -13,6 +13,7 @@ import type {
   EventProjectionTurnRequest,
   EventProjectionUserMessage,
 } from "./event-projection-types.js";
+import { fileNameFromPath } from "./timeline-path-display.js";
 import { messageId } from "./format-helpers.js";
 import { assertNever } from "./assert-never.js";
 import { eventProjectionMessageTurnScopeFields } from "./message-scope.js";
@@ -86,10 +87,11 @@ export function parsePromptInput(
         localFiles += 1;
         if (part.path.length > 0) {
           localFilePaths.push(part.path);
-          if (part.name)
+          if (part.name || part.mimeType)
             localFileDetails.push({
               path: part.path,
-              name: part.name,
+              name: part.name ?? fileNameFromPath(part.path),
+              ...(part.mimeType ? { mimeType: part.mimeType } : {}),
               sizeBytes: part.sizeBytes ?? null,
             });
         }

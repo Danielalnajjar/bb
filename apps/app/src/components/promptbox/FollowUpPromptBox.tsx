@@ -311,6 +311,16 @@ function FollowUpPromptBoxWithComposer({
         }
       : (pluginComposerHost ?? undefined),
     composerScope ? composerScopeIdentity(composerScope) : null,
+    voiceDraft
+      ? {
+          execution,
+          attachments,
+          isSubmitting: composer.isFollowUpSubmitting,
+          canSubmit:
+            canSubmit && (!steerOnPrimarySubmit || composer.canModifierSubmit),
+          destination: pluginComposerHost?.textEffectKey,
+        }
+      : undefined,
   );
   const isCompactViewport = useIsCompactViewport();
   const isPointerCoarse = usePointerCoarse();

@@ -114,6 +114,14 @@ describe("user message parsing", () => {
       ],
     });
   });
+  it("preserves audio MIME for ambiguous WebM paths without a display name", () => {
+    const path = "Attachments/clip.webm";
+    const mimeType = "audio/webm;codecs=opus";
+    expect(
+      parsePromptInput([{ type: "localFile", path, mimeType }])
+        ?.localFileDetails,
+    ).toEqual([{ path, name: "clip.webm", mimeType, sizeBytes: null }]);
+  });
   it("omits agent-only prompt input parts from timeline text and attachments", () => {
     const parsed = parsePromptInput([
       {

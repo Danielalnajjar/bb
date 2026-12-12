@@ -2,6 +2,7 @@ import { createMicrophoneRecordingStream } from "@/lib/microphone-recording-stre
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -47,6 +48,7 @@ type VoiceInputState = "idle" | "recording" | "transcribing" | "error";
 
 interface UseVoiceInputOptions {
   recordingKey: string | null;
+  onRecording?: (file: File, delivery: VoiceDelivery) => Promise<void>;
   onTranscript: (
     transcript: string,
     delivery: VoiceDelivery,
@@ -246,7 +248,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
   const streamRef = useRef<MediaStream | null>(null);
   const startedAtMsRef = useRef<number | null>(null);
   const promptContextRef = useRef<string | undefined>(undefined);
-  const shouldTranscribeRef = useRef(true);
+  const keepRecordingRef = useRef(true);
   const deliveryRef = useRef<VoiceDelivery>("insert");
   const mountedRef = useRef(true);
   const acceptedRecordingPendingRef = useRef(false);
@@ -259,7 +261,12 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
   const [state, setState] = useState<VoiceInputState>("idle");
   const [delivery, setDelivery] = useState<VoiceDelivery>("insert");
   const [ephemeralRecordingKey] = useState(createEphemeralRecordingKey);
-  const recordingKey = options.recordingKey ?? ephemeralRecordingKey;
+  const key = options.recordingKey ?? ephemeralRecordingKey;
+  const recordingKey = options.onRecording ? `${key}/audio` : key;
+  const currentRecordingKey = useRef(recordingKey);
+  useLayoutEffect(() => {
+    currentRecordingKey.current = recordingKey;
+  }, [recordingKey]);
   const persistRecordings = options.recordingKey !== null;
   const failedRecordings = useFailedVoiceRecordings(recordingKey);
   const [{ isSupported, reason: unsupportedReason }] = useState(() =>
@@ -422,16 +429,16 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
     void sentinel.release().catch(() => {});
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       const active = activeRecordingRef.current;
       if (active) {
         if (acceptOnUnmountRef.current) {
           deliveryRef.current = "insert";
-          shouldTranscribeRef.current = true;
+          keepRecordingRef.current = true;
           acceptedRecordingPendingRef.current = true;
         } else {
-          shouldTranscribeRef.current = false;
+          keepRecordingRef.current = false;
         }
         active.end(acceptOnUnmountRef.current);
       }
@@ -443,7 +450,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       releaseRecordingWakeLock();
       if (!acceptedRecordingPending) stopMediaStream();
     };
-  }, [releaseRecordingWakeLock, stopMediaStream]);
+  }, [recordingKey, releaseRecordingWakeLock, stopMediaStream]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -481,6 +488,13 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       result: TranscriptionResult,
       onCancel: "discard" | "keep",
     ) => {
+      if (recording.key !== currentRecordingKey.current) {
+        failVoiceRecording(
+          recording.id,
+          "Composer changed. Retry here to transcribe.",
+        );
+        return;
+      }
       if (result.kind === "cancelled") {
         if (onCancel === "discard") {
           void deleteVoiceRecording(recording.id);
@@ -536,6 +550,19 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
     [options, runTranscription, settleTranscription],
   );
 
+  const attachRecording = useCallback(
+    async (recording: VoiceRecording, delivery: VoiceDelivery) => {
+      if (!options.onRecording) return;
+      try {
+        await options.onRecording(recording.file, delivery);
+        void deleteVoiceRecording(recording.id);
+      } catch (error) {
+        failVoiceRecording(recording.id, resolveRecordingErrorMessage(error));
+      }
+    },
+    [options],
+  );
+
   const start = useCallback(async () => {
     if (!isSupported) {
       showError(voiceUnsupportedMessage(unsupportedReason));
@@ -556,8 +583,8 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       releaseRecordingWakeLock();
       stopMediaStream();
 
-      if (!shouldTranscribeRef.current) {
-        shouldTranscribeRef.current = true;
+      if (!keepRecordingRef.current) {
+        keepRecordingRef.current = true;
         promptContextRef.current = undefined;
         setState("idle");
         return;
@@ -591,7 +618,18 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
         },
         { persist: persistRecordings },
       );
-      await transcribeRecording(recording);
+      if (recording.key !== currentRecordingKey.current) {
+        failVoiceRecording(
+          recording.id,
+          "Composer changed. Retry in the original composer.",
+        );
+        setState("idle");
+      } else if (options.onRecording) {
+        setState("idle");
+        await attachRecording(recording, recording.delivery);
+      } else {
+        await transcribeRecording(recording);
+      }
     };
 
     const startBrowserCapture = async (): Promise<VoiceCapture | null> => {
@@ -650,7 +688,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       recordingPreferenceRef.current = preferredAudioInputDeviceId;
       startedAtMsRef.current = Date.now();
       promptContextRef.current = options.getPromptContext?.();
-      shouldTranscribeRef.current = true;
+      keepRecordingRef.current = true;
       acceptedRecordingPendingRef.current = false;
       acceptOnUnmountRef.current = persistRecordings;
       shouldHoldWakeLockRef.current = true;
@@ -672,7 +710,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       activeRecordingRef.current = null;
       startedAtMsRef.current = null;
       promptContextRef.current = undefined;
-      shouldTranscribeRef.current = true;
+      keepRecordingRef.current = true;
       acceptedRecordingPendingRef.current = false;
       transcriptionAbortRef.current = null;
       releaseRecordingWakeLock();
@@ -702,6 +740,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
     state,
     stopMediaStream,
     transcribeRecording,
+    attachRecording,
   ]);
 
   const stop = useCallback(
@@ -716,7 +755,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       }
       deliveryRef.current = nextDelivery;
       setDelivery(nextDelivery);
-      shouldTranscribeRef.current = true;
+      keepRecordingRef.current = true;
       acceptedRecordingPendingRef.current = true;
       active.end(true);
     },
@@ -727,12 +766,18 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
     (recording: FailedVoiceRecording) => {
       const signal = startVoiceRecordingRetry(recording.id);
       if (!signal) return;
+      if (options.onRecording) {
+        void attachRecording(recording, "insert").finally(() =>
+          finishVoiceRecordingRetry(recording.id, signal),
+        );
+        return;
+      }
       void runTranscription(recording, signal, undefined).then((result) => {
         if (!finishVoiceRecordingRetry(recording.id, signal)) return;
         return settleTranscription(recording, result, "keep");
       });
     },
-    [runTranscription, settleTranscription],
+    [attachRecording, options, runTranscription, settleTranscription],
   );
 
   const discard = useCallback((recording: FailedVoiceRecording) => {
@@ -744,9 +789,13 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
   }, []);
 
   const cancel = useCallback(() => {
+    if (startingRef.current && !activeRecordingRef.current) {
+      stopMediaStream();
+      return;
+    }
     if (state === "recording") {
       const active = activeRecordingRef.current;
-      shouldTranscribeRef.current = false;
+      keepRecordingRef.current = false;
       acceptedRecordingPendingRef.current = false;
       if (active) {
         active.end(false);
@@ -764,7 +813,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       }
       setState("idle");
     }
-  }, [state]);
+  }, [state, stopMediaStream]);
 
   return {
     state,

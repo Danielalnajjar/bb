@@ -5,23 +5,10 @@ import {
   experimental_useComposerRenderer as useComposerRenderer,
   type ComposerAttachment,
   type ExperimentalComposerPendingUpload as PendingAttachmentUpload,
-  type ExperimentalComposerRendererApi,
 } from "@get-bb/plugin-sdk/app";
-import {
-  isImageAttachment,
-  isVideoAttachment,
-  wrappedIndex,
-} from "./attachments";
+import { isImageAttachment, wrappedIndex } from "./attachments";
 import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Icon } from "@/components/ui/icon";
-
-function resolveAttachmentPreviewSrc(
-  renderer: ExperimentalComposerRendererApi,
-  path: string,
-  attachmentProjectId: string | undefined,
-): string {
-  return renderer.attachmentSrc(path, attachmentProjectId);
-}
 
 const FILE_ATTACHMENT_PILL_CLASS =
   "inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-surface-recessed px-2 py-0.5 text-xs text-muted-foreground";
@@ -36,14 +23,8 @@ interface AttachmentPreviewProps {
   onRemoveAttachment?: (path: string) => void;
 }
 
-function isImageUpload(upload: PendingAttachmentUpload): boolean {
-  return (
-    upload.file.type.startsWith("image/") ||
-    isVideoAttachment({ path: upload.file.name, mimeType: upload.file.type })
-  );
-}
-
 function ImageUploadPreview({ file }: { file: File }) {
+  const { attachmentMediaType } = useComposerRenderer();
   const [previewUrl, setPreviewUrl] = useState<string>();
   useEffect(() => {
     const url = URL.createObjectURL(file);
@@ -59,7 +40,8 @@ function ImageUploadPreview({ file }: { file: File }) {
     >
       <span className="block h-16 w-24">
         {previewUrl ? (
-          isVideoAttachment({ path: file.name, mimeType: file.type }) ? (
+          attachmentMediaType({ path: file.name, mimeType: file.type }) ===
+          "video" ? (
             <VideoThumbnail src={previewUrl} className="opacity-50" />
           ) : (
             <img
@@ -121,23 +103,36 @@ export function AttachmentPreview({
   onRemoveAttachment,
 }: AttachmentPreviewProps) {
   const renderer = useComposerRenderer();
+  const { attachmentMediaType } = renderer;
+  function isImageUpload(upload: PendingAttachmentUpload): boolean {
+    return (
+      upload.file.type.startsWith("image/") ||
+      attachmentMediaType({
+        path: upload.file.name,
+        mimeType: upload.file.type,
+      }) === "video"
+    );
+  }
+
   const imageAttachments = attachments.filter(
     (attachment) =>
-      isImageAttachment(attachment) || isVideoAttachment(attachment),
+      isImageAttachment(attachment) ||
+      attachmentMediaType(attachment) === "video",
   );
   const nonImageAttachments = attachments.filter(
     (attachment) =>
-      !isImageAttachment(attachment) && !isVideoAttachment(attachment),
+      !isImageAttachment(attachment) &&
+      attachmentMediaType(attachment) !== "video",
   );
   const imageUploads = pendingUploads.filter(isImageUpload);
   const fileUploads = pendingUploads.filter((upload) => !isImageUpload(upload));
   const attachmentImageItems = imageAttachments.map((attachment) => ({
-    mediaType: isVideoAttachment(attachment)
-      ? ("video" as const)
-      : ("image" as const),
+    mediaType:
+      attachmentMediaType(attachment) === "video"
+        ? ("video" as const)
+        : ("image" as const),
     alt: attachment.name,
-    src: resolveAttachmentPreviewSrc(
-      renderer,
+    src: renderer.attachmentSrc(
       attachment.path,
       attachment.sourceProjectId ?? attachmentProjectId,
     ),
@@ -198,7 +193,7 @@ export function AttachmentPreview({
                     onClick={() => onExpandedImageIndexChange(index)}
                     aria-label={attachment.name}
                   >
-                    {isVideoAttachment(attachment) ? (
+                    {attachmentMediaType(attachment) === "video" ? (
                       <VideoThumbnail src={attachmentImageItems[index]!.src} />
                     ) : (
                       <img
@@ -245,6 +240,18 @@ export function AttachmentPreview({
                     name={attachment.name}
                     path={attachment.path}
                   />
+                  {attachmentMediaType(attachment) === "audio" ? (
+                    <audio
+                      aria-label={attachment.name}
+                      controls
+                      preload="none"
+                      className="h-8 w-60 max-w-full min-w-36"
+                      src={renderer.attachmentSrc(
+                        attachment.path,
+                        attachment.sourceProjectId ?? attachmentProjectId,
+                      )}
+                    />
+                  ) : null}
                   {onRemoveAttachment ? (
                     <span className="relative size-4 shrink-0">
                       <button

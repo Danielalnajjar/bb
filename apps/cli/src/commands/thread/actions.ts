@@ -12,7 +12,11 @@ import { threadEnvironmentUnavailableApiErrorSchema } from "@bb/server-contract"
 import { action, CliExitError } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";
 import { outputJson, reportOperation } from "../../command-result.js";
-import { requireTextInput, TEXT_FILE_HELP_SUFFIX } from "../../text-input.js";
+import {
+  requireTextInput,
+  resolveTextInput,
+  TEXT_FILE_HELP_SUFFIX,
+} from "../../text-input.js";
 import {
   BbHttpError,
   type ThreadRetryResult,
@@ -595,7 +599,11 @@ export function registerActionsCommands(
           inlineMessage: string | undefined,
           opts: ThreadTellCommandOptions,
         ) => {
-          const message = await requireTextInput({
+          const readMessage =
+            !opts.plan && opts.file?.length
+              ? resolveTextInput
+              : requireTextInput;
+          const message = await readMessage({
             file: opts.messageFile,
             fileLabel: "--message-file",
             inline: inlineMessage,
@@ -605,7 +613,7 @@ export function registerActionsCommands(
           const response = await postThreadMessage({
             getUrl,
             threadId: id,
-            message,
+            message: message ?? "",
             mode: resolveThreadMessageMode(opts.mode, senderThreadId),
             model: opts.model,
             permissionMode: parsePermissionMode(opts.permissionMode),

@@ -22,7 +22,10 @@ interface UseComposerAttachmentUploadsArgs {
 interface UseComposerAttachmentUploadsResult {
   bottomAttachmentError: string | null;
   setBottomAttachmentError: (error: string | null) => void;
-  handleAttachBottomFiles: (files: File[]) => Promise<PromptDraftAttachment[]>;
+  handleAttachBottomFiles: (
+    files: File[],
+    reportFor?: "origin",
+  ) => Promise<PromptDraftAttachment[]>;
   isAttachingBottomFiles: boolean;
   bottomPendingUploads: readonly PendingAttachmentUpload[];
   inlineAttachmentError: string | null;
@@ -50,7 +53,10 @@ interface DraftAttachmentFailure {
 interface UseDraftAttachmentUploadsResult {
   attachmentError: string | null;
   setAttachmentError: (error: string | null) => void;
-  handleAttachFiles: (files: File[]) => Promise<PromptDraftAttachment[]>;
+  handleAttachFiles: (
+    files: File[],
+    reportFor?: "origin",
+  ) => Promise<PromptDraftAttachment[]>;
   isAttachingFiles: boolean;
   pendingUploads: readonly PendingAttachmentUpload[];
 }
@@ -138,7 +144,7 @@ export function useDraftAttachmentUploads({
     [targetKey],
   );
   const handleAttachFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], reportFor?: "origin") => {
       const activeTarget = targetRef.current;
       if (!activeTarget || files.length === 0) return [];
       setFailure({ targetKey: activeTarget.key, message: null });
@@ -147,7 +153,8 @@ export function useDraftAttachmentUploads({
         target: activeTarget,
         upload: (file) =>
           uploadPromptAttachment.mutateAsync({ projectId, file }),
-        getCurrentTarget: () => targetRef.current,
+        getCurrentTarget: () =>
+          reportFor === "origin" ? activeTarget : targetRef.current,
         onUploadSettled: (upload) => finishUploads([upload]),
       });
       if (

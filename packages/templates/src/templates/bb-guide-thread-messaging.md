@@ -12,6 +12,7 @@ Messaging commands require an explicit thread ID or --self.
 Messaging:
 
   bb thread tell <id> <message>            Send a follow-up message
+  bb thread tell <id> --file <path>        Send a file without extra text
   bb thread tell <id> --message-file <path>
                                            Read the message from a file; `-` reads stdin. Use this for
                                            multi-line or Markdown messages: inside double quotes the

@@ -334,6 +334,7 @@ export {
   acpNativeReasoningSchema,
   acpPermissionCliSchema,
   acpReasoningCliSchema,
+  attachmentMediaType as experimental_attachmentMediaType,
   backgroundTaskItemStatus,
   dynamicToolSchema,
   instructionModeValues,

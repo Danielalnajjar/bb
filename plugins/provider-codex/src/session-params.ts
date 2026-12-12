@@ -1,5 +1,6 @@
 import { experimental_selectedSkillMentions as selectedSkillMentions } from "@get-bb/plugin-sdk/provider-bridge";
 import {
+  experimental_attachmentMediaType as attachmentMediaType,
   jsonValueSchema,
   type BridgeMcpServer,
   type PermissionEscalation,
@@ -591,6 +592,7 @@ function codexSkillDirectoryName(skill: CodexCatalogSkill): string {
 export function toCodexUserInput(
   input: PromptInput[],
   skills: readonly CodexCatalogSkill[] = [],
+  model?: string,
 ): CodexUserInput[] {
   const selected = new Map<string, CodexUserInput>();
   for (const chunk of input) {
@@ -617,6 +619,18 @@ export function toCodexUserInput(
       case "localImage":
         return { type: "localImage", path: chunk.path };
       case "localFile":
+        if (model === "gpt-6.3-astra") {
+          const media = attachmentMediaType(chunk);
+          if (media === "audio")
+            return { type: "localAudio", path: chunk.path };
+          if (media === "video") {
+            return {
+              type: "text",
+              text: `[Attached video: ${JSON.stringify(chunk.path)}. If the request requires viewing or listening to this video, use video_understanding with this exact file path. If unavailable or unsuccessful, say so.]`,
+              text_elements: [],
+            };
+          }
+        }
         return {
           type: "text",
           text: chunk.name

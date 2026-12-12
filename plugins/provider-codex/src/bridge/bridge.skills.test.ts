@@ -29,12 +29,18 @@ it("resolves selected skills for both turn start and steering through the app-se
   stubFakeCodexAppServer(script);
   const harness = createBridgeJsonRpcTestHarness(handleLine);
   const threadId = "thr_skill_input_1";
+  const options = { ...FULL_ACCESS_SESSION_OPTIONS, model: "gpt-6.3-astra" };
+  const audio = {
+    type: "localFile",
+    path: join(cwd, "recording.m4a"),
+    mimeType: "audio/mp4",
+  };
   try {
     harness.sendRequest(1, "thread/start", {
       threadId,
       cwd,
       instructionMode: "append",
-      options: FULL_ACCESS_SESSION_OPTIONS,
+      options,
     });
     const started = await harness.waitForResponse(1);
     expect(started.error).toBeUndefined();
@@ -67,8 +73,9 @@ it("resolves selected skills for both turn start and steering through the app-se
       input: [
         { type: "text", text: "/wait-for-interrupt", mentions: [] },
         selection,
+        audio,
       ],
-      options: FULL_ACCESS_SESSION_OPTIONS,
+      options,
     });
     expect((await harness.waitForResponse(2)).error).toBeUndefined();
     harness.sendRequest(3, "turn/steer", {
@@ -76,10 +83,21 @@ it("resolves selected skills for both turn start and steering through the app-se
       providerThreadId,
       expectedTurnId: "turn-fx-1",
       clientRequestId: "creq_2345678924",
-      input: [selection],
-      options: FULL_ACCESS_SESSION_OPTIONS,
+      input: [selection, audio],
+      options,
     });
     expect((await harness.waitForResponse(3)).error).toBeUndefined();
+    harness.sendRequest(5, "turn/steer", {
+      threadId,
+      providerThreadId,
+      expectedTurnId: "turn-fx-1",
+      clientRequestId: "creq_2345678925",
+      input: [audio],
+      options: { ...options, model: "gpt-6.2-sol" },
+    });
+    expect((await harness.waitForResponse(5)).error?.message).toContain(
+      "different model",
+    );
     const requests = readFileSync(log, "utf8")
       .trim()
       .split("\n")
@@ -104,6 +122,7 @@ it("resolves selected skills for both turn start and steering through the app-se
         requests.find((request) => request.method === method)?.params.input,
       ).toEqual(
         expect.arrayContaining([
+          { type: "localAudio", path: audio.path },
           { type: "skill", name: "teach", path: skillPath },
         ]),
       );
