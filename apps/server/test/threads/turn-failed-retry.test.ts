@@ -1,7 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createScriptedEchoRuntime } from "@bb/agent-runtime/test";
+import {
+  createFakePluginHost,
+  type FakePluginBehaviorDrivers,
+} from "@get-bb/plugin-sdk/testing";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -18,10 +22,12 @@ import {
 import {
   createStandaloneBuiltinCompactCommandInput,
   threadSchema,
+  type ThreadEvent,
   type ThreadQueuedMessage,
 } from "@bb/domain";
 import type { PluginHookName } from "@get-bb/plugin-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   invokePluginInline,
   setPluginHookProvider,
@@ -51,6 +57,7 @@ import {
 import { textInput } from "../helpers/prompt-input.js";
 import {
   forgetQueuedCommand,
+  internalAuthHeaders,
   reportQueuedCommandError,
   waitForQueuedCommand,
 } from "../helpers/commands.js";
@@ -121,7 +128,7 @@ function recordTurnFailedAnnouncements(): string[] {
 }
 
 function seedFailableThread(harness: TestAppHarness, hostId: string) {
-  const { host } = seedHostSession(harness.deps, { id: hostId });
+  const { host, session } = seedHostSession(harness.deps, { id: hostId });
   const { project } = seedProjectWithSource(harness.deps, {
     hostId: host.id,
     path: WORKSPACE_PATH,
@@ -136,15 +143,18 @@ function seedFailableThread(harness: TestAppHarness, hostId: string) {
     projectId: project.id,
     status: "active",
   });
+  const providerThreadId = `provider-${hostId}`;
   seedThreadRuntimeState(harness.deps, {
     environmentId: environment.id,
     inputText: "Do the thing",
-    providerThreadId: `provider-${hostId}`,
+    providerThreadId,
     threadId: thread.id,
   });
   return {
     environment,
     host,
+    session,
+    providerThreadId,
     project,
     thread,
     requestId: lastTurnRequest(harness, thread.id).requestId,
@@ -1398,6 +1408,211 @@ describe("a queued retry", () => {
 });
 
 describe("pooled provider retry integration", () => {
+  async function expectPooledRetry(
+    harness: TestAppHarness,
+    {
+      threadId,
+      requestId,
+      resetAt,
+      callRpc,
+    }: {
+      threadId: string;
+      requestId: string;
+      resetAt: number;
+      callRpc: FakePluginBehaviorDrivers["callRpc"];
+    },
+  ) {
+    const retryModule = await import(
+      new URL("../../../../plugins/provider-retry/server.ts", import.meta.url)
+        .href
+    );
+    const providerRetryPlugin: (bb: BbPluginApi) => Promise<void> =
+      retryModule.default;
+    const retryAvailabilityMethod = "provider-retry.v1.availability";
+    const retryAvailabilitySchema = z.object({
+      kind: z.literal("blocked"),
+      retryAt: z.number(),
+    });
+    const retry = createFakePluginHost({
+      pluginId: "provider-retry",
+      sdk: {
+        plugins: {
+          experimental_discoverRpc: async () => [
+            {
+              pluginId: "account-pool",
+              displayName: "Account Pooler",
+              method: retryAvailabilityMethod,
+            },
+          ],
+          callRpc: async ({ method, input }) =>
+            retryAvailabilitySchema.parse(await callRpc(method, input)),
+        },
+        threads: {
+          retry: async (request) =>
+            retryFailedTurn(harness.deps, {
+              thread: requireThread(harness, request.threadId),
+              request: {
+                turnRequestId: request.turnRequestId ?? null,
+                sendAt: request.sendAt ?? null,
+                reason: request.reason ?? "Rate limited",
+              },
+            }),
+        },
+      },
+    });
+    try {
+      const failed = buildTurnFailedEvent(harness.db, threadId);
+      if (failed === null) throw new Error("Expected a failed turn");
+      expect(failed.rateLimits).toBeNull();
+      await providerRetryPlugin(retry.bb);
+      expect(
+        (await retry.harness.behavior.emitThreadEvent("turn.failed", failed))
+          .errors,
+      ).toEqual([]);
+      const queued = liveQueue(harness, threadId);
+      expect(failed.errorInfo?.httpStatusCode).toBe(429);
+      expect(queued).toHaveLength(1);
+      const row = queued[0]!;
+      expect(row.waitingOn).toEqual({ kind: "time" });
+      expect(row.sendAt).toBeGreaterThanOrEqual(resetAt + 15_000);
+      expect(row.sendAt).toBeLessThan(resetAt + 45_000);
+      expect(row.payload).toMatchObject({
+        kind: "retry",
+        retryOfTurnRequestId: requestId,
+        attempt: 2,
+      });
+    } finally {
+      await retry.harness.dispose();
+    }
+  }
+
+  it("queues a durable retry after Codex exhausts retries on a pooled HTTP 429 without quota events", async () => {
+    await withTestHarness(async (harness) => {
+      const {
+        session,
+        thread,
+        environment,
+        project,
+        providerThreadId,
+        requestId,
+      } = seedFailableThread(harness, "host-codex-pooled-retry");
+      const threadId = thread.id;
+      const turnId = "turn-pooled";
+      const error = {
+        message: "Too many failed attempts",
+        codexErrorInfo: {
+          responseTooManyFailedAttempts: { httpStatusCode: 429 },
+        },
+        additionalDetails: null,
+      };
+      const scriptPath = path.join(harness.config.dataDir, "codex-turn.json");
+      await writeFile(
+        scriptPath,
+        JSON.stringify({
+          turns: [
+            [
+              {
+                method: "turn/started",
+                params: {
+                  threadId,
+                  turn: { id: turnId, status: "inProgress" },
+                },
+              },
+              {
+                method: "error",
+                params: { threadId, turnId, error, willRetry: false },
+              },
+              {
+                method: "turn/completed",
+                params: {
+                  threadId,
+                  turn: { id: turnId, status: "failed", error },
+                },
+              },
+            ],
+          ],
+        }),
+      );
+      const bridgeDir = path.resolve(
+        import.meta.dirname,
+        "../../../../plugins/provider-codex/src/bridge",
+      );
+      const events: ThreadEvent[] = [];
+      const runtime = createScriptedEchoRuntime({
+        launch: { modulePath: path.join(bridgeDir, "bridge.ts") },
+        runtime: {
+          workspacePath: harness.config.dataDir,
+          env: {
+            BB_CODEX_BRIDGE_APP_SERVER_COMMAND: process.execPath,
+            BB_CODEX_BRIDGE_APP_SERVER_ARGS: JSON.stringify([
+              path.join(bridgeDir, "fake-codex-app-server.mjs"),
+              scriptPath,
+            ]),
+          },
+          onEvent: (event) => events.push(event),
+        },
+      });
+      try {
+        const options = {
+          model: "gpt-5",
+          serviceTier: "default",
+          reasoningLevel: "medium",
+          permissionMode: "full",
+          permissionScope: "full",
+          providerOptions: {},
+          approvalReviewer: null,
+          permissionEscalation: null,
+        } as const;
+        await runtime.resumeThread({
+          threadId,
+          environmentId: environment.id,
+          projectId: project.id,
+          providerId: "codex",
+          providerThreadId,
+          options,
+        });
+        await runtime.runTurn({
+          threadId,
+          clientRequestId: requestId,
+          input: textInput("Do the thing"),
+          additionalDirectories: [],
+          additionalWorkspaceWriteRoots: [],
+          options,
+        });
+        await vi.waitFor(() =>
+          expect(events.some((event) => event.type === "turn/completed")).toBe(
+            true,
+          ),
+        );
+        const announced = recordTurnFailedAnnouncements();
+        const response = await harness.app.request("/internal/session/events", {
+          method: "POST",
+          headers: internalAuthHeaders(harness),
+          body: JSON.stringify({
+            sessionId: session.id,
+            eventGroups: groupHostDaemonEvents(
+              events.map((event) => ({ threadId: event.threadId, event })),
+            ),
+          }),
+        });
+        expect(response.status, await response.text()).toBe(200);
+        expect(announced).toEqual([threadId]);
+        expect(events.map((event) => event.type)).not.toContain(
+          "provider/rateLimits/updated",
+        );
+        const resetAt = Date.now() + 5 * 60 * 60 * 1_000;
+        await expectPooledRetry(harness, {
+          threadId,
+          requestId,
+          resetAt,
+          callRpc: async () => ({ kind: "blocked", retryAt: resetAt }),
+        });
+      } finally {
+        await runtime.shutdown();
+      }
+    });
+  });
+
   it("queues a durable retry for a pool 429 without a provider quota event", async () => {
     await withTestHarness(async (harness) => {
       const { thread, environment, host, requestId } = seedFailableThread(
@@ -1416,17 +1631,6 @@ describe("pooled provider retry integration", () => {
         fetch: typeof fetch;
       }) => (bb: BbPluginApi) => Promise<void> =
         poolModule.createAccountPoolPlugin;
-      const retryModule = await import(
-        new URL("../../../../plugins/provider-retry/server.ts", import.meta.url)
-          .href
-      );
-      const providerRetryPlugin: (bb: BbPluginApi) => Promise<void> =
-        retryModule.default;
-      const retryAvailabilityMethod = "provider-retry.v1.availability";
-      const retryAvailabilitySchema = z.object({
-        kind: z.literal("blocked"),
-        retryAt: z.number(),
-      });
       const now = Date.now();
       const resetAt = now + 3_600_000;
       const dataDir = await mkdtemp(path.join(tmpdir(), "bb-pool-retry-"));
@@ -1441,35 +1645,6 @@ describe("pooled provider retry integration", () => {
             events: {
               list: async () => [{ data: lastTurnRequest(harness, thread.id) }],
             },
-          },
-        },
-      });
-      const retry = createFakePluginHost({
-        pluginId: "provider-retry",
-        sdk: {
-          plugins: {
-            experimental_discoverRpc: async () => [
-              {
-                pluginId: "account-pool",
-                displayName: "Account Pooler",
-                method: retryAvailabilityMethod,
-              },
-            ],
-            callRpc: async ({ method, input }) =>
-              retryAvailabilitySchema.parse(
-                await pool.harness.behavior.callRpc(method, input),
-              ),
-          },
-          threads: {
-            retry: async (request) =>
-              retryFailedTurn(harness.deps, {
-                thread: requireThread(harness, request.threadId),
-                request: {
-                  turnRequestId: request.turnRequestId ?? null,
-                  sendAt: request.sendAt ?? null,
-                  reason: request.reason ?? "Rate limited",
-                },
-              }),
           },
         },
       });
@@ -1534,26 +1709,13 @@ describe("pooled provider retry integration", () => {
           },
         });
         failThread(harness, thread.id);
-        const failed = buildTurnFailedEvent(harness.db, thread.id);
-        if (failed === null) throw new Error("Expected a failed turn");
-        expect(failed.rateLimits).toBeNull();
-        await providerRetryPlugin(retry.bb);
-        expect(
-          (await retry.harness.behavior.emitThreadEvent("turn.failed", failed))
-            .errors,
-        ).toEqual([]);
-        const queued = listQueuedThreadMessages(harness.db, thread.id);
-        expect(queued).toHaveLength(1);
-        const row = queued[0]!;
-        expect(row.sendAt).toBeGreaterThanOrEqual(resetAt + 15_000);
-        expect(row.sendAt).toBeLessThan(resetAt + 45_000);
-        expect(toThreadQueuedMessage(row).payload).toMatchObject({
-          kind: "retry",
-          retryOfTurnRequestId: requestId,
-          attempt: 2,
+        await expectPooledRetry(harness, {
+          threadId: thread.id,
+          requestId,
+          resetAt,
+          callRpc: pool.harness.behavior.callRpc,
         });
       } finally {
-        await retry.harness.dispose();
         await pool.harness.dispose();
         await rm(dataDir, { recursive: true, force: true });
       }
