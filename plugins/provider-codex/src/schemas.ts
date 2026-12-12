@@ -65,13 +65,13 @@ const codexUserInputSchema = z.discriminatedUnion("type", [
     .passthrough(),
   z
     .object({
-      type: z.literal("image"),
+      type: z.enum(["image", "audio"]),
       url: z.string(),
     })
     .passthrough(),
   z
     .object({
-      type: z.literal("localImage"),
+      type: z.enum(["localImage", "localAudio"]),
       path: z.string(),
     })
     .passthrough(),

@@ -38,7 +38,7 @@ export function FailedVoiceRecordings({
       >
         {recordings.map((recording) => {
           const errorMessage =
-            recording.errorMessage ?? "Transcription did not finish";
+            recording.errorMessage ?? "Voice input did not finish";
           return (
             <div
               key={recording.id}
@@ -67,6 +67,9 @@ export function FailedVoiceRecordings({
                     type="button"
                     size="icon"
                     variant="ghost"
+                    disabled={
+                      recording.retrying && recording.key.endsWith("/audio")
+                    }
                     aria-label="Discard recording"
                     onClick={() => onDiscard(recording)}
                     className={cn(ICON_BUTTON_CLASS, "md:order-last")}

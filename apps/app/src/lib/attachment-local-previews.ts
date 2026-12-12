@@ -1,4 +1,4 @@
-import { isVideoAttachment } from "./video-attachments";
+import { attachmentMediaType } from "@bb/domain";
 
 const MAX_LOCAL_PREVIEWS = 24;
 
@@ -14,7 +14,7 @@ export function registerLocalAttachmentPreview(path: string, file: Blob): void {
   if (
     !canCreateObjectUrls() ||
     (!file.type.startsWith("image/") &&
-      !isVideoAttachment({ path, mimeType: file.type }))
+      !attachmentMediaType({ path, mimeType: file.type }))
   ) {
     return;
   }

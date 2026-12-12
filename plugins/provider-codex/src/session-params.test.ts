@@ -842,6 +842,50 @@ describe("toCodexDynamicTools", () => {
 });
 
 describe("toCodexUserInput", () => {
+  it("routes original Astra audio and only the selected video at its staged path", () => {
+    const input: PromptInput[] = [
+      {
+        type: "localFile",
+        path: "/host/recording.webm",
+        mimeType: "audio/webm;codecs=opus",
+      },
+      { type: "localFile", path: "/host/recording.mp4", mimeType: "audio/mp4" },
+      { type: "localFile", path: "/host/drop.WAV" },
+      {
+        type: "localFile",
+        path: "/host/actual clip.mp4",
+        name: "original.mp4",
+      },
+      { type: "localFile", path: "/host/notes.txt" },
+    ];
+    const result = toCodexUserInput(input, [], "gpt-6.3-astra");
+    expect(result.slice(0, 3)).toEqual([
+      { type: "localAudio", path: "/host/recording.webm" },
+      { type: "localAudio", path: "/host/recording.mp4" },
+      { type: "localAudio", path: "/host/drop.WAV" },
+    ]);
+    expect(result[3]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("video_understanding"),
+    });
+    expect(result[3]).toMatchObject({
+      text: expect.stringContaining("/host/actual clip.mp4"),
+    });
+    expect(result[4]).toEqual({
+      type: "text",
+      text: "[Attached file: /host/notes.txt]",
+      text_elements: [],
+    });
+    for (const model of [undefined, "gpt-6-astra", "gpt-6.2-sol"]) {
+      expect(
+        toCodexUserInput(input, [], model).every(
+          (item) =>
+            item.type === "text" && item.text.startsWith("[Attached file"),
+        ),
+      ).toBe(true);
+    }
+  });
+
   it.each(["/", "$"] as const)(
     "delivers selected %s skills by path without interpreting unselected commands",
     (trigger) => {

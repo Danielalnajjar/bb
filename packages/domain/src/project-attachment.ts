@@ -1,5 +1,22 @@
 import { type PromptInput } from "./shared-types.js";
 
+export function attachmentMediaType({
+  path,
+  mimeType,
+}: {
+  path: string;
+  mimeType?: string;
+}): "audio" | "video" | null {
+  const type = mimeType?.split(";")[0]?.trim().toLowerCase();
+  if (type?.startsWith("audio/")) return "audio";
+  if (type?.startsWith("video/")) return "video";
+  if (type && type !== "application/octet-stream") return null;
+  if (/\.(aac|aiff?|flac|m4a|mp3|oga|ogg|opus|wav|weba)$/i.test(path))
+    return "audio";
+  if (/\.(avi|m4v|mkv|mov|mp4|mpeg|mpg|ogv|webm)$/i.test(path)) return "video";
+  return null;
+}
+
 export class ProjectAttachmentError extends Error {}
 
 export function pathLooksRuntimeReadable(path: string): boolean {

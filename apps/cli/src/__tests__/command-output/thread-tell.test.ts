@@ -296,6 +296,25 @@ describe("bb thread tell command output", () => {
     );
   });
 
+  it("sends a recording alone without a synthetic text part", async () => {
+    const post = vi.fn(async () => ({ ok: true }));
+    stubServerApi({ "v1.threads.:id.send.$post": post });
+    await runCommand(
+      ["thread", "tell", "thread-audio", "--file", "memo.m4a"],
+      register,
+    );
+    expect(post).toHaveBeenCalledWith(
+      {
+        param: { id: "thread-audio" },
+        json: {
+          mode: "steer-if-active",
+          input: [{ type: "localFile", path: "memo.m4a" }],
+        },
+      },
+      sendOptions,
+    );
+  });
+
   it("bb thread tell --plan sends the composer's /plan command mention", async () => {
     const post = vi.fn(async () => ({ ok: true }));
     stubServerApi({ "v1.threads.:id.send.$post": post });

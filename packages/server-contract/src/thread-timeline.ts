@@ -85,6 +85,7 @@ export const timelineConversationAttachmentsSchema = z.object({
   localFilePaths: z.array(z.string()),
   localFileDetails: z.array(
     z.object({
+      mimeType: z.string().optional(),
       path: z.string(),
       name: z.string(),
       sizeBytes: z.number().int().nonnegative().nullable(),

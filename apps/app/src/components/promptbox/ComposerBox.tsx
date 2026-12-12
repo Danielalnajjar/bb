@@ -12,6 +12,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { attachmentMediaType } from "@bb/domain";
 import { QueryClientContext } from "@tanstack/react-query";
 import type {
   ComposerAttachment,
@@ -145,7 +146,10 @@ export interface AttachmentsConfig extends Omit<
   ExperimentalComposerAttachments,
   "items" | "onAttachFiles" | "onUpdate"
 > {
-  onAttachFiles?(files: File[]): Promise<PromptDraftAttachment[]>;
+  onAttachFiles?(
+    files: File[],
+    reportFor?: "origin",
+  ): Promise<PromptDraftAttachment[]>;
   onUpdate?(
     update: (attachments: PromptDraftAttachment[]) => PromptDraftAttachment[],
   ): void;
@@ -659,6 +663,7 @@ function useComposerRendererHostApi({
       },
       dispatchAppCommandKey,
       showError: (message) => appToast.error(message),
+      attachmentMediaType,
       attachmentSrc: (path, projectId) =>
         getLocalAttachmentPreviewSrc(path) ??
         toUserAttachmentImageSrc(path, projectId),
