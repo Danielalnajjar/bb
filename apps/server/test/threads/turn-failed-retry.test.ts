@@ -15,7 +15,11 @@ import {
   listQueuedThreadMessages,
   setThreadExecutionOverride,
 } from "@bb/db";
-import { threadSchema, type ThreadQueuedMessage } from "@bb/domain";
+import {
+  createStandaloneBuiltinCompactCommandInput,
+  threadSchema,
+  type ThreadQueuedMessage,
+} from "@bb/domain";
 import type { PluginHookName } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -32,7 +36,10 @@ import { toThreadQueuedMessage } from "../../src/services/threads/thread-queued-
 import { readThreadProvisionContext } from "../../src/services/threads/thread-startup-store.js";
 import { buildTurnFailedEvent } from "../../src/services/threads/turn-failed.js";
 import { retryFailedTurn } from "../../src/services/threads/turn-retry.js";
-import { attemptDispatch } from "../../src/services/threads/dispatch-attempt.js";
+import {
+  attemptDispatch,
+  compactThreadContext,
+} from "../../src/services/threads/dispatch-attempt.js";
 import {
   seedEnvironment,
   seedEvent,
@@ -1630,7 +1637,7 @@ describe("pooled provider retry integration", () => {
   });
 });
 
-it.each(["unaccepted", "accepted", "cleared"])(
+it.each(["unaccepted", "accepted", "cleared", "compact"])(
   "keeps switch history out of queued retries and sends it only when still needed (%s)",
   async (state) => {
     await withTestHarness(async (harness) => {
@@ -1667,6 +1674,25 @@ it.each(["unaccepted", "accepted", "cleared"])(
         modelOverride: "gpt-5",
         reasoningLevelOverride: "medium",
       });
+      if (state === "compact") {
+        await compactThreadContext(
+          harness.deps,
+          threadSchema.parse(getThread(harness.db, threadId)),
+          null,
+        );
+        expect(lastTurnRequest(harness, threadId).input).toEqual(
+          createStandaloneBuiltinCompactCommandInput(),
+        );
+        const compact = await waitForQueuedCommand(
+          harness,
+          ({ command }) =>
+            command.type === "thread.start" && command.threadId === threadId,
+        );
+        await reportQueuedCommandError(harness, compact, {
+          errorCode: "provider_timeout",
+          errorMessage: "Unable to compact",
+        });
+      }
       await sendUserMessage(harness, threadId, "Which one?");
       const first = lastTurnRequest(harness, threadId);
       expect(first.input[0]?.text).toContain("Do the thing");

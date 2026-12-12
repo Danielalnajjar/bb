@@ -6,7 +6,11 @@ import {
   getLatestProviderSwitchSequence,
 } from "@bb/db";
 import type { DbQueryConnection } from "@bb/db";
-import type { ClientTurnRequestId, PromptInput } from "@bb/domain";
+import {
+  isStandaloneBuiltinCompactCommand,
+  type ClientTurnRequestId,
+  type PromptInput,
+} from "@bb/domain";
 import {
   isProviderSwitchHistory,
   providerSwitchHistory,
@@ -65,7 +69,23 @@ function deferredSource(
   threadId: string,
   retryOf?: ClientTurnRequestId,
 ) {
-  const row = getLastStoredTurnRequestEvent(db, threadId, "original-input");
+  let row = getLastStoredTurnRequestEvent(db, threadId, {
+    kind: "original-input",
+  });
+  let request =
+    row?.type === "client/turn/requested"
+      ? parseStoredTurnRequestEvent(row)
+      : null;
+  while (row && request && isStandaloneBuiltinCompactCommand(request.input)) {
+    row = getLastStoredTurnRequestEvent(db, threadId, {
+      kind: "original-input",
+      beforeSequence: row.sequence,
+    });
+    request =
+      row?.type === "client/turn/requested"
+        ? parseStoredTurnRequestEvent(row)
+        : null;
+  }
   const boundary = getLatestCompletedThreadContextClearSequence(db, {
     threadId,
     afterSequence: row?.sequence ?? 0,
@@ -84,10 +104,9 @@ function deferredSource(
       }) ?? 0;
     return { sequence: boundary, afterSequence };
   }
-  if (!row || row.type !== "client/turn/requested") {
+  if (!row || !request) {
     return null;
   }
-  const request = parseStoredTurnRequestEvent(row);
   const history = request.input[0];
   if (history && isProviderSwitchHistory(history)) {
     if (

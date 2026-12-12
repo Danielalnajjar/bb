@@ -3635,7 +3635,7 @@ export function listRecentConversationEvents(
         type: sql<ThreadEventType>`${events.type}`,
         data: sql<
           string | null
-        >`CASE WHEN octet_length(${events.data}) <= 524288 AND ${rootConversationEvent} THEN ${events.data} END`,
+        >`CASE WHEN octet_length(${events.data}) <= 524288 THEN ${events.data} END`,
       })
       .from(
         type === "item/completed"
@@ -3647,6 +3647,7 @@ export function listRecentConversationEvents(
           eq(events.threadId, args.threadId),
           gt(events.sequence, args.afterSequence),
           lt(events.sequence, args.beforeSequence),
+          rootConversationEvent,
           eq(events.type, type),
           type === "item/completed"
             ? eq(events.itemKind, "agentMessage")
@@ -5713,14 +5714,16 @@ function listStoredTurnRequestEventRowsByType(
 export function getLastStoredTurnRequestEvent(
   db: DbQueryConnection,
   threadId: string,
-  scope: "all" | "original-input" = "all",
+  scope: "all" | { kind: "original-input"; beforeSequence?: number } = "all",
 ): StoredTurnRequestEventRow | null {
   return (
     listStoredTurnRequestEventRowsByType(db, {
       filter:
         scope === "all"
           ? null
-          : sql`json_extract(candidate.data, '$.systemMessageKind') IS NULL AND json_extract(candidate.data, '$.retryOfRequestId') IS NULL`,
+          : sql`json_extract(candidate.data, '$.systemMessageKind') IS NULL
+                AND json_extract(candidate.data, '$.retryOfRequestId') IS NULL
+                ${scope.beforeSequence === undefined ? sql`` : sql`AND candidate.sequence < ${scope.beforeSequence}`}`,
       limit: 1,
       order: "newest",
       threadId,
