@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -39,11 +39,18 @@ afterEach(async () => {
 });
 
 async function steerOpenTurn(args: {
+  input?: { type: "localFile"; path: string }[];
   steerError: { code: number; message: string } | null;
   expectedTurnId: string;
   options: Record<string, string | null>;
 }) {
-  writeFileSync(scriptPath, JSON.stringify({ steerError: args.steerError }));
+  writeFileSync(
+    scriptPath,
+    JSON.stringify({
+      steerError: args.steerError,
+      requestLogPath: join(workspaceDir, "requests.jsonl"),
+    }),
+  );
   stubFakeCodexAppServer(scriptPath);
   harness.sendRequest(1, "thread/start", {
     threadId: THREAD_ID,
@@ -67,7 +74,9 @@ async function steerOpenTurn(args: {
     providerThreadId,
     expectedTurnId: args.expectedTurnId,
     clientRequestId: "creq_trnsteer23",
-    input: [{ type: "text", text: "one more thing", mentions: [] }],
+    input: args.input ?? [
+      { type: "text", text: "one more thing", mentions: [] },
+    ],
     options: args.options,
   });
   return (await harness.waitForResponse(3)).error;
@@ -124,3 +133,21 @@ it("reports a permission-changing steer for a turn that already ended as a stale
     data: { recovery: { kind: "staleTurn", message, retryable: false } },
   });
 }, 30_000);
+
+it("rejects unsupported replacement audio before interrupting the active turn for new permissions", async () => {
+  const error = await steerOpenTurn({
+    steerError: null,
+    expectedTurnId: "turn-fx-1",
+    input: [{ type: "localFile", path: join(workspaceDir, "voice.flac") }],
+    options: {
+      model: "gpt-6.3-astra",
+      permissionMode: "auto",
+      permissionScope: "workspace",
+      approvalReviewer: "automatic",
+      permissionEscalation: "ask",
+    },
+  });
+  expect(error?.message).toContain("Codex cannot read audio");
+  const requests = readFileSync(join(workspaceDir, "requests.jsonl"), "utf8");
+  expect(requests.includes("turn/interrupt")).toBe(false);
+});
