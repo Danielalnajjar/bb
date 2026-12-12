@@ -231,6 +231,7 @@ async function reuseTargetThreadForRun(
     threadId: args.targetThreadId,
   });
   const sending = bb.sdk.threads.send({
+    pluginSubmission: { pluginId: "automations", data: { runId: args.run.id } },
     threadId: args.targetThreadId,
     mode: "steer-if-active",
     input: [
@@ -394,7 +395,7 @@ async function hasQueuedAutomation(bb: ReconcileApi, threadId: string) {
 }
 
 export async function settleAutomationRunsForThread(
-  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
+  bb: Pick<BbPluginApi, "realtime" | "pluginId">,
   db: Db,
   event: PluginThreadSettledEvent,
 ): Promise<void> {
@@ -407,11 +408,9 @@ export async function settleAutomationRunsForThread(
   const runs = listRunningAutomationRunsByThread(db, threadId);
   if (
     runs.length &&
-    event.thread.originPluginId !== bb.pluginId &&
     (event.outcome === "completed" || event.outcome === "failed")
   ) {
     await Promise.allSettled(runs.map((run) => sendingTargets.get(run.id)));
-    if (await hasQueuedAutomation(bb, threadId)) return;
   }
   const now = Date.now();
   const changedProjects = new Set<string>();

@@ -1,5 +1,6 @@
 import { unlink } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
+import { z } from "zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginThreadSettledEvent } from "@get-bb/plugin-sdk";
 import {
@@ -122,6 +123,7 @@ it("rejects a script file path that names no file", async () => {
 });
 
 const rpcMethods = [
+  "automationRunOrigin",
   "automations_overview",
   "automations_list",
   "automations_get",
@@ -2482,6 +2484,12 @@ describe("automations server plugin harness", () => {
   });
 });
 describe("automationRunOrigin", () => {
+  const targetSend = z.object({
+    pluginSubmission: z.object({
+      pluginId: z.literal("automations"),
+      data: z.object({ runId: z.string() }),
+    }),
+  });
   it("identifies a spawn before linking and a legacy queued spawn after settlement", async () => {
     const { harness } = await bootAutomationsPlugin();
     try {
@@ -2527,7 +2535,58 @@ describe("automationRunOrigin", () => {
     }
   });
 
-  it("retains the live link across a competing idle event during send and queue wait", async () => {
+  it("keeps the original spawn identity when another automation targets it", async () => {
+    const { harness } = await bootAutomationsPlugin();
+    try {
+      const original = await createAgentAutomation(harness);
+      const thread = makeThreadResponse({
+        id: THREAD_ID,
+        projectId: PROJECT_ID,
+        originPluginId: "automations",
+        status: "active",
+      });
+      harness.sdk.stub("threads.get", async () => thread);
+      harness.sdk.stub("threads.spawn", async ({ pluginMetadata }) => {
+        harness.sdk.stub(
+          "threads.getPluginMetadata",
+          async () => pluginMetadata ?? {},
+        );
+        return thread;
+      });
+      const expected = { projectId: PROJECT_ID, automationId: original.id };
+      await harness.callRpc("automations_run", expected);
+      await vi.waitFor(async () =>
+        expect((await listRuns(harness, original.id))[0]?.threadId).toBe(
+          THREAD_ID,
+        ),
+      );
+      const target = await createAgentAutomation(harness, {
+        name: "Target",
+        targetThreadId: THREAD_ID,
+      });
+      let submission: unknown;
+      harness.sdk.stub("threads.send", async (args) => {
+        submission = targetSend.parse(args).pluginSubmission.data;
+        return { ok: true };
+      });
+      const second = { projectId: PROJECT_ID, automationId: target.id };
+      await harness.callRpc("automations_run", second);
+      await vi.waitFor(() => expect(submission).toBeDefined());
+      expect(
+        await harness.callRpc("automationRunOrigin", {
+          threadId: THREAD_ID,
+          submission,
+        }),
+      ).toEqual(second);
+      expect(
+        await harness.callRpc("automationRunOrigin", { threadId: THREAD_ID }),
+      ).toEqual(expected);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("retains the live link until a competing idle event can no longer race target capture", async () => {
     const { harness } = await bootAutomationsPlugin();
     let resume!: () => void;
     const release = new Promise<void>((resolve) => {
@@ -2561,18 +2620,55 @@ describe("automationRunOrigin", () => {
         });
       const competing = settle();
       expect(await lookup()).toEqual(expected);
-      harness.sdk.stub("threads.queue.list", async () => [
-        makeQueueEntry({ threadId: THREAD_ID, originPluginId: "automations" }),
-      ]);
+      harness.sdk.stub("threads.queue.list", async () => {
+        throw new Error("Queue unavailable");
+      });
       resume();
       await competing;
-      await settle();
-      expect(await lookup()).toEqual(expected);
-      harness.sdk.stub("threads.queue.list", async () => []);
-      await settle();
       expect(await lookup()).toBeNull();
     } finally {
       resume();
+      await harness.dispose();
+    }
+  });
+
+  it("binds each concurrent target submission to its own live run and rejects mismatches", async () => {
+    const { harness } = await bootAutomationsPlugin();
+    try {
+      const thread = makeThreadResponse({
+        id: THREAD_ID,
+        projectId: PROJECT_ID,
+      });
+      harness.sdk.stub("threads.get", async () => thread);
+      const ids = [];
+      for (const name of ["First", "Second"]) {
+        const automation = await createAgentAutomation(harness, {
+          name,
+          targetThreadId: THREAD_ID,
+        });
+        ids.push(automation.id);
+        await harness.callRpc("automations_run", {
+          projectId: PROJECT_ID,
+          automationId: automation.id,
+        });
+      }
+      await vi.waitFor(() =>
+        expect(harness.sdk.callsTo("threads.send")).toHaveLength(2),
+      );
+      const lookup = (threadId: string, submission?: unknown) =>
+        harness.callRpc("automationRunOrigin", { threadId, submission });
+      await expect(lookup(THREAD_ID)).rejects.toThrow();
+      for (const [index, [args]] of harness.sdk
+        .callsTo("threads.send")
+        .entries()) {
+        const submission = targetSend.parse(args).pluginSubmission.data;
+        expect(await lookup(THREAD_ID, submission)).toEqual({
+          projectId: PROJECT_ID,
+          automationId: ids[index],
+        });
+        await expect(lookup("other", submission)).rejects.toThrow();
+      }
+    } finally {
       await harness.dispose();
     }
   });

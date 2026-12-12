@@ -25,9 +25,19 @@ const runOrigin = z
   })
   .nullable();
 
+const originInput = z.strictObject({
+  threadId: z.string().min(1),
+  submission: z
+    .strictObject({
+      runId: z.string().min(1),
+      queued: z.literal(true).optional(),
+    })
+    .optional(),
+});
+
 export const automationRpcContract = defineRpcContract({
   automationRunOrigin: {
-    input: z.strictObject({ threadId: z.string().min(1) }),
+    input: originInput,
     output: runOrigin,
   },
   automations_overview: {
@@ -78,7 +88,14 @@ export function createRpcHandlers(
   threads: BbPluginApi["sdk"]["threads"],
 ) {
   return {
-    async automationRunOrigin({ threadId }: { threadId: string }) {
+    async automationRunOrigin({
+      threadId,
+      submission,
+    }: z.infer<typeof originInput>) {
+      if (submission)
+        return runOrigin.parse(
+          automationRunOrigin(db, threadId, false, undefined, submission),
+        );
       const thread = await threads.get({ threadId });
       const spawned = thread.originPluginId === "automations";
       const runId = spawned

@@ -719,80 +719,173 @@ async function seedTargetAutomation(harness: TestAppHarness) {
 }
 
 describe("Crew provider admission", () => {
-  it("exposes a read-only automation launch snapshot only for new children of an accepted non-guarded target", async () => {
+  it.each([false, true])(
+    "exposes a read-only automation launch snapshot only for new children of an accepted target (guarded: %s)",
+    async (guarded) => {
+      const harness = await startTestServer();
+      try {
+        harness.pluginService.bindSdk({ baseUrl: harness.baseUrl });
+        const { thread, project, environment, db } =
+          await seedTargetAutomation(harness);
+        const decide = vi.fn((input: z.infer<typeof eligibilityInput>) => ({
+          allowed: true,
+          reason: null,
+          crewIds: input.targetAutomation
+            ? ["scheduled"]
+            : (input.originCrewIds ?? []),
+        }));
+        await installCrew(harness, decide);
+        const launch = () =>
+          createThreadFromRequest(harness.deps, {
+            projectId: project.id,
+            createdByUserId: getOwnerUserId(harness.db),
+            environment: { type: "reuse", environmentId: environment.id },
+            input: textInput("child"),
+            origin: "plugin",
+            originPluginId: "workflows",
+            lifecycleOwnerThreadId: thread.id,
+            providerId: "codex",
+            sendAt: Date.now() + 60_000,
+            startedOnBehalfOf: null,
+          });
+        const snapshot = (threadId: string) =>
+          harness.pluginService.getApi("crew")!.sdk.threads.getPluginMetadata({
+            threadId,
+            pluginId: "bb:automation-origin",
+          });
+        const existing = await launch();
+        const sent = await acceptThreadSendRequest(harness.deps, {
+          thread,
+          senderUserId: null,
+          payload: {
+            input: textInput("target"),
+            mode: "steer-if-active",
+            originPluginId: "automations",
+            pluginSubmission: {
+              pluginId: "automations",
+              data: { runId: "run" },
+            },
+            model: guarded ? "gemini-alias" : "gpt-5",
+            ...(!guarded ? { sendAt: Date.now() + 60_000 } : {}),
+          },
+        });
+        expect(sent.delivery).toBe(guarded ? "sent" : "queued");
+        if (sent.delivery === "queued") {
+          const get = harness.pluginService.getRpcHandler.bind(
+            harness.pluginService,
+          );
+          const spy = vi
+            .spyOn(harness.pluginService, "getRpcHandler")
+            .mockImplementation((plugin, method) =>
+              plugin === "automations"
+                ? { outcome: "unknown-plugin" }
+                : get(plugin, method),
+            );
+          try {
+            await sendQueuedMessageNow(harness.deps, {
+              threadId: thread.id,
+              mode: "auto",
+              queuedMessageId: sent.queuedMessage.id,
+            });
+          } finally {
+            spy.mockRestore();
+          }
+        }
+        const requested = turnRequests(harness, thread.id).at(-1)!;
+        const turnId = "turn-origin";
+        seedTurnStarted(harness.deps, {
+          threadId: thread.id,
+          environmentId: environment.id,
+          turnId,
+        });
+        seedEvent(harness.deps, {
+          threadId: thread.id,
+          environmentId: environment.id,
+          sequence:
+            listEvents(harness.db, { threadId: thread.id }).at(-1)!.sequence +
+            1,
+          type: "turn/input/accepted",
+          scope: turnScope(turnId),
+          providerThreadId: "provider-host-automation",
+          data: { clientRequestId: requested.requestId },
+        });
+        const child = await launch();
+        expect(await snapshot(existing.id)).toEqual({});
+        const expected = {
+          origins: [{ projectId: project.id, automationId: "auto" }],
+          crewIds: guarded ? ["scheduled"] : [],
+        };
+        if (!guarded) expect(decide).not.toHaveBeenCalled();
+        expect(await snapshot(child.id)).toEqual(expected);
+        db.exec("UPDATE automation_runs SET status='succeeded'");
+        expect(await snapshot(child.id)).toEqual(expected);
+        await expect(
+          harness.pluginService
+            .getApi("crew")!
+            .sdk.threads.updatePluginMetadata({
+              threadId: child.id,
+              pluginId: "bb:automation-origin",
+              set: { origins: [] },
+              remove: [],
+            }),
+        ).rejects.toThrow();
+        expect(await snapshot(child.id)).toEqual(expected);
+      } finally {
+        await harness.close();
+      }
+    },
+  );
+  it("recovers the exact target if the origin RPC is unavailable until after settlement", async () => {
     const harness = await startTestServer();
     try {
       harness.pluginService.bindSdk({ baseUrl: harness.baseUrl });
-      const { thread, project, environment, db } =
-        await seedTargetAutomation(harness);
-      await installCrew(harness, () => {
-        throw new Error("No Crew decision needed");
+      const { thread, db } = await seedTargetAutomation(harness);
+      const observed: string[] = [];
+      await installCrew(harness, ({ targetAutomation }) => {
+        if (targetAutomation) observed.push(targetAutomation.automationId);
+        return {
+          allowed: false,
+          reason: "Target paused",
+          crewIds: ["scheduled"],
+        };
       });
-      const launch = () =>
-        createThreadFromRequest(harness.deps, {
-          projectId: project.id,
-          createdByUserId: getOwnerUserId(harness.db),
-          environment: { type: "reuse", environmentId: environment.id },
-          input: textInput("child"),
-          origin: "plugin",
-          originPluginId: "workflows",
-          lifecycleOwnerThreadId: thread.id,
-          providerId: "codex",
-          sendAt: Date.now() + 60_000,
-          startedOnBehalfOf: null,
-        });
-      const snapshot = (threadId: string) =>
-        harness.pluginService.getApi("crew")!.sdk.threads.getPluginMetadata({
-          threadId,
-          pluginId: "bb:automation-origin",
-        });
-      const existing = await launch();
+      const get = harness.pluginService.getRpcHandler.bind(
+        harness.pluginService,
+      );
+      const spy = vi
+        .spyOn(harness.pluginService, "getRpcHandler")
+        .mockImplementation((plugin, method) =>
+          plugin === "automations"
+            ? { outcome: "unknown-plugin" }
+            : get(plugin, method),
+        );
       const sent = await acceptThreadSendRequest(harness.deps, {
         thread,
         senderUserId: null,
         payload: {
-          input: textInput("non-guarded"),
+          input: textInput("target"),
           mode: "steer-if-active",
           originPluginId: "automations",
-          model: "gpt-5",
+          pluginSubmission: { pluginId: "automations", data: { runId: "run" } },
+          model: "gemini-alias",
         },
       });
-      expect(sent.delivery).toBe("sent");
-      const requested = turnRequests(harness, thread.id).at(-1)!;
-      const turnId = "turn-origin";
-      seedTurnStarted(harness.deps, {
-        threadId: thread.id,
-        environmentId: environment.id,
-        turnId,
-      });
-      seedEvent(harness.deps, {
-        threadId: thread.id,
-        environmentId: environment.id,
-        sequence:
-          listEvents(harness.db, { threadId: thread.id }).at(-1)!.sequence + 1,
-        type: "turn/input/accepted",
-        scope: turnScope(turnId),
-        providerThreadId: "provider-host-automation",
-        data: { clientRequestId: requested.requestId },
-      });
-      const child = await launch();
-      expect(await snapshot(existing.id)).toEqual({});
-      const expected = {
-        origins: [{ projectId: project.id, automationId: "auto" }],
-        crewIds: [],
-      };
-      expect(await snapshot(child.id)).toEqual(expected);
+      spy.mockRestore();
+      expect(sent.delivery).toBe("queued");
       db.exec("UPDATE automation_runs SET status='succeeded'");
-      expect(await snapshot(child.id)).toEqual(expected);
       await expect(
-        harness.pluginService.getApi("crew")!.sdk.threads.updatePluginMetadata({
-          threadId: child.id,
-          pluginId: "bb:automation-origin",
-          set: { origins: [] },
-          remove: [],
+        sendQueuedMessageNow(harness.deps, {
+          threadId: thread.id,
+          mode: "auto",
+          queuedMessageId: queuedRows(harness, thread.id)[0]!.id,
         }),
-      ).rejects.toThrow();
-      expect(await snapshot(child.id)).toEqual(expected);
+      ).rejects.toMatchObject({
+        body: { code: "queued_message_still_waiting" },
+      });
+      expect(observed).toEqual(["auto"]);
+      expect(
+        listQueuedThreadCommands(harness, "turn.submit", thread.id),
+      ).toHaveLength(0);
     } finally {
       await harness.close();
     }

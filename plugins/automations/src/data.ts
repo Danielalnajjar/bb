@@ -955,31 +955,32 @@ export function automationRunOrigin(
   threadId: string,
   spawned: boolean,
   runId?: string,
+  submission?: { runId: string; queued?: true | undefined },
 ) {
-  const origins = statement(
-    db,
-    `SELECT DISTINCT a.project_id AS projectId, r.automation_id AS automationId
-      FROM automation_runs r JOIN automations a ON a.id = r.automation_id
-      WHERE r.run_mode = 'agent' AND (
-        (r.thread_id = @threadId AND (r.status = 'running' OR @legacy))
-        OR (r.id = @runId AND (r.thread_id IS NULL OR r.thread_id = @threadId))
-      ) LIMIT 2`,
-  ).all({
-    threadId,
-    runId: runId ?? null,
-    legacy: Number(spawned && runId === undefined),
-  });
-  if (origins.length > 1) throw new Error("Ambiguous automation run origin");
-  if (runId !== undefined) {
-    const run = getAutomationRun(db, runId);
+  const exactId = submission?.runId ?? runId;
+  if (exactId) {
+    const run = getAutomationRun(db, exactId);
     if (
       !run ||
       run.runMode !== "agent" ||
       (run.threadId !== null && run.threadId !== threadId) ||
-      !origins.length
+      (submission &&
+        ((!submission.queued && run.status !== "running") ||
+          run.threadId !== threadId))
     )
       throw new Error("Invalid automation run link");
+    const automation = getAutomation(db, run.automationId);
+    if (!automation) throw new Error("Missing automation");
+    return { projectId: automation.projectId, automationId: automation.id };
   }
+  const origins = statement(
+    db,
+    `SELECT DISTINCT a.project_id AS projectId, r.automation_id AS automationId
+      FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+      WHERE r.thread_id = ? AND r.run_mode = 'agent' AND (r.status = 'running' OR ?)
+      LIMIT 2`,
+  ).all(threadId, Number(spawned));
+  if (origins.length > 1) throw new Error("Ambiguous automation run origin");
   return origins[0] ?? null;
 }
 

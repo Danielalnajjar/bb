@@ -503,6 +503,10 @@ async function runDispatchAttempt(
       execution.model,
       {
         scope,
+        submission:
+          args.pluginSubmission?.pluginId === "automations"
+            ? args.pluginSubmission.data
+            : undefined,
         claimed,
         originPluginId: args.originPluginId,
         retryOf: args.retryOf?.requestId,

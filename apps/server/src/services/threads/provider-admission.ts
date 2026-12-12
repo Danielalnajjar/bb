@@ -55,11 +55,15 @@ const automationWork = z.strictObject({
   crewIds: crewIds.nullable(),
 });
 export type AutomationWork = z.infer<typeof automationWork>;
+const pendingSubmission = z.strictObject({ runId: z.string().min(1) });
+type PendingSubmission = z.infer<typeof pendingSubmission>;
 export interface AutomationScope {
+  pending?: PendingSubmission;
   work?: AutomationWork;
 }
 
 interface DispatchSource {
+  submission: unknown;
   scope: AutomationScope;
   originPluginId: string | null;
   claimed: readonly ClaimedQueuedThreadMessageRow[] | null;
@@ -73,14 +77,16 @@ function queuedScopes(db: DbQueryConnection, threadId: string) {
     attribution,
   );
   if (corrupt) throw new Error("Invalid automation attribution");
-  return z.record(z.string(), automationWork).parse(metadata.queued ?? {});
+  return z
+    .record(z.string(), z.union([automationWork, pendingSubmission]))
+    .parse(metadata.queued ?? {});
 }
 
 export function saveQueuedAutomationScope(
   db: DbQueryConnection,
   threadId: string,
   keys: string[],
-  work: AutomationWork,
+  work: AutomationWork | PendingSubmission,
 ) {
   const queued = queuedScopes(db, threadId);
   for (const key of Object.keys(queued)) {
@@ -137,6 +143,7 @@ function automationScope(
   const scopes: AutomationWork[] = [];
   const captureKeys: string[] = [];
   let missing = false;
+  let queuedSubmission: PendingSubmission | undefined;
   function addRequest(id: string) {
     const request = storedRequestById(
       db,
@@ -160,7 +167,11 @@ function automationScope(
       const queued = queuedScopes(db, threadId);
       for (const row of source.claimed) {
         const work = queued[row.id];
-        if (work) {
+        if (work && "runId" in work) {
+          queuedSubmission = work;
+          captureKeys.push(row.id);
+          missing = true;
+        } else if (work) {
           scopes.push(work);
           if (work.crewIds === null) captureKeys.push(row.id);
         } else if (
@@ -178,11 +189,16 @@ function automationScope(
   const pending = mergeAutomationWork(
     scopes.filter((work) => work.crewIds === null),
   ).origins;
-  if (pending.length > 1 || (missing && pending.length))
+  if (
+    pending.length > 1 ||
+    (missing && pending.length) ||
+    (queuedSubmission && captureKeys.length > 1)
+  )
     throw new Error("Ambiguous automation group");
   return {
     ...mergeAutomationWork(scopes),
     captureKeys,
+    queuedSubmission,
     missing,
     pair: pending[0],
   };
@@ -296,14 +312,24 @@ export async function providerHold(
       thread.providerId !== providerId
     )
       return PROVIDER_ADMISSION_UNAVAILABLE;
+    const spawned = thread.originPluginId === "automations";
+    const work = automationScope(db, threadId, source);
+    if (work?.missing && source?.submission !== undefined)
+      source.scope.pending = pendingSubmission.parse(source.submission);
+    const submission = work?.queuedSubmission
+      ? { ...work.queuedSubmission, queued: true }
+      : source?.scope.pending;
+    const scoped = spawned && work?.missing && !submission ? undefined : work;
     if (
-      !guarded &&
-      service.getRpcHandler("automations", "automationRunOrigin").outcome !==
-        "found"
+      scoped?.missing &&
+      !submission &&
+      service.getRpcHandler("automations", "automationRunOrigin").outcome ===
+        "unknown-plugin" &&
+      service.getRpcHandler("crew", "providerEligibility").outcome ===
+        "unknown-plugin" &&
+      !guarded
     )
       return null;
-    const spawned = thread.originPluginId === "automations";
-    const scoped = spawned ? undefined : automationScope(db, threadId, source);
     const targetAutomation = scoped?.missing
       ? automationOrigin.parse(
           await readAdmissionRpc(
@@ -311,7 +337,10 @@ export async function providerHold(
             db,
             "automations",
             "automationRunOrigin",
-            { threadId },
+            {
+              threadId,
+              ...(submission ? { submission } : {}),
+            },
           ),
         )
       : scoped?.pair;
