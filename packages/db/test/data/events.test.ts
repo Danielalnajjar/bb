@@ -31,6 +31,7 @@ import {
   getStoredProviderSession,
   resolveStoredProviderSessions,
   getLatestCompletedThreadContextClearSequence,
+  getLatestProviderSwitchSequence,
   getLatestStoredConversationOutlineSequence,
   getLastStoredTurnRequestEvent,
   getLatestThreadSequence,
@@ -2398,6 +2399,21 @@ describe("events", () => {
         ...goalState(sequence),
         data: JSON.stringify({ kind: "other-plugin/widget", payload: {} }),
       });
+      const contextClear = (
+        sequence: number,
+        status: "completed" | "failed",
+        previousProviderId?: string,
+      ) => ({
+        ...threadEventFields,
+        threadId: thread.id,
+        sequence,
+        type: "system/operation" as const,
+        data: JSON.stringify({
+          operation: THREAD_CONTEXT_CLEAR_OPERATION,
+          status,
+          metadata: { previousProviderId },
+        }),
+      });
       const latestSequence = () =>
         listLatestThreadStateEventRowsByThreadIds(db, {
           threadIds: [thread.id],
@@ -2415,6 +2431,7 @@ describe("events", () => {
         thread,
         goalState,
         otherState,
+        contextClear,
         latestSequence,
         deleteSequences,
       };
@@ -2440,6 +2457,68 @@ describe("events", () => {
         otherState(6),
       ]);
       expect(latestSequence()).toEqual([5]);
+    });
+
+    it("drops a cached goal only across a completed provider switch", () => {
+      const { db, thread, goalState, contextClear, latestSequence } =
+        setupLatestState();
+      insertEvents(db, noopNotifier, [goalState(1)]);
+      expect(latestSequence()).toEqual([1]);
+
+      insertEvents(db, noopNotifier, [
+        contextClear(2, "completed"),
+        contextClear(3, "failed", "codex"),
+      ]);
+      expect(latestSequence()).toEqual([1]);
+      expect(getLatestProviderSwitchSequence(db, thread.id)).toBe(0);
+
+      insertEvents(db, noopNotifier, [contextClear(4, "completed", "codex")]);
+      expect(latestSequence()).toEqual([]);
+      expect(getLatestProviderSwitchSequence(db, thread.id, 3)).toBe(4);
+      expect(getLatestProviderSwitchSequence(db, thread.id, 4)).toBe(0);
+      expect(
+        getLatestCompletedThreadContextClearSequence(db, {
+          threadId: thread.id,
+          scope: "history",
+        }),
+      ).toBe(2);
+
+      insertEvents(db, noopNotifier, [goalState(5)]);
+      expect(latestSequence()).toEqual([5]);
+    });
+
+    it("keeps a new goal in the same scan as a provider switch", () => {
+      const { db, goalState, contextClear, latestSequence } = setupLatestState();
+      insertEvents(db, noopNotifier, [
+        goalState(1),
+        contextClear(2, "completed", "codex"),
+        goalState(3),
+      ]);
+      expect(latestSequence()).toEqual([3]);
+
+      insertEvents(db, noopNotifier, [
+        contextClear(4, "completed", "codex"),
+        goalState(5),
+      ]);
+      expect(latestSequence()).toEqual([5]);
+    });
+
+    it("discards goals preceding the last switch in a cold or warm scan", () => {
+      const { db, goalState, contextClear, latestSequence } = setupLatestState();
+      insertEvents(db, noopNotifier, [
+        goalState(1),
+        contextClear(2, "completed", "codex"),
+      ]);
+      expect(latestSequence()).toEqual([]);
+
+      insertEvents(db, noopNotifier, [goalState(3)]);
+      expect(latestSequence()).toEqual([3]);
+      insertEvents(db, noopNotifier, [
+        contextClear(4, "completed", "codex"),
+        goalState(5),
+        contextClear(6, "completed", "claude-code"),
+      ]);
+      expect(latestSequence()).toEqual([]);
     });
 
     it("rescans after a rewind replaces events at already-scanned sequences", () => {

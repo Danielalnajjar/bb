@@ -41,6 +41,7 @@ import {
   hasWorker,
   incrementRepairAttempts,
   isWorkerRetired,
+  listActiveOriginThreadIds,
   listActiveRunsForOriginThread,
   listCallsForRun,
   listCallsForRunPage,
@@ -370,6 +371,10 @@ const WORKFLOWS_CASES: readonly QueryCostCase<WorkflowsSeed>[] = [
     name: `${WORKFLOWS}#listActiveRunsForOriginThread`,
     run: (db, _fixture, seed) =>
       listActiveRunsForOriginThread(db.$client, seed.originThreadId),
+  },
+  {
+    name: `${WORKFLOWS}#listActiveOriginThreadIds`,
+    run: (db) => listActiveOriginThreadIds(db.$client),
   },
   {
     name: `${WORKFLOWS}#listRuns`,

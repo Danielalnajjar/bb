@@ -492,8 +492,6 @@ describe("slow query index plans", () => {
   });
 
   it("finds the occupying threads through the archived/status index", () => {
-    // A dispatch gate calls this on every admission decision, so a plan that
-    // degraded to a table scan would put one on every send in the server.
     const { db } = setup();
 
     const captured = captureStatements(db, () => {
@@ -2326,27 +2324,44 @@ describe("slow query index plans", () => {
               : ("thread/extensionState/updated" as const),
         })),
       );
-    insertEvents(db, noopNotifier, stateEvents(1));
-    const lookup = () =>
-      captureStatements(db, () => {
+    insertEvents(db, noopNotifier, [
+      ...stateEvents(1),
+      {
+        threadId: thread.id,
+        sequence: 65,
+        scope: threadScope(),
+        itemId: null,
+        itemKind: null,
+        parentToolCallId: null,
+        type: "thread/identity",
+        data: JSON.stringify({ providerThreadId: "session" }),
+      },
+    ]);
+    const lookup = () => {
+      const scans = captureStatements(db, () => {
         expect(
           listLatestThreadStateEventRowsByThreadIds(db, {
             threadIds: [thread.id, otherThread.id],
             kind: "provider-codex/goal",
           }).map((row) => row.sequence),
         ).toEqual([1, 1]);
-      }).find((entry) =>
+      }).filter((entry) =>
         entry.sql.includes("events_thread_state_thread_sequence_idx"),
       );
+      expect(scans).toHaveLength(1);
+      return scans[0];
+    };
 
     const cold = lookup();
-    insertEvents(db, noopNotifier, stateEvents(65));
+    insertEvents(db, noopNotifier, stateEvents(66));
     const warm = lookup();
     if (!cold || !warm) {
       throw new Error("Expected the latest-thread-state scan SQL");
     }
 
+    expect(warm.sql).toBe(cold.sql);
     expect(cold.params).toEqual([
+      "context_clear",
       "provider-codex/goal",
       thread.id,
       -1,
@@ -2354,9 +2369,10 @@ describe("slow query index plans", () => {
       -1,
     ]);
     expect(warm.params).toEqual([
+      "context_clear",
       "provider-codex/goal",
       thread.id,
-      64,
+      65,
       otherThread.id,
       64,
     ]);
@@ -2366,13 +2382,22 @@ describe("slow query index plans", () => {
       sql: warm.sql,
     });
     expect(
-      details.match(
-        /USING (?:COVERING )?INDEX events_thread_state_thread_sequence_idx \(thread_id=\? AND sequence>\?\)/gu,
-      ),
-    ).toHaveLength(1);
-    expect(details).not.toMatch(
-      /USING (?:COVERING )?INDEX events_thread_sequence_idx/u,
+      details.split("\n").filter((line) => line.startsWith("SEARCH ")),
+    ).toEqual([
+      "SEARCH boundary USING INDEX events_thread_type_sequence_idx (thread_id=? AND type=? AND sequence>?)",
+      "SEARCH candidate USING INDEX events_thread_state_thread_sequence_idx (thread_id=? AND sequence>?)",
+      "SEARCH candidate USING COVERING INDEX events_thread_sequence_idx (thread_id=?)",
+    ]);
+    expect(warm.sql).toMatch(
+      /WHERE boundary\.thread_id = requested\.column1\s+AND boundary\.sequence > requested\.column2\s+AND /u,
     );
+    expect(warm.sql).toMatch(
+      /WHERE candidate\.thread_id = requested\.column1\s+AND candidate\.sequence > requested\.column2\s+AND /u,
+    );
+    expect(warm.sql).toMatch(
+      /WHERE candidate\.thread_id = requested\.column1\s+ORDER BY candidate\.sequence DESC\s+LIMIT 1/u,
+    );
+    expect(details).not.toMatch(/SCAN (?:candidate|boundary|events)\b/u);
     expect(details).not.toContain("USE TEMP B-TREE");
 
     db.$client.close();

@@ -1,5 +1,6 @@
 import {
   encodeClientTurnRequestIdNumber,
+  THREAD_CONTEXT_CLEAR_OPERATION,
   THREAD_SESSION_OPTIONS_STATE_KIND,
   threadScope,
   turnScope,
@@ -1415,6 +1416,29 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
   {
     name: `${EVENTS}#getLatestProviderSwitchSequence`,
     run: (db, fixture) => getLatestProviderSwitchSequence(db, fixture.threadId),
+  },
+  {
+    name: `${EVENTS}#getLatestProviderSwitchSequence`,
+    variant: "completed provider switch",
+    prepare: (db, fixture) =>
+      appendStoredThreadEvent(db, noopNotifier, {
+        threadId: fixture.threadId,
+        scope: threadScope(),
+        type: "system/operation",
+        data: {
+          operation: THREAD_CONTEXT_CLEAR_OPERATION,
+          operationId: "switch-provider",
+          status: "completed",
+          message: "Provider switched",
+          metadata: { previousProviderId: "codex" },
+        },
+      }),
+    run: (db, fixture) =>
+      getLatestProviderSwitchSequence(
+        db,
+        fixture.threadId,
+        fixture.latestSequence,
+      ),
   },
   {
     name: `${EVENTS}#getLatestCompletedThreadContextClearSequence`,
