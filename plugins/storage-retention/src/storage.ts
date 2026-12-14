@@ -359,6 +359,20 @@ export function createStorage(
     changed();
   }
   const leftoverCleanups = new Map<string, LeftoverCleanup>();
+  function describeWorkspace(hold: WorkspaceHold, users: Thread[]) {
+    const ids = new Set(hold.environments.map((env) => env.id));
+    const threads = users.filter(
+      (thread) =>
+        thread.environmentId !== null && ids.has(thread.environmentId),
+    );
+    return {
+      ...hold,
+      threads,
+      inUse:
+        threads.length > 0 ||
+        hold.environments.some((env) => env.heldBy !== null),
+    };
+  }
   async function readWorkspaces(rootPath: string, environments: Environment[]) {
     const workspaces = entriesHoldingWorkspaces(rootPath, environments);
     const users = (
@@ -372,20 +386,24 @@ export function createStorage(
     ).filter(threadHoldsEnvironment);
     return (name: string) => {
       const hold = workspaces.get(name);
-      if (hold === undefined) return undefined;
-      const ids = new Set(hold.environments.map((env) => env.id));
-      const threads = users.filter(
-        (thread) =>
-          thread.environmentId !== null && ids.has(thread.environmentId),
-      );
-      return {
-        ...hold,
-        threads,
-        inUse:
-          threads.length > 0 ||
-          hold.environments.some((env) => env.heldBy !== null),
-      };
+      return hold === undefined ? undefined : describeWorkspace(hold, users);
     };
+  }
+  async function readWorkspace(
+    rootPath: string,
+    environments: Environment[],
+    name: string,
+  ) {
+    const hold = entriesHoldingWorkspaces(rootPath, environments).get(name);
+    if (hold === undefined) return undefined;
+    const users = (
+      await readThreadsInEnvironments(
+        bb,
+        hold.environments.map((env) => env.id),
+        lifecycle.signal,
+      )
+    ).filter(threadHoldsEnvironment);
+    return describeWorkspace(hold, users);
   }
   async function releaseWorkspace(hold: WorkspaceHold) {
     for (const env of hold.environments)
@@ -1671,7 +1689,11 @@ export function createStorage(
         if (["starting", "active", "stopping"].includes(current.status))
           throw new Error("Stop the thread before clearing its storage");
       }
-      const workspace = (await workspaceEntries(hostId, rootPath))(threadId);
+      const workspace = await readWorkspace(
+        rootPath,
+        await readEnvironments(hostId),
+        threadId,
+      );
       if (workspace?.inUse === true) {
         if (archivedAt !== null) return "skipped";
         throw new Error(
@@ -1814,6 +1836,8 @@ export function createStorage(
         bb.log.warn(
           `Could not clear archived storage for ${entry.thread_id}: ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (error instanceof experimental_BbHttpError && error.status === 503)
+          return;
       }
     }
   }
