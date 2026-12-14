@@ -943,17 +943,10 @@ async function buildUpdateRequest(
     (name) => options[name] !== undefined,
   );
   if (replacesAgentExecution) {
-    const current = await service.get({ projectId, automationId });
-    if (
-      "execution" in current &&
-      current.execution.mode === "agent" &&
-      current.execution.visibility === "hidden" &&
-      !options.hidden &&
-      !options["clear-hidden"]
-    ) {
+    if (options["clear-hidden"]) {
       throw cliError(
-        "This automation creates hidden threads and a complete replacement would drop that. Pass --hidden to keep it or --clear-hidden to make new threads visible.",
-        "missing_required",
+        "--clear-hidden cannot be combined with a complete replacement; run it as its own update first.",
+        "unexpected_argument",
       );
     }
     const built = await buildExecution(bb, options, ctx, projectId);
