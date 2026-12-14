@@ -46,6 +46,10 @@
  * - FAKE_ACP_GROK_MODELS=1    → mirror Grok Build's model, reasoning_effort
  *                              and fast config options, with every model's
  *                              reasoning ladder in session/new `models._meta`
+ * - FAKE_ACP_PROMPT_AUDIO=true|false
+ *                            → advertise promptCapabilities.audio (absent when unset)
+ * - FAKE_ACP_PROMPT_BLOCKS_LOG
+ *                            → append each prompt's content blocks as JSON
  * - FAKE_ACP_REQUEST_LOG     → append each client request as JSON
  * - FAKE_ACP_MODEL_COUNT=<n> → pad the catalog to n reasoning-capable models
  *                              (exercises large-catalog reasoning discovery)
@@ -196,6 +200,11 @@ const usageOnLoad = process.env.FAKE_ACP_USAGE_ON_LOAD === "1";
 const usageSessionId = process.env.FAKE_ACP_USAGE_SESSION_ID;
 const modelConfig = process.env.FAKE_ACP_MODEL_CONFIG === "1";
 const modelsField = process.env.FAKE_ACP_MODELS_FIELD === "1";
+// "true" or "false" advertises promptCapabilities.audio; unset leaves it absent.
+const promptAudio =
+  process.env.FAKE_ACP_PROMPT_AUDIO === undefined
+    ? undefined
+    : process.env.FAKE_ACP_PROMPT_AUDIO === "true";
 const thoughtLevelConfig = process.env.FAKE_ACP_THOUGHT_LEVEL_CONFIG === "1";
 const grokContext = process.env.FAKE_ACP_GROK_CONTEXT === "1";
 const promptUsage = process.env.FAKE_ACP_PROMPT_USAGE === "1";
@@ -710,6 +719,12 @@ async function handlePrompt(message) {
   }
   activePromptId = message.id;
   const text = promptText(message.params?.prompt);
+  if (process.env.FAKE_ACP_PROMPT_BLOCKS_LOG) {
+    appendFileSync(
+      process.env.FAKE_ACP_PROMPT_BLOCKS_LOG,
+      `${JSON.stringify(message.params?.prompt ?? [])}\n`,
+    );
+  }
   if (process.env.FAKE_ACP_PROMPT_LOG) {
     appendFileSync(
       process.env.FAKE_ACP_PROMPT_LOG,
@@ -1310,7 +1325,10 @@ async function handleMessage(message) {
           protocolVersion: 1,
           agentCapabilities: {
             loadSession,
-            promptCapabilities: { image: false },
+            promptCapabilities: {
+              image: false,
+              ...(promptAudio === undefined ? {} : { audio: promptAudio }),
+            },
             ...(agentMeta === undefined ? {} : { _meta: agentMeta }),
             ...(mcpHttpCapability ? { mcpCapabilities: { http: true } } : {}),
             ...(forkSession ||

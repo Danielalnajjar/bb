@@ -80,6 +80,7 @@ export * from "./thread-parent-notifications.js";
 export * from "./thread-visibility.js";
 export * from "./thread.js";
 
+export * from "./native-voice.js";
 export * from "./project-attachment.js";
 
 export * from "./mobile-app.js";

@@ -8144,6 +8144,132 @@ describe("acp bridge: live session state", () => {
     }
   });
 
+  describe("original audio attachments", () => {
+    const AUDIO_BYTES = "synthetic-audio-bytes";
+
+    async function sendAudio(args: {
+      audio: "true" | "false" | undefined;
+      model: string;
+      dialectId?: string;
+      file: { name: string; mimeType: string };
+    }): Promise<unknown[]> {
+      const blocksLog = join(workspaceDir, `blocks-${nextThreadSerial}.log`);
+      const audioPath = join(workspaceDir, args.file.name);
+      writeFileSync(audioPath, AUDIO_BYTES);
+      const { providerThreadId } = await startThread({
+        dialectId: args.dialectId ?? "antigravity",
+        envVars: {
+          FAKE_ACP_MODELS_FIELD: "1",
+          FAKE_ACP_INITIAL_MODEL: args.model,
+          FAKE_ACP_PROMPT_BLOCKS_LOG: blocksLog,
+          ...(args.audio === undefined
+            ? {}
+            : { FAKE_ACP_PROMPT_AUDIO: args.audio }),
+        },
+      });
+      await waitForResponse(
+        sendTurnRequest("turn/start", providerThreadId, {
+          input: [
+            { type: "text", text: "", mentions: [] },
+            {
+              type: "localFile",
+              path: audioPath,
+              name: args.file.name,
+              mimeType: args.file.mimeType,
+            },
+          ],
+        }),
+      );
+      await waitFor(
+        () => (existsSync(blocksLog) ? true : undefined),
+        "the prompt blocks",
+      );
+      const [prompt] = readFileSync(blocksLog, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as unknown[]);
+      return prompt!.slice(1);
+    }
+
+    it.each([
+      [
+        "a desktop WebM Opus recording",
+        "recording.webm",
+        "audio/webm;codecs=opus",
+        "audio/webm",
+      ],
+      ["a Safari M4A recording", "recording.m4a", "audio/mp4", "audio/mp4"],
+    ])(
+      "sends %s inline when the agent advertises audio",
+      async (_label, name, mimeType, wireMimeType) => {
+        expect(
+          await sendAudio({
+            audio: "true",
+            model: "gemini-4-neon-high",
+            file: { name, mimeType },
+          }),
+        ).toEqual([
+          {
+            type: "audio",
+            data: Buffer.from(AUDIO_BYTES).toString("base64"),
+            mimeType: wireMimeType,
+          },
+        ]);
+      },
+    );
+
+    it.each([["false" as const], [undefined]])(
+      "names the staged path and read_file when audio is %s, without a file link",
+      async (audio) => {
+        const blocks = await sendAudio({
+          audio,
+          model: "gemini-pro-orchestrator-neon",
+          file: { name: "recording.m4a", mimeType: "audio/mp4" },
+        });
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0]).toMatchObject({ type: "text" });
+        const text = (blocks[0] as { text: string }).text;
+        expect(text).toContain(
+          JSON.stringify(join(workspaceDir, "recording.m4a")),
+        );
+        expect(text).toContain("read_file");
+      },
+    );
+
+    it.each([
+      ["Claude through agy", "antigravity", "claude-opus-5-5-high"],
+      ["Gemini 3.8 through agy", "antigravity", "gemini-3.8-flash-high"],
+      ["Gemini 4 on another agent", "acp", "gemini-4-neon-high"],
+    ])("keeps the file link for %s", async (_label, dialectId, model) => {
+      for (const audio of ["true" as const, "false" as const]) {
+        const blocks = await sendAudio({
+          audio,
+          model,
+          dialectId,
+          file: { name: "recording.m4a", mimeType: "audio/mp4" },
+        });
+        expect(blocks).toEqual([
+          {
+            type: "resource_link",
+            uri: `file://${join(workspaceDir, "recording.m4a")}`,
+            name: "recording.m4a",
+          },
+        ]);
+      }
+    });
+
+    it("keeps real video as a file link on Gemini 4", async () => {
+      const blocks = await sendAudio({
+        audio: "true",
+        model: "gemini-4-neon-high",
+        file: { name: "clip.mp4", mimeType: "video/mp4" },
+      });
+      expect(blocks).toEqual([
+        expect.objectContaining({ type: "resource_link", name: "clip.mp4" }),
+      ]);
+    });
+  });
+
   it("publishes nothing for an agent with no commands or options", async () => {
     const { providerThreadId } = await startThread();
     await completeTurnWith(providerThreadId, "hello", executionOptions({}));

@@ -474,13 +474,24 @@ and `sdk.files.remove({ recursive: true, ... })` first stop processes whose
 working directory is inside the directory, including dev servers in nested
 checkouts (macOS and Linux only).
 
-In Codex GPT-6.3 Astra chats, the microphone attaches the original recording.
-Stop stages it for playback or editing the message; Send submits the draft.
-On Mac, tap Right Command alone in focused bb to start, tap again to send,
-or press Escape to cancel. Use Transcribe in message history for an optional
-transcript. Attach audio and video with the composer,
-`bb thread tell <id> --file <path>`, or SDK `localFile` input. Astra receives audio
-directly and can inspect attached video with the video understanding tools.
+In Codex GPT-6.3 Astra chats and Antigravity Gemini 4 chats (Neon, Carbon,
+Hydrogen, Argon and the Orchestrator aliases), the microphone attaches the
+original recording. Stop stages it for playback or editing the message; Send
+submits the draft. Neither transcribes it. On Mac, tap Right Command alone in
+focused bb to start, tap again to send, or press Escape to cancel. Use
+Transcribe in message history for an optional transcript. Attach audio and
+video with the composer, `bb thread tell <id> --file <path>`, or SDK
+`localFile` input. Astra receives audio directly and can inspect attached
+video with the video understanding tools. Gemini 4 hears audio attachments as
+inline audio when its agent advertises audio input. When it does not (agy 1.5.23
+advertises none yet reads WAV, MP3, M4A, WebM, OGG, AAC and FLAC through its
+`read_file` tool), bb puts the staged file's path and a read_file instruction in
+the message, so the recording is heard and not transcribed. An audio file in
+another format, or one that cannot be read, is named in the message so the
+model tells you instead of guessing. Antigravity Claude and Gemini 3 models,
+and video, keep the ordinary file link. The Antigravity plugin carries its own
+copy of the ACP bridge, so it needs a build against this bb's SDK for the
+Gemini 4 behavior.
 
 Voice transcription uses the Voice input service chosen with
 `bb settings ai-services set voice <automatic|off|service-id>`. bb accepts
