@@ -5,10 +5,12 @@ import {
   experimental_getHostPathComparisonKey as getHostPathComparisonKey,
   experimental_BbHttpError,
   experimental_getRelativeHostPath as getRelativeHostPath,
+  experimental_isHostPathWithin as isHostPathWithin,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  RESOLVE_PATHS_BATCH,
   diskCapacitySchema,
   hostStorageContract,
   type MeasuredTarget,
@@ -143,6 +145,7 @@ const liveEnvironment = (
   env.path !== null &&
   env.status !== "destroyed" &&
   env.lifecycle.teardown?.status !== "removed";
+const MAX_RESOLVED_PATHS = 5000;
 const environmentPaths = (env: Environment) =>
   env.path === null
     ? []
@@ -213,46 +216,129 @@ function linkedThreads(link: ThreadLink, threads: Thread[]) {
 type WorkspaceHold = {
   path: string;
   environments: Environment[];
-  spansOtherFolders: boolean;
+  sourcePaths: string[];
+  reachedElsewhere: boolean;
 };
-function entriesHoldingWorkspaces(
+type RealPaths = { root: string; paths: Map<string, string | null> };
+type WorkspaceClaims = {
+  environments: Environment[];
+  sourcePaths: string[];
+  real: RealPaths | null;
+};
+type Placement = { entries: Set<string>; everything: boolean };
+function placeUnder(
   rootPath: string,
-  environments: Environment[],
+  path: string,
+  key: (name: string) => string | null,
+): Placement {
+  const entries = new Set<string>();
+  const relative = getRelativeHostPath({ rootPath, candidatePath: path });
+  if (relative === null)
+    return {
+      entries,
+      everything: isHostPathWithin({ rootPath: path, candidatePath: rootPath }),
+    };
+  const name = relative.split("/")[0];
+  const entryKey = name ? key(name) : null;
+  if (entryKey !== null) entries.add(entryKey);
+  return { entries, everything: !name };
+}
+function placePath(
+  rootPath: string,
+  path: string,
+  real: RealPaths | null,
+  key: (name: string) => string | null,
 ) {
+  const text = placeUnder(rootPath, path, key);
+  const resolved = real?.paths.get(path);
+  const actual: Placement =
+    real === null
+      ? { entries: new Set(), everything: false }
+      : resolved == null
+        ? { entries: new Set(), everything: true }
+        : placeUnder(real.root, resolved, key);
+  return {
+    entries: new Set([...text.entries, ...actual.entries]),
+    everything: text.everything || actual.everything,
+    cleanIn: (entry: string) =>
+      !text.everything &&
+      !actual.everything &&
+      text.entries.size === 1 &&
+      text.entries.has(entry) &&
+      [...actual.entries].every((other) => other === entry),
+  };
+}
+function entriesHoldingWorkspaces(rootPath: string, claims: WorkspaceClaims) {
   const holds = new Map<string, WorkspaceHold>();
+  const everywhere: Pick<WorkspaceHold, "environments" | "sourcePaths"> = {
+    environments: [],
+    sourcePaths: [],
+  };
   const key = (name: string) => hostPath(`${rootPath}/${name}`);
-  for (const env of environments) {
+  const hold = (entry: string, path: string) => {
+    let current = holds.get(entry);
+    if (current === undefined) {
+      current = {
+        path,
+        environments: [],
+        sourcePaths: [],
+        reachedElsewhere: false,
+      };
+      holds.set(entry, current);
+    }
+    return current;
+  };
+  for (const env of claims.environments) {
     if (!liveEnvironment(env)) continue;
-    const located = environmentPaths(env).map((path) => {
-      const relative = getRelativeHostPath({ rootPath, candidatePath: path });
-      const name = relative?.split("/")[0];
-      return { path, entryKey: name ? key(name) : null };
-    });
-    const joined = new Set<string>();
-    for (const { path, entryKey } of located) {
-      if (entryKey === null || joined.has(entryKey)) continue;
-      joined.add(entryKey);
-      const spansOtherFolders = located.some(
-        (other) => other.entryKey !== entryKey,
+    const placed = environmentPaths(env).map((path) => ({
+      path,
+      place: placePath(rootPath, path, claims.real, key),
+    }));
+    if (placed.some(({ place }) => place.everything))
+      everywhere.environments.push(env);
+    const entries = new Set(placed.flatMap(({ place }) => [...place.entries]));
+    for (const entry of entries) {
+      const current = hold(
+        entry,
+        placed.find(({ place }) => place.entries.has(entry))!.path,
       );
-      const hold = holds.get(entryKey);
-      if (hold === undefined)
-        holds.set(entryKey, {
-          path,
-          environments: [env],
-          spansOtherFolders,
-        });
-      else {
-        hold.environments.push(env);
-        hold.spansOtherFolders ||= spansOtherFolders;
-      }
+      current.environments.push(env);
+      current.reachedElsewhere ||= placed.some(
+        ({ place }) => !place.cleanIn(entry),
+      );
     }
   }
+  for (const path of claims.sourcePaths) {
+    const place = placePath(rootPath, path, claims.real, key);
+    if (place.everything) everywhere.sourcePaths.push(path);
+    for (const entry of place.entries) hold(entry, path).sourcePaths.push(path);
+  }
+  const claimsEverything =
+    everywhere.environments.length > 0 || everywhere.sourcePaths.length > 0;
   return {
-    holds: [...holds.values()],
-    get: (name: string) => {
-      const entryKey = key(name);
-      return entryKey === null ? undefined : holds.get(entryKey);
+    environmentIds: () => [
+      ...new Set(
+        [...holds.values(), everywhere].flatMap((current) =>
+          current.environments.map((env) => env.id),
+        ),
+      ),
+    ],
+    get: (name: string): WorkspaceHold | undefined => {
+      const entry = key(name);
+      const current = entry === null ? undefined : holds.get(entry);
+      if (!claimsEverything) return current;
+      return {
+        path: current?.path ?? `${rootPath}/${name}`,
+        environments: [
+          ...(current?.environments ?? []),
+          ...everywhere.environments,
+        ],
+        sourcePaths: [
+          ...(current?.sourcePaths ?? []),
+          ...everywhere.sourcePaths,
+        ],
+        reachedElsewhere: true,
+      };
     },
   };
 }
@@ -390,22 +476,17 @@ export function createStorage(
       threads,
       inUse:
         threads.length > 0 ||
-        hold.spansOtherFolders ||
+        hold.sourcePaths.length > 0 ||
+        hold.reachedElsewhere ||
         hold.environments.some((env) => env.heldBy !== null),
     };
   }
-  async function readWorkspaces(rootPath: string, environments: Environment[]) {
-    const workspaces = entriesHoldingWorkspaces(rootPath, environments);
+  async function readWorkspaces(rootPath: string, claims: WorkspaceClaims) {
+    const workspaces = entriesHoldingWorkspaces(rootPath, claims);
     const users = (
       await readThreadsInEnvironments(
         bb,
-        [
-          ...new Set(
-            workspaces.holds.flatMap((hold) =>
-              hold.environments.map((env) => env.id),
-            ),
-          ),
-        ],
+        workspaces.environmentIds(),
         lifecycle.signal,
       )
     ).filter(threadHoldsEnvironment);
@@ -416,10 +497,10 @@ export function createStorage(
   }
   async function readWorkspace(
     rootPath: string,
-    environments: Environment[],
+    claims: WorkspaceClaims,
     name: string,
   ) {
-    const hold = entriesHoldingWorkspaces(rootPath, environments).get(name);
+    const hold = entriesHoldingWorkspaces(rootPath, claims).get(name);
     if (hold === undefined) return undefined;
     const users = (
       await readThreadsInEnvironments(
@@ -570,8 +651,84 @@ export function createStorage(
       `The environment list for ${hostId} kept changing while it was read`,
     );
   }
+  async function readSourcePaths(hostId: string, projects: Project[]) {
+    const sources = projects.flatMap((project) =>
+      project.sources
+        .filter((source) => source.hostId === hostId)
+        .map((source) => ({ projectId: project.id, source })),
+    );
+    const paths = sources.map(({ source }) => source.path);
+    for (let offset = 0; offset < sources.length; offset += 4)
+      for (const folders of await Promise.all(
+        sources.slice(offset, offset + 4).map(({ projectId, source }) =>
+          bb.sdk.projects.sources.experimental_folders.list({
+            projectId,
+            sourceId: source.id,
+            signal: lifecycle.signal,
+          }),
+        ),
+      ))
+        paths.push(...folders.map((folder) => folder.path));
+    return paths;
+  }
+  async function resolveOnHost(
+    hostId: string,
+    rootPath: string,
+    paths: string[],
+  ): Promise<RealPaths | null> {
+    const unique = [...new Set(paths)];
+    if (unique.length === 0) return null;
+    if (unique.length > MAX_RESOLVED_PATHS)
+      throw new Error(
+        `Too many workspace folders to check for links on this machine (${unique.length})`,
+      );
+    const real: RealPaths = { root: rootPath, paths: new Map() };
+    let root: string | null = null;
+    for (
+      let offset = 0;
+      offset < unique.length;
+      offset += RESOLVE_PATHS_BATCH
+    ) {
+      const batch = unique.slice(offset, offset + RESOLVE_PATHS_BATCH);
+      const result = await worker.call(
+        "resolvePaths",
+        { rootPath, paths: batch },
+        { hostId, signal: lifecycle.signal },
+      );
+      if (root !== null && root !== result.root)
+        throw new Error("The storage location changed while it was checked");
+      root = result.root;
+      real.root = result.root;
+      for (const entry of result.paths)
+        real.paths.set(
+          entry.path,
+          entry.outcome === "resolved" ? entry.real : null,
+        );
+    }
+    return real;
+  }
+  async function readClaims(
+    hostId: string,
+    rootPath: string,
+  ): Promise<WorkspaceClaims> {
+    const [environments, projects] = await Promise.all([
+      readEnvironments(hostId),
+      readProjects(),
+    ]);
+    const sourcePaths = await readSourcePaths(hostId, projects);
+    return {
+      environments,
+      sourcePaths,
+      real: await resolveOnHost(hostId, rootPath, [
+        ...environments.flatMap((env) =>
+          liveEnvironment(env) ? environmentPaths(env) : [],
+        ),
+        ...sourcePaths,
+      ]),
+    };
+  }
   async function workspaceEntries(hostId: string, rootPath: string) {
-    return readWorkspaces(rootPath, await readEnvironments(hostId));
+    return readWorkspaces(rootPath, await readClaims(hostId, rootPath));
   }
   async function readLeftoverEnvironments(environments: Environment[]) {
     const retired = retiredEnvironments(environments);
@@ -645,7 +802,15 @@ export function createStorage(
     const workspace =
       machine.threadStorageRootPath === null
         ? () => undefined
-        : await readWorkspaces(machine.threadStorageRootPath, allEnvironments);
+        : await readWorkspaces(machine.threadStorageRootPath, {
+            environments: allEnvironments,
+            sourcePaths: projects.flatMap((project) =>
+              project.sources
+                .filter((source) => source.hostId === hostId)
+                .map((source) => source.path),
+            ),
+            real: null,
+          });
     const held = (name: string) => workspace(name)?.inUse === true;
     const environments = new Map(
       leftoverEnvironments(retired, threads).map((env) => [env.id, env]),
@@ -1196,20 +1361,38 @@ export function createStorage(
         const hold = workspaces(entry.name);
         if (hold !== undefined) await releaseWorkspace(hold);
       }
+      const [unclaimed, latestThreads] = await Promise.all([
+        workspaceEntries(hostId, rootPath),
+        readThreadsById(
+          bb,
+          batch.map((entry) => entry.name),
+          lifecycle.signal,
+        ),
+      ]);
+      const removable = batch.filter((entry) => {
+        const thread = latestThreads.get(entry.name);
+        return (
+          unclaimed(entry.name) === undefined &&
+          (eligibility === "orphan"
+            ? thread === undefined
+            : thread !== undefined && clearableArchived(thread))
+        );
+      });
+      if (removable.length === 0) continue;
       await worker.call(
         "discard",
         {
           rootPath,
-          names: batch.map((entry) => entry.name),
+          names: removable.map((entry) => entry.name),
           recreate: false,
         },
         { hostId, timeoutMs: 30 * 60_000, signal: lifecycle.signal },
       );
       forget(hostId, {
-        entries: new Set(batch.map((entry) => entry.name)),
+        entries: new Set(removable.map((entry) => entry.name)),
       });
-      count += batch.length;
-      bytes += batch.reduce((total, entry) => total + entry.sizeBytes, 0);
+      count += removable.length;
+      bytes += removable.reduce((total, entry) => total + entry.sizeBytes, 0);
       progress?.(count, bytes);
     }
     return { count, bytes };
@@ -1689,7 +1872,7 @@ export function createStorage(
     threadId: string,
     archivedAt: number | null,
     started?: () => void,
-  ): Promise<"cleared" | "skipped"> {
+  ): Promise<"cleared" | "skipped" | "inUse"> {
     lifecycle.signal.throwIfAborted();
     const thread = await bb.sdk.threads.get({ threadId });
     if (["starting", "active", "stopping"].includes(thread.status))
@@ -1731,24 +1914,31 @@ export function createStorage(
             current.archivedAt + ARCHIVE_UNDO_GRACE_MS <= Date.now())
         );
       };
+      const keep = (message: string) => {
+        if (archivedAt === null) throw new Error(message);
+        return "inUse" as const;
+      };
       if (!(await clearable())) return "skipped";
-      const workspace = await readWorkspace(
-        rootPath,
-        await readEnvironments(hostId),
-        threadId,
-      );
-      if (workspace?.inUse === true) {
-        if (archivedAt !== null) return "skipped";
-        throw new Error(
-          `This thread’s storage contains the folder ${workspace.path}, which an environment still uses`,
+      const claims = await readClaims(hostId, rootPath);
+      const workspace = await readWorkspace(rootPath, claims, threadId);
+      if (workspace?.inUse === true)
+        return keep(
+          `This thread’s storage contains the folder ${workspace.path}, which an environment or project still uses`,
         );
-      }
       if (!(await clearable())) return "skipped";
       if (workspace !== undefined) await releaseWorkspace(workspace);
       const removedBytes =
         archivedAt === null
           ? null
           : await measureThreadStorage(hostId, rootPath, threadId);
+      const latest = await readClaims(hostId, rootPath);
+      if (
+        latest.real?.root !== claims.real?.root ||
+        (await readWorkspace(rootPath, latest, threadId)) !== undefined
+      )
+        return keep(
+          "This thread’s storage was claimed or moved while it was being cleared",
+        );
       if (!(await clearable())) return "skipped";
       await worker.call(
         "discard",
@@ -1800,6 +1990,24 @@ export function createStorage(
       "UPDATE archive_cleanup SET outcome = ? WHERE thread_id = ? AND archived_at = ?",
     ).run(outcome, entry.thread_id, entry.archived_at);
   }
+  function deferArchivedStorage(
+    entry: { thread_id: string; archived_at: number; failure_count: number },
+    failureCount: number,
+    reason: "in use" | "failed" | "missing",
+  ) {
+    const delay =
+      reason === "missing"
+        ? 3_600_000
+        : Math.min(3_600_000, 60_000 * 2 ** Math.min(entry.failure_count, 6));
+    db.prepare(
+      "UPDATE archive_cleanup SET failure_count = ?, next_attempt_at = ? WHERE thread_id = ? AND archived_at = ?",
+    ).run(
+      Math.min(failureCount, 7),
+      Date.now() + delay,
+      entry.thread_id,
+      entry.archived_at,
+    );
+  }
   function clearPendingArchives(enabled: () => Promise<boolean>) {
     if (cleaningArchives || lifecycle.signal.aborted) return Promise.resolve();
     cleaningArchives = true;
@@ -1833,10 +2041,18 @@ export function createStorage(
         return;
       }
       try {
-        const thread = await bb.sdk.threads.get({
-          threadId: entry.thread_id,
-        });
+        const thread = await bb.sdk.threads
+          .get({ threadId: entry.thread_id })
+          .catch((error: unknown) => {
+            if (
+              error instanceof experimental_BbHttpError &&
+              error.status === 404
+            )
+              return null;
+            throw error;
+          });
         if (
+          thread === null ||
           thread.archivedAt !== entry.archived_at ||
           thread.deletedAt !== null ||
           thread.pinnedAt !== null
@@ -1845,19 +2061,19 @@ export function createStorage(
           continue;
         }
         if (!clearableArchived(thread)) continue;
-        if (
-          (await clearThreadStorage(thread.id, entry.archived_at)) === "cleared"
-        )
-          settleArchivedStorage(entry, "cleared");
-        else
+        const outcome = await clearThreadStorage(thread.id, entry.archived_at);
+        if (outcome === "cleared") settleArchivedStorage(entry, "cleared");
+        else if (outcome === "inUse") {
+          deferArchivedStorage(entry, entry.failure_count + 1, "in use");
+          if (entry.failure_count === 0)
+            bb.log.info(
+              `Archived storage for ${entry.thread_id} is still in use; it will be retried with a growing delay`,
+            );
+        } else
           db.prepare(
             "DELETE FROM archive_cleanup WHERE thread_id = ? AND archived_at = ?",
           ).run(entry.thread_id, entry.archived_at);
       } catch (error) {
-        if (error instanceof experimental_BbHttpError && error.status === 404) {
-          cancelArchivedStorage(entry.thread_id);
-          continue;
-        }
         if (error instanceof StorageUntracked) {
           settleArchivedStorage(entry, "untracked");
           bb.log.warn(
@@ -1866,16 +2082,10 @@ export function createStorage(
           continue;
         }
         const missingLocation = error instanceof StorageLocationUnavailable;
-        const delay = missingLocation
-          ? 3_600_000
-          : Math.min(3_600_000, 60_000 * 2 ** Math.min(entry.failure_count, 6));
-        db.prepare(
-          "UPDATE archive_cleanup SET failure_count = ?, next_attempt_at = ? WHERE thread_id = ? AND archived_at = ?",
-        ).run(
-          missingLocation ? 0 : Math.min(entry.failure_count + 1, 7),
-          Date.now() + delay,
-          entry.thread_id,
-          entry.archived_at,
+        deferArchivedStorage(
+          entry,
+          missingLocation ? 0 : entry.failure_count + 1,
+          missingLocation ? "missing" : "failed",
         );
         if (missingLocation) continue;
         bb.log.warn(

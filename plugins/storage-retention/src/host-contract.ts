@@ -46,6 +46,7 @@ export const diskUsageOutputSchema = z.object({
   ),
 });
 export type DiskUsageOutput = z.infer<typeof diskUsageOutputSchema>;
+export const RESOLVE_PATHS_BATCH = 500;
 const storageEntriesSchema = z
   .object({
     rootPath: z.string().min(1),
@@ -211,5 +212,26 @@ export const hostStorageContract = defineRpcContract({
   discard: {
     input: storageEntriesSchema,
     output: z.object({ removed: z.array(z.string()) }),
+  },
+  resolvePaths: {
+    input: z
+      .object({
+        rootPath: z.string().min(1),
+        paths: z.array(z.string().min(1)).max(RESOLVE_PATHS_BATCH),
+      })
+      .strict(),
+    output: z.object({
+      root: z.string(),
+      paths: z.array(
+        z.discriminatedUnion("outcome", [
+          z.object({
+            outcome: z.literal("resolved"),
+            path: z.string(),
+            real: z.string(),
+          }),
+          z.object({ outcome: z.literal("unknown"), path: z.string() }),
+        ]),
+      ),
+    }),
   },
 });

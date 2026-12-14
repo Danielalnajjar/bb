@@ -42,6 +42,19 @@ async function directory() {
   return dir;
 }
 
+const identityResolve = (input: unknown) => {
+  const { rootPath, paths } =
+    hostStorageContract.resolvePaths.input.parse(input);
+  return {
+    root: rootPath,
+    paths: paths.map((path) => ({
+      outcome: "resolved" as const,
+      path,
+      real: path,
+    })),
+  };
+};
+
 it("queues thread cleanup and bulk maintenance in order and continues after a failure", async () => {
   const threads = ["thr_one", "thr_two"].map((id) =>
     makeThreadResponse({ id, status: "idle", environmentId: "env_test" }),
@@ -2323,6 +2336,7 @@ it("only clears opted-in archives, retries stopped and offline threads after rel
       );
     },
     sdk: {
+      projects: { list: async () => [] },
       hosts: {
         get: async () => ({
           ...makeHostResponse({
@@ -2466,6 +2480,7 @@ it("waits for storage inventory for detached archives and persists backoff for f
       throw new Error("Unexpected host method");
     },
     sdk: {
+      projects: { list: async () => [] },
       threads: { get: async () => thread },
       environments: { list: async () => [] },
       hosts: {
@@ -2538,6 +2553,12 @@ function archivedStorageHost(
     environments: HeldEnvironment[];
     listInEnvironment: (environmentId: string) => void;
     beforeEnvironmentPage?: (offset: number) => void;
+    projects?: Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["list"]>>;
+    folders?: { path: string }[] | (() => never);
+    resolve?: (paths: string[]) => Map<string, string | null>;
+    realRoot?: string;
+    omit?: string[];
+    onMeasure?: () => void;
   } = { environments: [], listInEnvironment: () => {} },
 ) {
   const notFound = () =>
@@ -2548,22 +2569,60 @@ function archivedStorageHost(
       body: null,
     });
   const discard = vi.fn((names: string[]) => ({ removed: names }));
+  const resolveCalls: string[][] = [];
+  const deleted = new Set<string>();
   const host = createFakePluginHost({
     pluginId: "storage-retention",
     experimental_hostEntry: true,
     experimental_callHostRpc: async (call) => {
-      if (call.method === "measure")
+      if (call.method === "measure") {
+        held.onMeasure?.();
         return {
           targets: [{ outcome: "missing", path: "/storage/thr_missing" }],
           largeFiles: [],
         };
+      }
       if (call.method === "discard")
         return discard(
           hostStorageContract.discard.input.parse(call.input).names,
         );
+      if (call.method === "resolvePaths") {
+        const { rootPath, paths } =
+          hostStorageContract.resolvePaths.input.parse(call.input);
+        resolveCalls.push(paths);
+        const real = held.resolve?.(paths);
+        return {
+          root: held.realRoot ?? rootPath,
+          paths: paths
+            .filter((path) => !held.omit?.includes(path))
+            .map((path) => {
+              const target = real === undefined ? path : real.get(path);
+              return target === null
+                ? { outcome: "unknown" as const, path }
+                : { outcome: "resolved" as const, path, real: target ?? path };
+            }),
+        };
+      }
       throw new Error("Unexpected host method");
     },
     sdk: {
+      projects: {
+        list: async () => held.projects ?? [],
+        sources: {
+          experimental_folders: {
+            list: async () =>
+              (typeof held.folders === "function"
+                ? held.folders()
+                : (held.folders ?? [])
+              ).map((folder, index) => ({
+                id: `folder_${index}`,
+                projectSourceId: "source_work",
+                path: folder.path,
+                createdAt: 0,
+              })),
+          },
+        },
+      },
       threads: {
         get: async ({ threadId }) => threads.get(threadId)!,
         list: async ({ threadIds, environmentId }) => {
@@ -2584,14 +2643,22 @@ function archivedStorageHost(
       environments: {
         list: async ({ offset = 0, limit }) => {
           held.beforeEnvironmentPage?.(offset);
-          return held.environments.slice(offset, offset + limit);
+          return held.environments
+            .slice(offset, offset + limit)
+            .map((env) =>
+              deleted.has(env.id)
+                ? { ...env, status: "destroyed" as const }
+                : env,
+            );
         },
         get: async ({ environmentId }) => {
           const hostId = environmentHost(environmentId);
           if (hostId === null) throw notFound();
           return { id: environmentId, hostId, status: "destroyed" as const };
         },
-        delete: async () => {},
+        delete: async ({ environmentId }) => {
+          deleted.add(environmentId);
+        },
       },
       hosts: {
         get: async ({ hostId }) => {
@@ -2628,7 +2695,7 @@ function archivedStorageHost(
         }),
       );
   };
-  return { host, discard, start };
+  return { host, discard, start, resolveCalls };
 }
 
 const archivedThreads = (ids: string[]) =>
@@ -2958,6 +3025,11 @@ it("clears a thread's workspace and deletes its environment once no live thread 
         return worker.experimental_call(
           "discard",
           hostStorageContract.discard.input.parse(call.input),
+        );
+      if (call.method === "resolvePaths")
+        return worker.experimental_call(
+          "resolvePaths",
+          hostStorageContract.resolvePaths.input.parse(call.input),
         );
       throw new Error("Unexpected host method");
     },
@@ -3453,7 +3525,8 @@ it.each([
 );
 
 it("refuses to clear storage containing a live Windows workspace with different casing", async () => {
-  const worker = vi.fn(async () => {
+  const worker = vi.fn(async (call: { method: string; input: unknown }) => {
+    if (call.method === "resolvePaths") return identityResolve(call.input);
     throw new Error("Must not discard a live workspace");
   });
   const host = createFakePluginHost({
@@ -3461,6 +3534,7 @@ it("refuses to clear storage containing a live Windows workspace with different 
     experimental_hostEntry: true,
     experimental_callHostRpc: worker,
     sdk: {
+      projects: { list: async () => [] },
       hosts: {
         get: async () => ({
           ...makeHostResponse({
@@ -3506,7 +3580,9 @@ it("refuses to clear storage containing a live Windows workspace with different 
     await expect(
       host.harness.callRpc("clearThread", { threadId: "thr_owner" }),
     ).rejects.toThrow("contains the folder");
-    expect(worker).not.toHaveBeenCalled();
+    expect(worker.mock.calls.map(([call]) => call.method)).toEqual([
+      "resolvePaths",
+    ]);
   } finally {
     await host.harness.lifecycle.dispose();
   }
@@ -3851,7 +3927,10 @@ it("clears an archived thread's storage on a host holding hundreds of workspaces
           "SELECT thread_id, outcome FROM archive_cleanup ORDER BY thread_id",
         )
         .all(),
-    ).toEqual([{ thread_id: "thr_absent", outcome: "cleared" }]);
+    ).toEqual([
+      { thread_id: "thr_absent", outcome: "cleared" },
+      { thread_id: "thr_busy", outcome: null },
+    ]);
   } finally {
     clock.mockRestore();
     await host.harness.lifecycle.dispose();
@@ -4040,6 +4119,531 @@ it("keeps storage and its idle environment when the thread is unarchived while t
     expect(
       host.harness.inspection.sdk.callsTo("environments.delete"),
     ).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+const projectAt = (path: string) => ({
+  id: "proj_work",
+  name: "work",
+  kind: "standard" as const,
+  gitRemoteUrl: null,
+  createdAt: 0,
+  updatedAt: 0,
+  sources: [
+    {
+      id: "source_work",
+      projectId: "proj_work",
+      isDefault: true,
+      createdAt: 0,
+      updatedAt: 0,
+      type: "local_path" as const,
+      hostId: "host_test",
+      path,
+    },
+  ],
+});
+const idleEnvironmentAt = (id: string, path: string) => ({
+  ...heldEnvironment(id, "thr_elsewhere"),
+  path,
+});
+const archiveRows = (host: {
+  bb: {
+    storage: { database(): { prepare(sql: string): { all(): unknown[] } } };
+  };
+}) =>
+  host.bb.storage
+    .database()
+    .prepare(
+      "SELECT thread_id, outcome, failure_count, next_attempt_at FROM archive_cleanup ORDER BY thread_id",
+    )
+    .all();
+
+it.each([
+  {
+    name: "an environment folder that is a symbolic link into it",
+    held: {
+      environments: [idleEnvironmentAt("env_link", "/projects/alias/work")],
+      resolve: (): Map<string, string | null> =>
+        new Map([["/projects/alias/work", "/storage/thr_busy/work"]]),
+    },
+  },
+  {
+    name: "an environment folder reached through a symbolic link to the storage root",
+    held: {
+      environments: [
+        idleEnvironmentAt("env_link", "/data/storage/thr_busy/work"),
+      ],
+      realRoot: "/data/storage",
+      resolve: (): Map<string, string | null> => new Map(),
+    },
+  },
+  {
+    name: "an environment folder in another storage folder that links into it",
+    held: {
+      environments: [idleEnvironmentAt("env_cross", "/storage/thr_other/link")],
+      resolve: (): Map<string, string | null> =>
+        new Map([["/storage/thr_other/link", "/storage/thr_busy/work"]]),
+    },
+  },
+  {
+    name: "an environment folder the host leaves out of its answer",
+    held: {
+      environments: [idleEnvironmentAt("env_omitted", "/projects/omitted")],
+      omit: ["/projects/omitted"],
+    },
+  },
+  {
+    name: "an environment folder the host cannot resolve",
+    held: {
+      environments: [idleEnvironmentAt("env_unknown", "/projects/unreadable")],
+      resolve: (): Map<string, string | null> =>
+        new Map([["/projects/unreadable", null]]),
+    },
+  },
+  {
+    name: "a project source folder inside it",
+    held: {
+      environments: [],
+      projects: [projectAt("/storage/thr_busy/src")],
+    },
+  },
+  {
+    name: "a project source folder that is a symbolic link into it",
+    held: {
+      environments: [],
+      projects: [projectAt("/projects/linked")],
+      resolve: (): Map<string, string | null> =>
+        new Map([["/projects/linked", "/storage/thr_busy"]]),
+    },
+  },
+  {
+    name: "an extra folder of a project source inside it",
+    held: {
+      environments: [],
+      projects: [projectAt("/projects/main")],
+      folders: [{ path: "/storage/thr_busy/extra" }],
+    },
+  },
+  {
+    name: "a project source folder that contains the whole storage root",
+    held: { environments: [], projects: [projectAt("/")] },
+  },
+])(
+  "keeps archived storage held by $name, retries it with backoff, and clears it once the hold is gone",
+  async ({ held }) => {
+    const threads = archivedThreads(["thr_busy"]);
+    let now = 1_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const config: Parameters<typeof archivedStorageHost>[3] = {
+      listInEnvironment: () => {},
+      ...held,
+    };
+    const { host, discard, start, resolveCalls } = archivedStorageHost(
+      threads,
+      () => ({ hostId: "host_test" }),
+      () => "host_test",
+      config,
+    );
+    try {
+      await start();
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+      expect(discard).not.toHaveBeenCalled();
+      expect(
+        host.harness.inspection.sdk.callsTo("environments.delete"),
+      ).toHaveLength(0);
+      expect(archiveRows(host)).toEqual([
+        {
+          thread_id: "thr_busy",
+          outcome: null,
+          failure_count: 1,
+          next_attempt_at: now + 60_000,
+        },
+      ]);
+
+      const lookups = resolveCalls.length;
+      now += 59_999;
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+      expect(resolveCalls).toHaveLength(lookups);
+
+      now += 1;
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+      expect(discard).not.toHaveBeenCalled();
+      expect(archiveRows(host)).toEqual([
+        {
+          thread_id: "thr_busy",
+          outcome: null,
+          failure_count: 2,
+          next_attempt_at: now + 120_000,
+        },
+      ]);
+
+      Object.assign(config, {
+        environments: [],
+        projects: [],
+        folders: [],
+        resolve: undefined,
+      });
+      now += 120_000;
+      await host.harness.behavior.runSchedule("archived-storage-backfill");
+      expect(discard.mock.calls).toEqual([[["thr_busy"]]]);
+      expect(archiveRows(host)).toEqual([
+        expect.objectContaining({ thread_id: "thr_busy", outcome: "cleared" }),
+      ]);
+    } finally {
+      clock.mockRestore();
+      await host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+it("keeps archived storage whose host lookup fails and retries it instead of dropping it", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  let now = 1_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  let broken = true;
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments: [idleEnvironmentAt("env_elsewhere", "/projects/main")],
+      listInEnvironment: () => {},
+      resolve: () => {
+        if (broken) throw new Error("host disconnected");
+        return new Map();
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(archiveRows(host)).toEqual([
+      expect.objectContaining({ outcome: null, failure_count: 1 }),
+    ]);
+    broken = false;
+    now += 60_000;
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard.mock.calls).toEqual([[["thr_busy"]]]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("keeps archived storage and its idle environment when a symbolic link to the storage appears while it is measured", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  let linked = false;
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments: [idleEnvironmentAt("env_link", "/projects/main")],
+      listInEnvironment: () => {},
+      resolve: () =>
+        new Map([
+          [
+            "/projects/main",
+            linked ? "/storage/thr_busy/work" : "/projects/main",
+          ],
+        ]),
+      onMeasure: () => {
+        linked = true;
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(linked).toBe(true);
+    expect(discard).not.toHaveBeenCalled();
+    expect(archiveRows(host)).toEqual([
+      expect.objectContaining({ outcome: null, failure_count: 1 }),
+    ]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("looks folders up in bounded host batches and keeps storage when there are too many to check", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const environments = Array.from({ length: 600 }, (_, i) =>
+    idleEnvironmentAt(`env_${i}`, `/projects/${i}`),
+  );
+  const { host, discard, start, resolveCalls } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    { environments, listInEnvironment: () => {} },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard.mock.calls).toEqual([[["thr_busy"]]]);
+    expect(resolveCalls.map((paths) => paths.length)).toEqual([
+      500, 100, 500, 100,
+    ]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("keeps storage when the machine has more folders than it will check for links", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const environments = Array.from({ length: 5001 }, (_, i) =>
+    idleEnvironmentAt(`env_${i}`, `/projects/${i}`),
+  );
+  const { host, discard, start, resolveCalls } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    { environments, listInEnvironment: () => {} },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(resolveCalls).toHaveLength(0);
+    expect(archiveRows(host)).toEqual([
+      expect.objectContaining({ outcome: null, failure_count: 1 }),
+    ]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("removes orphaned storage in bulk only where no environment, link or project folder reaches it", async () => {
+  const names = ["thr_project", "thr_linked", "thr_free"];
+  const discarded: string[] = [];
+  const environments = [idleEnvironmentAt("env_link", "/projects/alias")];
+  const host = createFakePluginHost({
+    pluginId: "storage-retention",
+    experimental_hostEntry: true,
+    experimental_callHostRpc: async (call) => {
+      if (call.method === "homeDirectory") return "/missing-home";
+      if (call.method === "capacity")
+        return { totalBytes: 10000, freeBytes: 5000 };
+      if (call.method === "measure")
+        return {
+          targets: [
+            {
+              outcome: "measured",
+              path: "/storage",
+              sizeBytes: 3000,
+              children: names.map((name) => ({
+                name,
+                sizeBytes: 1000,
+                empty: false,
+              })),
+            },
+          ],
+          largeFiles: [],
+        };
+      if (call.method === "listGitWorktrees")
+        return { repositories: [], failures: [] };
+      if (call.method === "inspectCheckouts") return { checkouts: [] };
+      if (call.method === "inspectDeveloperEntries") return { entries: [] };
+      if (call.method === "resolvePaths") {
+        const { rootPath, paths } =
+          hostStorageContract.resolvePaths.input.parse(call.input);
+        return {
+          root: rootPath,
+          paths: paths.map((path) => ({
+            outcome: "resolved" as const,
+            path,
+            real: path === "/projects/alias" ? "/storage/thr_linked" : path,
+          })),
+        };
+      }
+      if (call.method === "discard") {
+        discarded.push(
+          ...hostStorageContract.discard.input.parse(call.input).names,
+        );
+        return { removed: discarded };
+      }
+      throw new Error(`Unexpected host method ${call.method}`);
+    },
+    sdk: {
+      projects: {
+        list: async () => [projectAt("/storage/thr_project/src")],
+        sources: { experimental_folders: { list: async () => [] } },
+      },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_test", status: "connected" }),
+        ],
+        get: async ({ hostId }) => ({
+          ...makeHostResponse({ id: hostId, status: "connected" }),
+          threadStorageRootPath: "/storage",
+        }),
+      },
+      threads: { list: async () => [] },
+      environments: {
+        list: async () => environments,
+        get: async ({ environmentId }) => ({
+          id: environmentId,
+          hostId: "host_test",
+          status: "destroyed" as const,
+        }),
+        delete: async () => {},
+      },
+    },
+  });
+  try {
+    plugin(host.bb);
+    await host.harness.callRpc("scanHost", { hostId: "host_test" });
+    await expect
+      .poll(
+        async () =>
+          hostStorageResponseSchema.parse(
+            await host.harness.callRpc("host", { hostId: "host_test" }),
+          ).scan.state,
+      )
+      .toBe("idle");
+    await host.harness.callRpc("startCleanup", {
+      hostId: "host_test",
+      kind: "orphans",
+    });
+    await expect.poll(() => discarded).toEqual(["thr_free"]);
+  } finally {
+    await host.harness.dispose();
+  }
+});
+
+it("keeps an archived thread's storage in bulk clearing when the thread is unarchived while its environment is released", async () => {
+  const threads = archivedThreads(["thr_released", "thr_plain"]);
+  const discarded: string[] = [];
+  const destroyed = new Set<string>();
+  const environment = heldEnvironment("env_released", "thr_released");
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const host = createFakePluginHost({
+    pluginId: "storage-retention",
+    experimental_hostEntry: true,
+    experimental_callHostRpc: async (call) => {
+      if (call.method === "homeDirectory") return "/missing-home";
+      if (call.method === "capacity")
+        return { totalBytes: 10000, freeBytes: 5000 };
+      if (call.method === "listGitWorktrees")
+        return { repositories: [], failures: [] };
+      if (call.method === "inspectDeveloperEntries") return { entries: [] };
+      if (call.method === "measure")
+        return {
+          targets: [
+            {
+              outcome: "measured",
+              path: "/storage",
+              sizeBytes: 2000,
+              children: [...threads.keys()].map((name) => ({
+                name,
+                sizeBytes: 1000,
+                empty: false,
+              })),
+            },
+          ],
+          largeFiles: [],
+        };
+      if (call.method === "resolvePaths") return identityResolve(call.input);
+      if (call.method === "discard") {
+        discarded.push(
+          ...hostStorageContract.discard.input.parse(call.input).names,
+        );
+        return { removed: discarded };
+      }
+      throw new Error(`Unexpected host method ${call.method}`);
+    },
+    sdk: {
+      projects: { list: async () => [] },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_test", status: "connected" }),
+        ],
+        get: async ({ hostId }) => ({
+          ...makeHostResponse({ id: hostId, status: "connected" }),
+          threadStorageRootPath: "/storage",
+        }),
+      },
+      threads: {
+        list: async ({ threadIds }) =>
+          [...threads.values()].filter(
+            (thread) => threadIds?.includes(thread.id) ?? true,
+          ),
+      },
+      environments: {
+        list: async () => [
+          destroyed.has(environment.id)
+            ? { ...environment, status: "destroyed" as const }
+            : environment,
+        ],
+        get: async ({ environmentId }) => ({
+          id: environmentId,
+          hostId: "host_test",
+          status: "destroyed" as const,
+        }),
+        delete: async ({ environmentId }) => {
+          destroyed.add(environmentId);
+          threads.get("thr_released")!.archivedAt = null;
+        },
+      },
+    },
+  });
+  try {
+    plugin(host.bb);
+    await host.harness.callRpc("scanHost", { hostId: "host_test" });
+    await expect
+      .poll(
+        async () =>
+          hostStorageResponseSchema.parse(
+            await host.harness.callRpc("host", { hostId: "host_test" }),
+          ).scan.state,
+      )
+      .toBe("idle");
+    await host.harness.callRpc("clearArchivedFiles", { hostId: "host_test" });
+    expect(discarded).toEqual(["thr_plain"]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.dispose();
+  }
+});
+
+it("keeps archived storage and retries when a project is removed while its folders are read", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  let now = 1_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments: [],
+      listInEnvironment: () => {},
+      projects: [projectAt("/projects/main")],
+      folders: () => {
+        throw new experimental_BbHttpError({
+          status: 404,
+          code: null,
+          message: "Not found",
+          body: null,
+        });
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(archiveRows(host)).toEqual([
+      expect.objectContaining({ outcome: null, failure_count: 1 }),
+    ]);
   } finally {
     clock.mockRestore();
     await host.harness.lifecycle.dispose();
