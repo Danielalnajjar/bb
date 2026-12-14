@@ -3990,3 +3990,30 @@ it("keeps archived storage that holds a checkout listed as an additional path of
     await host.harness.lifecycle.dispose();
   }
 });
+
+it("keeps an idle environment's main folder by not clearing storage that holds only one of its folders", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  const environment = {
+    ...heldEnvironment("env_split", "thr_elsewhere"),
+    path: "/projects/main",
+    additionalPaths: [{ path: "/storage/thr_busy/extra", replaces: null }],
+  };
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    { environments: [environment], listInEnvironment: () => {} },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      host.harness.inspection.sdk.callsTo("environments.delete"),
+    ).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});

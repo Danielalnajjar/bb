@@ -210,7 +210,11 @@ function linkedThreads(link: ThreadLink, threads: Thread[]) {
       archived: thread.archivedAt !== null,
     }));
 }
-type WorkspaceHold = { path: string; environments: Environment[] };
+type WorkspaceHold = {
+  path: string;
+  environments: Environment[];
+  spansOtherFolders: boolean;
+};
 function entriesHoldingWorkspaces(
   rootPath: string,
   environments: Environment[],
@@ -219,17 +223,29 @@ function entriesHoldingWorkspaces(
   const key = (name: string) => hostPath(`${rootPath}/${name}`);
   for (const env of environments) {
     if (!liveEnvironment(env)) continue;
-    const joined = new Set<string>();
-    for (const path of environmentPaths(env)) {
+    const located = environmentPaths(env).map((path) => {
       const relative = getRelativeHostPath({ rootPath, candidatePath: path });
       const name = relative?.split("/")[0];
-      const entryKey = name ? key(name) : null;
+      return { path, entryKey: name ? key(name) : null };
+    });
+    const joined = new Set<string>();
+    for (const { path, entryKey } of located) {
       if (entryKey === null || joined.has(entryKey)) continue;
       joined.add(entryKey);
+      const spansOtherFolders = located.some(
+        (other) => other.entryKey !== entryKey,
+      );
       const hold = holds.get(entryKey);
       if (hold === undefined)
-        holds.set(entryKey, { path, environments: [env] });
-      else hold.environments.push(env);
+        holds.set(entryKey, {
+          path,
+          environments: [env],
+          spansOtherFolders,
+        });
+      else {
+        hold.environments.push(env);
+        hold.spansOtherFolders ||= spansOtherFolders;
+      }
     }
   }
   return {
@@ -374,6 +390,7 @@ export function createStorage(
       threads,
       inUse:
         threads.length > 0 ||
+        hold.spansOtherFolders ||
         hold.environments.some((env) => env.heldBy !== null),
     };
   }
@@ -382,9 +399,13 @@ export function createStorage(
     const users = (
       await readThreadsInEnvironments(
         bb,
-        workspaces.holds.flatMap((hold) =>
-          hold.environments.map((env) => env.id),
-        ),
+        [
+          ...new Set(
+            workspaces.holds.flatMap((hold) =>
+              hold.environments.map((env) => env.id),
+            ),
+          ),
+        ],
         lifecycle.signal,
       )
     ).filter(threadHoldsEnvironment);
@@ -533,9 +554,16 @@ export function createStorage(
   async function readEnvironments(hostId: string) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const first = await readEnvironmentPages(hostId);
+      if (first.length < 500) return first;
       const second = await readEnvironmentPages(hostId);
       const ids = new Set(first.map((env) => env.id));
-      if (ids.size === second.length && second.every((env) => ids.has(env.id)))
+      const secondIds = new Set(second.map((env) => env.id));
+      if (
+        ids.size === first.length &&
+        secondIds.size === second.length &&
+        ids.size === secondIds.size &&
+        [...ids].every((id) => secondIds.has(id))
+      )
         return second;
     }
     throw new Error(
