@@ -2537,6 +2537,7 @@ function archivedStorageHost(
   held: {
     environments: HeldEnvironment[];
     listInEnvironment: (environmentId: string) => void;
+    beforeEnvironmentPage?: (offset: number) => void;
   } = { environments: [], listInEnvironment: () => {} },
 ) {
   const notFound = () =>
@@ -2581,7 +2582,10 @@ function archivedStorageHost(
         }),
       },
       environments: {
-        list: async () => held.environments,
+        list: async ({ offset = 0, limit }) => {
+          held.beforeEnvironmentPage?.(offset);
+          return held.environments.slice(offset, offset + limit);
+        },
         get: async ({ environmentId }) => {
           const hostId = environmentHost(environmentId);
           if (hostId === null) throw notFound();
@@ -3489,6 +3493,7 @@ it("refuses to clear storage containing a live Windows workspace with different 
             id: "env_live",
             heldBy: null,
             path: "c:/storage/THR_OWNER/repo",
+            additionalPaths: [],
             status: "ready",
             lifecycle: { teardown: null },
           },
@@ -3904,6 +3909,82 @@ it("keeps archived storage and stops the pass when the server's thread read queu
     now += 60_000;
     await host.harness.behavior.runSchedule("archived-storage-backfill");
     expect(discard.mock.calls.flat(2).sort()).toEqual(["thr_one", "thr_two"]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("keeps a busy thread's storage when an environment is destroyed while the host's environment list is being read", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  threads.set(
+    "thr_user",
+    makeThreadResponse({
+      id: "thr_user",
+      status: "idle",
+      environmentId: "env_busy",
+    }),
+  );
+  const environments = [
+    ...Array.from({ length: 500 }, (_, i) =>
+      heldEnvironment(`env_other_${i}`, `thr_other_${i}`),
+    ),
+    heldEnvironment("env_busy", "thr_busy"),
+  ];
+  let destroyed = false;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments,
+      listInEnvironment: () => {},
+      beforeEnvironmentPage: (offset) => {
+        if (offset === 500 && !destroyed) {
+          destroyed = true;
+          environments.shift();
+        }
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(destroyed).toBe(true);
+    expect(discard).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("keeps archived storage that holds a checkout listed as an additional path of an environment in use", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  threads.set(
+    "thr_user",
+    makeThreadResponse({
+      id: "thr_user",
+      status: "idle",
+      environmentId: "env_elsewhere",
+    }),
+  );
+  const environment = {
+    ...heldEnvironment("env_elsewhere", "thr_elsewhere"),
+    path: "/projects/main",
+    additionalPaths: [{ path: "/storage/thr_busy/extra", replaces: null }],
+  };
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    { environments: [environment], listInEnvironment: () => {} },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
   } finally {
     clock.mockRestore();
     await host.harness.lifecycle.dispose();
