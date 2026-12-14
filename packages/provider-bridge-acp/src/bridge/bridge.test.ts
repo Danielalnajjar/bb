@@ -11,7 +11,7 @@ import {
 import type { ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, normalize } from "node:path";
+import { dirname, extname, join, resolve, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createProcessLifeline,
@@ -8145,22 +8145,32 @@ describe("acp bridge: live session state", () => {
   });
 
   describe("original audio attachments", () => {
-    const AUDIO_BYTES = "synthetic-audio-bytes";
+    const AUDIO_BYTES: Record<string, Buffer> = {
+      ".webm": Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3]),
+      ".m4a": Buffer.concat([Buffer.alloc(4), Buffer.from("ftypM4A 123")]),
+      ".mp4": Buffer.concat([Buffer.alloc(4), Buffer.from("ftypisom123")]),
+    };
 
     async function sendAudio(args: {
       audio: "true" | "false" | undefined;
       model: string;
       dialectId?: string;
+      selectModel?: boolean;
       file: { name: string; mimeType: string };
     }): Promise<unknown[]> {
       const blocksLog = join(workspaceDir, `blocks-${nextThreadSerial}.log`);
       const audioPath = join(workspaceDir, args.file.name);
-      writeFileSync(audioPath, AUDIO_BYTES);
+      writeFileSync(
+        audioPath,
+        AUDIO_BYTES[extname(args.file.name)] ?? Buffer.alloc(0),
+      );
       const { providerThreadId } = await startThread({
         dialectId: args.dialectId ?? "antigravity",
+        ...(args.selectModel ? { model: args.model } : {}),
         envVars: {
           FAKE_ACP_MODELS_FIELD: "1",
-          FAKE_ACP_INITIAL_MODEL: args.model,
+          FAKE_ACP_EXTRA_MODELS: args.model,
+          ...(args.selectModel ? {} : { FAKE_ACP_INITIAL_MODEL: args.model }),
           FAKE_ACP_PROMPT_BLOCKS_LOG: blocksLog,
           ...(args.audio === undefined
             ? {}
@@ -8211,7 +8221,7 @@ describe("acp bridge: live session state", () => {
         ).toEqual([
           {
             type: "audio",
-            data: Buffer.from(AUDIO_BYTES).toString("base64"),
+            data: AUDIO_BYTES[extname(name)]!.toString("base64"),
             mimeType: wireMimeType,
           },
         ]);
@@ -8256,6 +8266,44 @@ describe("acp bridge: live session state", () => {
           },
         ]);
       }
+    });
+
+    it.each(["gemini-4-neon-high", "gemini-pro-orchestrator"])(
+      "hears a recording on the model chosen for the thread, %s",
+      async (model) => {
+        expect(
+          await sendAudio({
+            audio: "true",
+            model,
+            selectModel: true,
+            file: { name: "recording.m4a", mimeType: "audio/mp4" },
+          }),
+        ).toEqual([expect.objectContaining({ type: "audio" })]);
+        expect(
+          await sendAudio({
+            audio: "false",
+            model,
+            selectModel: true,
+            file: { name: "recording.m4a", mimeType: "audio/mp4" },
+          }),
+        ).toEqual([
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining("read_file"),
+          }),
+        ]);
+      },
+    );
+
+    it("keeps the file link when the chosen model is not Gemini 4", async () => {
+      expect(
+        await sendAudio({
+          audio: "true",
+          model: "claude-opus-5-5-high",
+          selectModel: true,
+          file: { name: "recording.m4a", mimeType: "audio/mp4" },
+        }),
+      ).toEqual([expect.objectContaining({ type: "resource_link" })]);
     });
 
     it("keeps real video as a file link on Gemini 4", async () => {

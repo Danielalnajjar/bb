@@ -48,6 +48,65 @@ function audioMimeType(item: LocalFileInput): string | undefined {
     : undefined;
 }
 
+function startsWith(bytes: Buffer, at: number, text: string): boolean {
+  return bytes.subarray(at, at + text.length).toString("latin1") === text;
+}
+
+function hasAudioSignature(bytes: Buffer, mimeType: string): boolean {
+  switch (mimeType) {
+    case "audio/wav":
+      return startsWith(bytes, 0, "RIFF") && startsWith(bytes, 8, "WAVE");
+    case "audio/mpeg":
+      return (
+        startsWith(bytes, 0, "ID3") ||
+        (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)
+      );
+    case "audio/mp4":
+      return startsWith(bytes, 4, "ftyp");
+    case "audio/webm":
+      return (
+        bytes[0] === 0x1a &&
+        bytes[1] === 0x45 &&
+        bytes[2] === 0xdf &&
+        bytes[3] === 0xa3
+      );
+    case "audio/ogg":
+      return startsWith(bytes, 0, "OggS");
+    case "audio/aac":
+      return (
+        startsWith(bytes, 0, "ADIF") ||
+        (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0)
+      );
+    case "audio/flac":
+      return startsWith(bytes, 0, "fLaC");
+    default:
+      return false;
+  }
+}
+
+function quote(path: string): string {
+  return JSON.stringify(path)
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+function inlineAudio(
+  path: string,
+  mimeType: string,
+): AcpContentBlock[] | undefined {
+  if (!(extname(path).toLowerCase() in AUDIO_MIME_BY_EXTENSION)) {
+    return undefined;
+  }
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch {
+    return undefined;
+  }
+  if (!hasAudioSignature(bytes, mimeType)) return undefined;
+  return [{ type: "audio", data: bytes.toString("base64"), mimeType }];
+}
+
 function note(text: string): AcpContentBlock[] {
   return [{ type: "text", text }];
 }
@@ -59,7 +118,7 @@ export function audioAttachmentBlocks(
   if (attachmentMediaType(item) !== "audio" || !hearsAudio(session)) {
     return undefined;
   }
-  const quotedPath = JSON.stringify(item.path);
+  const quotedPath = quote(item.path);
   const mimeType = audioMimeType(item);
   if (mimeType === undefined) {
     return note(
@@ -77,15 +136,8 @@ export function audioAttachmentBlocks(
     );
   }
   if (session.supportsAudioInput && sizeBytes <= MAX_INLINE_AUDIO_BYTES) {
-    try {
-      return [
-        {
-          type: "audio",
-          data: readFileSync(item.path).toString("base64"),
-          mimeType,
-        },
-      ];
-    } catch {}
+    const inline = inlineAudio(item.path, mimeType);
+    if (inline !== undefined) return inline;
   }
   return note(
     `[Attached audio: ${quotedPath}. Listen to it by calling your read_file tool with this exact file path before you reply; what it says is part of the user's message. If read_file cannot open it, tell the user instead of guessing.]`,
