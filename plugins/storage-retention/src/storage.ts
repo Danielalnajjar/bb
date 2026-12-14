@@ -219,7 +219,10 @@ type WorkspaceHold = {
   sourcePaths: string[];
   reachedElsewhere: boolean;
 };
-type RealPaths = { root: string; paths: Map<string, string | null> };
+type RealPaths = {
+  root: string;
+  paths: Map<string, { real: string; via: string[] } | null>;
+};
 type WorkspaceClaims = {
   environments: Environment[];
   sourcePaths: string[];
@@ -243,6 +246,10 @@ function placeUnder(
   if (entryKey !== null) entries.add(entryKey);
   return { entries, everything: !name };
 }
+const mergePlacements = (placements: Placement[]): Placement => ({
+  entries: new Set(placements.flatMap((place) => [...place.entries])),
+  everything: placements[0]?.everything === true,
+});
 function placePath(
   rootPath: string,
   path: string,
@@ -256,7 +263,11 @@ function placePath(
       ? { entries: new Set(), everything: false }
       : resolved == null
         ? { entries: new Set(), everything: true }
-        : placeUnder(real.root, resolved, key);
+        : mergePlacements(
+            [resolved.real, ...resolved.via].map((location) =>
+              placeUnder(real.root, location, key),
+            ),
+          );
   return {
     entries: new Set([...text.entries, ...actual.entries]),
     everything: text.everything || actual.everything,
@@ -702,7 +713,9 @@ export function createStorage(
       for (const entry of result.paths)
         real.paths.set(
           entry.path,
-          entry.outcome === "resolved" ? entry.real : null,
+          entry.outcome === "resolved"
+            ? { real: entry.real, via: entry.via }
+            : null,
         );
     }
     return real;

@@ -22,9 +22,14 @@ async function fixture() {
   await fs.mkdir(path.join(dir, "storage", "thr_a", "work"), {
     recursive: true,
   });
+  await fs.mkdir(path.join(dir, "storage", "thr_b", "work"), {
+    recursive: true,
+  });
   await fs.mkdir(path.join(dir, "projects"));
   return dir;
 }
+const realOf = async (target: string) =>
+  (await resolveRealPath(target))?.real ?? null;
 
 it.skipIf(process.platform === "win32")(
   "resolves folders through links, including links to places that do not exist yet",
@@ -45,32 +50,51 @@ it.skipIf(process.platform === "win32")(
       path.join(dir, "projects", "b"),
     );
 
-    expect(await resolveRealPath(path.join(dir, "projects", "alias"))).toBe(
-      real,
-    );
+    expect(await realOf(path.join(dir, "projects", "alias"))).toBe(real);
     expect(
-      await resolveRealPath(path.join(dir, "projects", "alias", "src", "x.ts")),
+      await realOf(path.join(dir, "projects", "alias", "src", "x.ts")),
     ).toBe(path.join(real, "src", "x.ts"));
-    expect(
-      await resolveRealPath(path.join(dir, "projects", "dangling", "repo")),
-    ).toBe(path.join(dir, "storage", "thr_a", "later", "repo"));
-    expect(
-      await resolveRealPath(path.join(dir, "projects", "absent", "repo")),
-    ).toBe(path.join(dir, "projects", "absent", "repo"));
-    expect(await resolveRealPath(path.join(dir, "projects", "a"))).toBeNull();
-    await fs.mkdir(path.join(dir, "storage", "thr_a", "work", "deep"), {
-      recursive: true,
-    });
-    await fs.symlink("../later", path.join(real, "deep", "relative"));
-    expect(
-      await resolveRealPath(
-        path.join(dir, "projects", "alias", "deep", "relative"),
-      ),
-    ).toBe(path.join(real, "later"));
-    expect(await resolveRealPath(`${dir}/projects/alias/../missing/x`)).toBe(
+    expect(await realOf(path.join(dir, "projects", "dangling", "repo"))).toBe(
+      path.join(dir, "storage", "thr_a", "later", "repo"),
+    );
+    expect(await realOf(path.join(dir, "projects", "absent", "repo"))).toBe(
+      path.join(dir, "projects", "absent", "repo"),
+    );
+    expect(await realOf(path.join(dir, "projects", "a"))).toBeNull();
+    await fs.symlink("../later", path.join(real, "relative"));
+    expect(await realOf(path.join(dir, "projects", "alias", "relative"))).toBe(
+      path.join(dir, "storage", "thr_a", "later"),
+    );
+    expect(await realOf(`${dir}/projects/alias/../missing/x`)).toBe(
       path.join(dir, "storage", "thr_a", "missing", "x"),
     );
-    expect(await resolveRealPath("relative/path")).toBeNull();
+    expect(await realOf("relative/path")).toBeNull();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "treats a backslash in a POSIX file name as part of the name and lists every link it passes through",
+  async () => {
+    const dir = await fixture();
+    const target = path.join(dir, "storage", "thr_b", "work");
+    await fs.symlink(target, path.join(dir, "storage", "thr_a", "link"));
+    await fs.symlink(
+      path.join(dir, "storage", "thr_a", "link"),
+      path.join(dir, "projects", "a\\b"),
+    );
+    const resolved = await resolveRealPath(
+      path.join(dir, "projects", "a\\b", "src"),
+    );
+    expect(resolved).toEqual({
+      real: path.join(target, "src"),
+      via: [
+        path.join(dir, "projects", "a\\b"),
+        path.join(dir, "storage", "thr_a", "link"),
+      ],
+    });
+    expect(await realOf(path.join(dir, "projects", "a\\missing"))).toBe(
+      path.join(dir, "projects", "a\\missing"),
+    );
   },
 );
 
@@ -100,6 +124,7 @@ it.skipIf(process.platform === "win32")(
           outcome: "resolved",
           path: path.join(dir, "projects", "link", "thr_a"),
           real: path.join(dir, "storage", "thr_a"),
+          via: [path.join(dir, "projects", "link")],
         },
         ...(process.getuid?.() === 0
           ? [
@@ -107,6 +132,7 @@ it.skipIf(process.platform === "win32")(
                 outcome: "resolved" as const,
                 path: path.join(dir, "projects", "locked", "inside"),
                 real: path.join(dir, "projects", "locked", "inside"),
+                via: [],
               },
             ]
           : [
