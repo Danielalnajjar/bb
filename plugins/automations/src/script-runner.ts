@@ -5,7 +5,7 @@ import {
   experimental_spawnHostProcess as spawn,
 } from "@get-bb/plugin-sdk/process";
 import type { ChildProcess } from "node:child_process";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { mkdir, stat } from "node:fs/promises";
 import {

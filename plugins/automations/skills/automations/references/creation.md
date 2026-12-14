@@ -16,6 +16,8 @@ Agent mode flags:
 --reasoning <level>            Level id the model lists, such as low, medium, or high
 --service-tier <tier>          Literal tier id the provider lists, including none
 --clear-service-tier           Clear the tier; cannot combine with --service-tier
+--hidden                       Create each new agent thread hidden from the sidebar (opt-in)
+--clear-hidden                 Back to default: new agent threads are visible
 --permission-mode <mode>       accept-edits, auto, or full
 --target-thread <id>           Reuse/re-prompt an existing thread
 --environment <id-or-path>     Existing environment ID or unmanaged folder path
@@ -27,6 +29,11 @@ When you omit `--provider` or `--model` on `create`, bb picks them the way it
 does for a new thread: the calling thread's provider and model, then the
 project's remembered defaults, then your default provider and its default
 model. A model is only inherited from the same provider.
+
+`--hidden` applies to the new root thread each run spawns; it is stored on the
+automation, shown as `Threads: hidden` in `show`, and never changes an existing
+thread, a `--target-thread` automation (the combination is rejected), or a
+script automation. Without it, new threads are visible as before.
 
 When `--permission-mode` is omitted, the plugin chooses Approve for me
 (`auto`) when the provider supports it and otherwise uses Full Access

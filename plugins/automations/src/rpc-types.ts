@@ -23,6 +23,7 @@ export const permissionModeSchema = z.enum(["accept-edits", "auto", "full"]);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 export const reasoningLevelSchema = z.string().min(1);
 export type ReasoningLevel = z.infer<typeof reasoningLevelSchema>;
+const hiddenRootVisibilitySchema = z.literal("hidden");
 export const serviceTierSchema = z.string().min(1);
 export type ServiceTier = z.infer<typeof serviceTierSchema>;
 
@@ -162,6 +163,7 @@ const automationAgentExecutionSchema = z
     model: z.string().min(1),
     reasoningLevel: reasoningLevelSchema.default("medium"),
     serviceTier: serviceTierSchema.optional(),
+    visibility: hiddenRootVisibilitySchema.optional(),
     permissionMode: permissionModeSchema,
     environment: agentEnvironmentSchema,
     targetThreadId: z.string().min(1).optional(),
@@ -300,6 +302,7 @@ const agentExecutionUpdateSchema = z
     model: z.string().min(1).optional(),
     reasoningLevel: reasoningLevelSchema.optional(),
     serviceTier: serviceTierSchema.nullable().optional(),
+    visibility: hiddenRootVisibilitySchema.nullable().optional(),
     permissionMode: permissionModeSchema.optional(),
     target: agentExecutionTargetSchema.optional(),
   })
@@ -311,6 +314,7 @@ const agentExecutionUpdateSchema = z
       value.model !== undefined ||
       value.reasoningLevel !== undefined ||
       value.serviceTier !== undefined ||
+      value.visibility !== undefined ||
       value.permissionMode !== undefined ||
       value.target !== undefined,
     { message: "at least one agent execution field is required" },

@@ -136,6 +136,15 @@ const AGENT_OPTIONS = {
     type: "boolean",
     description: "Leave the automation without a service tier",
   },
+  hidden: {
+    type: "boolean",
+    description:
+      "Create each new agent thread hidden from the sidebar (opt-in; never changes an existing thread)",
+  },
+  "clear-hidden": {
+    type: "boolean",
+    description: "Return to the default: new agent threads are visible",
+  },
   "permission-mode": {
     type: "enum",
     values: permissionModeSchema.options,
@@ -224,6 +233,8 @@ interface AgentOptionValues {
   reasoning: ReasoningLevel | undefined;
   "service-tier": string | undefined;
   "clear-service-tier": boolean | undefined;
+  hidden: boolean | undefined;
+  "clear-hidden": boolean | undefined;
   "permission-mode": PermissionMode | undefined;
   "target-thread": string | undefined;
   environment: string | undefined;
@@ -377,6 +388,18 @@ function validateAgentTargetOptions(options: AgentOptionValues): void {
   if (options["clear-service-tier"] && options["service-tier"] !== undefined) {
     throw cliError(
       "Cannot combine --service-tier and --clear-service-tier.",
+      "unexpected_argument",
+    );
+  }
+  if (options.hidden && options["clear-hidden"]) {
+    throw cliError(
+      "Cannot combine --hidden and --clear-hidden.",
+      "unexpected_argument",
+    );
+  }
+  if (options.hidden && options["target-thread"] !== undefined) {
+    throw cliError(
+      "Cannot combine --hidden and --target-thread: hidden applies only to new threads.",
       "unexpected_argument",
     );
   }
@@ -707,6 +730,7 @@ async function buildExecution(
         model,
         reasoningLevel: options.reasoning ?? "medium",
         ...(serviceTier === undefined ? {} : { serviceTier }),
+        ...(options.hidden ? { visibility: "hidden" as const } : {}),
         permissionMode: await resolvePermissionMode(
           bb,
           provider,
@@ -726,6 +750,8 @@ async function buildExecution(
     options.reasoning !== undefined ||
     options["service-tier"] !== undefined ||
     options["clear-service-tier"] === true ||
+    options.hidden === true ||
+    options["clear-hidden"] === true ||
     options["permission-mode"] !== undefined ||
     options["target-thread"] !== undefined ||
     options.environment !== undefined ||
@@ -788,6 +814,8 @@ function hasAgentOptions(options: AgentOptionValues): boolean {
     options.reasoning,
     options["service-tier"],
     options["clear-service-tier"] || undefined,
+    options.hidden || undefined,
+    options["clear-hidden"] || undefined,
     options["permission-mode"],
     options["target-thread"],
     options.environment,
@@ -860,6 +888,11 @@ async function buildAgentExecutionUpdate(
   } else if (serviceTier !== undefined) {
     update.serviceTier = serviceTier;
   }
+  if (options["clear-hidden"]) {
+    update.visibility = null;
+  } else if (options.hidden) {
+    update.visibility = "hidden";
+  }
   if (options["permission-mode"] !== undefined) {
     update.permissionMode = options["permission-mode"];
   }
@@ -910,6 +943,19 @@ async function buildUpdateRequest(
     (name) => options[name] !== undefined,
   );
   if (replacesAgentExecution) {
+    const current = await service.get({ projectId, automationId });
+    if (
+      "execution" in current &&
+      current.execution.mode === "agent" &&
+      current.execution.visibility === "hidden" &&
+      !options.hidden &&
+      !options["clear-hidden"]
+    ) {
+      throw cliError(
+        "This automation creates hidden threads and a complete replacement would drop that. Pass --hidden to keep it or --clear-hidden to make new threads visible.",
+        "missing_required",
+      );
+    }
     const built = await buildExecution(bb, options, ctx, projectId);
     request.execution = built.execution;
   } else if (hasScriptOptions) {
@@ -999,6 +1045,7 @@ function printAutomation(
       `  Model:     ${automation.execution.model}`,
       `  Reasoning: ${automation.execution.reasoningLevel}`,
       `  Tier:      ${automation.execution.serviceTier ?? "-"}`,
+      `  Threads:   ${automation.execution.visibility ?? "visible"}`,
       `  Permission: ${automation.execution.permissionMode}`,
     );
   }
