@@ -798,6 +798,16 @@ export function createAutomationService(args: {
                   )
                 : AUTOMATION_STORAGE_WORKING_DIRECTORY,
         });
+        if (
+          currentExecution.mode === "agent" &&
+          currentExecution.visibility !== undefined &&
+          stored.execution.mode === "agent" &&
+          stored.execution.visibility === undefined
+        ) {
+          throw new Error(
+            "This automation creates hidden threads and a complete replacement would drop that. Repeat the hidden setting (--hidden) to keep it, or clear it first with its own update (--clear-hidden).",
+          );
+        }
         patch.execution = stored.execution;
         stagedScriptFile = stored.writtenScriptFile;
       }

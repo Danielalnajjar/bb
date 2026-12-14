@@ -253,8 +253,27 @@ describe("hidden agent roots", () => {
     const refused = await cliUpdate(host, automation.id, agentFlags);
     expect(refused.exitCode).not.toBe(0);
     expect(refused.stderr).toContain("would drop that");
+    const refusedRpc = await host.harness
+      .callRpc("automations_update", {
+        projectId: PROJECT_ID,
+        automationId: automation.id,
+        execution: {
+          mode: "agent",
+          prompt: "p",
+          providerId: "codex",
+          model: "gpt-5",
+          permissionMode: "accept-edits",
+          environment: { type: "project-default" },
+        },
+      })
+      .then(
+        () => "accepted",
+        (error: unknown) => String(error),
+      );
+    expect(refusedRpc).toContain("would drop that");
     expect(storedExecution(host, automation.id)).toMatchObject({
       visibility: "hidden",
+      prompt: "triage the inbox",
     });
 
     const kept = await cliUpdate(host, automation.id, [
@@ -265,11 +284,17 @@ describe("hidden agent roots", () => {
     expect(storedExecution(host, automation.id)).toMatchObject({
       visibility: "hidden",
     });
-    const cleared = await cliUpdate(host, automation.id, [
+
+    const mixed = await cliUpdate(host, automation.id, [
       ...agentFlags,
       "--clear-hidden",
     ]);
+    expect(mixed.exitCode).not.toBe(0);
+    expect(mixed.stderr).toContain("its own update");
+    const cleared = await cliUpdate(host, automation.id, ["--clear-hidden"]);
     expect(cleared.exitCode, cleared.stderr).toBe(0);
+    const replaced = await cliUpdate(host, automation.id, agentFlags);
+    expect(replaced.exitCode, replaced.stderr).toBe(0);
     expect(storedExecution(host, automation.id)).not.toHaveProperty(
       "visibility",
     );

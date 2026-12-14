@@ -56,8 +56,10 @@ bb automation update <automationId> --project <id> \
   it with a script and require `--script` or `--script-file`. Include every
   desired mode-specific setting; omitted ones take their creation defaults.
   Agent and script flags cannot be combined. A complete replacement of an
-  automation that creates hidden threads is refused unless it repeats `--hidden`
-  or passes `--clear-hidden`, so the opt-in is never dropped silently.
+  automation that creates hidden threads is refused (CLI and RPC) unless it
+  repeats `--hidden`; to make threads visible, run `--clear-hidden` as its own
+  update first (it cannot be combined with a complete replacement). The opt-in
+  is never dropped silently.
 
 Every command supports `--json`. For `list` and `show`, the JSON result is a
 union discriminated by `problem`: canonical records omit it, while degraded
