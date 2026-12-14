@@ -219,14 +219,18 @@ function entriesHoldingWorkspaces(
   const key = (name: string) => hostPath(`${rootPath}/${name}`);
   for (const env of environments) {
     if (!liveEnvironment(env)) continue;
-    const relative = getRelativeHostPath({ rootPath, candidatePath: env.path });
-    const name = relative?.split("/")[0];
-    const entryKey = name ? key(name) : null;
-    if (entryKey === null) continue;
-    const hold = holds.get(entryKey);
-    if (hold === undefined)
-      holds.set(entryKey, { path: env.path, environments: [env] });
-    else hold.environments.push(env);
+    const joined = new Set<string>();
+    for (const path of environmentPaths(env)) {
+      const relative = getRelativeHostPath({ rootPath, candidatePath: path });
+      const name = relative?.split("/")[0];
+      const entryKey = name ? key(name) : null;
+      if (entryKey === null || joined.has(entryKey)) continue;
+      joined.add(entryKey);
+      const hold = holds.get(entryKey);
+      if (hold === undefined)
+        holds.set(entryKey, { path, environments: [env] });
+      else hold.environments.push(env);
+    }
   }
   return {
     holds: [...holds.values()],
@@ -512,7 +516,7 @@ export function createStorage(
     const entry = hostPath(`${developerPath}/${name}`);
     return entry !== null && entry === hostPath(bb.server.experimental_dataDir);
   }
-  async function readEnvironments(hostId: string) {
+  async function readEnvironmentPages(hostId: string) {
     const environments: Environment[] = [];
     for (let offset = 0; ; offset += 500) {
       const page = await bb.sdk.environments.list({
@@ -525,6 +529,18 @@ export function createStorage(
       if (page.length < 500) break;
     }
     return environments;
+  }
+  async function readEnvironments(hostId: string) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const first = await readEnvironmentPages(hostId);
+      const second = await readEnvironmentPages(hostId);
+      const ids = new Set(first.map((env) => env.id));
+      if (ids.size === second.length && second.every((env) => ids.has(env.id)))
+        return second;
+    }
+    throw new Error(
+      `The environment list for ${hostId} kept changing while it was read`,
+    );
   }
   async function workspaceEntries(hostId: string, rootPath: string) {
     return readWorkspaces(rootPath, await readEnvironments(hostId));
