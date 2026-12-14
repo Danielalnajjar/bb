@@ -11,6 +11,7 @@ import { listEnvironmentExtraFolderPaths } from "../services/environments/enviro
 import { parsePaginationQuery } from "../services/lib/validation.js";
 import { createEnvironmentBeforeThread } from "../services/environments/environment-creation.js";
 import {
+  environmentHasLiveThreadLink,
   environmentHasLiveThreads,
   listEnvironments,
   updateEnvironmentMetadata,
@@ -69,6 +70,16 @@ async function mapNoChangesTo409<TResult>(
   }
 }
 
+function environmentHeldByLiveThreads(
+  db: AppDeps["db"],
+  environmentId: string,
+) {
+  return (
+    environmentHasLiveThreads(db, environmentId) ||
+    environmentHasLiveThreadLink(db, { environmentId, exceptThreadId: null })
+  );
+}
+
 export function registerEnvironmentRoutes(
   app: Hono,
   deps: AppDeps,
@@ -80,7 +91,7 @@ export function registerEnvironmentRoutes(
   const routes = publicApiRoutes.environments;
   post(routes.cleanup, async (context, query) => {
     const environment = requireEnvironment(deps.db, context.req.param("id"));
-    if (environmentHasLiveThreads(deps.db, environment.id))
+    if (environmentHeldByLiveThreads(deps.db, environment.id))
       throw new ApiError(
         409,
         "invalid_request",
@@ -151,7 +162,7 @@ export function registerEnvironmentRoutes(
 
   del(routes.delete, (context) => {
     const environment = requireEnvironment(deps.db, context.req.param("id"));
-    if (environmentHasLiveThreads(deps.db, environment.id)) {
+    if (environmentHeldByLiveThreads(deps.db, environment.id)) {
       throw new ApiError(
         409,
         "invalid_request",

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createProjectSourceFolder,
   getEnvironment,
+  linkThreadEnvironment,
   setEnvironmentColumns,
   threads,
 } from "@bb/db";
@@ -609,4 +610,49 @@ describe("environment list and delete", () => {
       );
     });
   });
+
+  it.each([
+    { method: "DELETE", path: "" },
+    { method: "POST", path: "/cleanup" },
+  ])(
+    "refuses $method $path for an environment a live thread attached without making it current",
+    async ({ method, path }) => {
+      await withTestHarness(async (harness) => {
+        const { host } = seedHostSession(harness.deps, {
+          id: "host-env-attached",
+        });
+        const { project } = seedProjectWithSource(harness.deps, {
+          hostId: host.id,
+        });
+        const environment = seedEnvironment(harness.deps, {
+          hostId: host.id,
+          projectId: project.id,
+          path: "/tmp/env-attached",
+          environmentProviderId: "git-worktree",
+          providerOwnsPath: true,
+        });
+        const thread = seedThread(harness.deps, { projectId: project.id });
+        linkThreadEnvironment(harness.db, {
+          threadId: thread.id,
+          environmentId: environment.id,
+          origin: "attached",
+        });
+
+        const response = await harness.app.request(
+          `/api/v1/environments/${environment.id}${path}`,
+          { method },
+        );
+
+        expect(response.status).toBe(409);
+        await expect(readJson(response)).resolves.toMatchObject({
+          message: "Environment still has live threads",
+        });
+        expect(getEnvironment(harness.db, environment.id)).toMatchObject({
+          status: "ready",
+          teardownStatus: null,
+          retireAt: null,
+        });
+      });
+    },
+  );
 });

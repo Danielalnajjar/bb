@@ -4017,3 +4017,31 @@ it("keeps an idle environment's main folder by not clearing storage that holds o
     await host.harness.lifecycle.dispose();
   }
 });
+
+it("keeps storage and its idle environment when the thread is unarchived while the environment list is being read", async () => {
+  const threads = archivedThreads(["thr_busy"]);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments: [heldEnvironment("env_idle", "thr_busy")],
+      listInEnvironment: () => {},
+      beforeEnvironmentPage: () => {
+        threads.get("thr_busy")!.archivedAt = null;
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      host.harness.inspection.sdk.callsTo("environments.delete"),
+    ).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
