@@ -29,6 +29,7 @@ import type {
 } from "./rpc-types.js";
 import {
   providerRoutingForEnvironment,
+  type ProviderReads,
   resolvePermissionMode,
 } from "./provider-permissions.js";
 import {
@@ -440,8 +441,11 @@ function looksLikePath(value: string): boolean {
   );
 }
 
+type PlacementReads = Pick<BbPluginApi, "sdk"> & {
+  system: import("./service.js").SystemReads;
+};
 async function resolveAgentHostId(
-  bb: Pick<BbPluginApi, "sdk">,
+  bb: PlacementReads,
   ctx: Pick<PluginCliContext, "threadId">,
   override: string | undefined,
 ): Promise<string> {
@@ -457,7 +461,7 @@ async function resolveAgentHostId(
       "This thread has no environment for automation placement; pass --host <machine>.",
       "missing_host",
     );
-  const { primaryHostId } = await bb.sdk.system.config();
+  const { primaryHostId } = await bb.system.config();
   if (primaryHostId === null) {
     throw cliError("No primary host is available.", "no_connected_host");
   }
@@ -465,7 +469,7 @@ async function resolveAgentHostId(
 }
 
 async function buildAgentEnvironment(
-  bb: Pick<BbPluginApi, "sdk">,
+  bb: PlacementReads,
   options: AgentOptionValues & { host: string | undefined },
   ctx: Pick<PluginCliContext, "threadId">,
 ): Promise<AgentEnvironment> {
@@ -577,6 +581,10 @@ async function resolveScriptFileHostId(
   return hostId;
 }
 
+type ReadScript = (args: {
+  hostId?: string;
+  path: string;
+}) => Promise<{ content: string; contentEncoding: string }>;
 type ScriptFileSource = {
   path: string;
   fileName: string;
@@ -585,6 +593,7 @@ type ScriptFileSource = {
 };
 
 async function loadScriptFileSource(
+  readScript: ReadScript,
   bb: Pick<BbPluginApi, "sdk">,
   options: ScriptOptionValues,
   ctx: Pick<PluginCliContext, "cwd" | "threadId">,
@@ -609,7 +618,7 @@ async function loadScriptFileSource(
     throw cliError(`--script-file must name a file: ${path}`, "invalid_value");
   }
   const hostId = await resolveScriptFileHostId(bb, ctx, hostOverride);
-  const file = await bb.sdk.files.read({
+  const file = await readScript({
     ...(hostId !== undefined ? { hostId } : {}),
     path,
   });
@@ -652,7 +661,9 @@ async function resolveAgentExecutionSelection(
 }
 
 async function buildExecution(
-  bb: Pick<BbPluginApi, "sdk">,
+  readScript: ReadScript,
+  providers: ProviderReads,
+  bb: PlacementReads,
   options: ExecutionOptionValues,
   ctx: Pick<PluginCliContext, "cwd" | "threadId">,
   projectId: string,
@@ -708,7 +719,7 @@ async function buildExecution(
         reasoningLevel: options.reasoning ?? "medium",
         ...(serviceTier === undefined ? {} : { serviceTier }),
         permissionMode: await resolvePermissionMode(
-          bb,
+          providers,
           provider,
           options["permission-mode"],
           routing,
@@ -750,7 +761,7 @@ async function buildExecution(
     workingDirectoryOption === undefined
       ? undefined
       : parseScriptWorkingDirectory(workingDirectoryOption);
-  const scriptSource = await loadScriptFileSource(bb, options, ctx);
+  const scriptSource = await loadScriptFileSource(readScript, bb, options, ctx);
   const content = scriptSource ? scriptSource.content : script;
   if (!content) throw cliError("Missing script content.", "invalid_value");
   const interpreter =
@@ -797,6 +808,7 @@ function hasAgentOptions(options: AgentOptionValues): boolean {
 }
 
 async function buildScriptExecutionUpdate(
+  readScript: ReadScript,
   bb: Pick<BbPluginApi, "sdk">,
   options: ScriptOptionValues,
   ctx: Pick<PluginCliContext, "cwd" | "threadId">,
@@ -809,7 +821,7 @@ async function buildScriptExecutionUpdate(
   }
   const env = parseScriptEnv(options["env-json"]);
   const workingDirectoryOption = options["working-directory"];
-  const scriptSource = await loadScriptFileSource(bb, options, ctx);
+  const scriptSource = await loadScriptFileSource(readScript, bb, options, ctx);
   const update: ScriptExecutionUpdate = {};
   if (scriptSource !== undefined) {
     update.script = scriptSource.content;
@@ -834,7 +846,7 @@ async function buildScriptExecutionUpdate(
 }
 
 async function buildAgentExecutionUpdate(
-  bb: Pick<BbPluginApi, "sdk">,
+  bb: PlacementReads,
   options: AgentOptionValues & { host: string | undefined },
   ctx: Pick<PluginCliContext, "threadId">,
 ): Promise<AgentExecutionUpdate | undefined> {
@@ -881,7 +893,9 @@ async function buildAgentExecutionUpdate(
 }
 
 async function buildUpdateRequest(
-  bb: Pick<BbPluginApi, "sdk">,
+  readScript: ReadScript,
+  providers: ProviderReads,
+  bb: PlacementReads,
   service: Pick<AutomationService, "get">,
   options: UpdateOptionValues,
   automationId: string,
@@ -910,7 +924,14 @@ async function buildUpdateRequest(
     (name) => options[name] !== undefined,
   );
   if (replacesAgentExecution) {
-    const built = await buildExecution(bb, options, ctx, projectId);
+    const built = await buildExecution(
+      readScript,
+      providers,
+      bb,
+      options,
+      ctx,
+      projectId,
+    );
     request.execution = built.execution;
   } else if (hasScriptOptions) {
     if (hasAgentOptions(options)) {
@@ -921,11 +942,23 @@ async function buildUpdateRequest(
     }
     const current = await service.get({ projectId, automationId });
     if ("execution" in current && current.execution.mode === "agent") {
-      const built = await buildExecution(bb, options, ctx, projectId);
+      const built = await buildExecution(
+        readScript,
+        providers,
+        bb,
+        options,
+        ctx,
+        projectId,
+      );
       request.execution = built.execution;
       scriptSource = built.scriptSource;
     } else {
-      const built = await buildScriptExecutionUpdate(bb, options, ctx);
+      const built = await buildScriptExecutionUpdate(
+        readScript,
+        bb,
+        options,
+        ctx,
+      );
       request.script = built.update;
       scriptSource = built.scriptSource;
     }
@@ -1133,10 +1166,19 @@ function printRunTable(runs: AutomationRunResponse[]): string {
 }
 
 export function registerAutomationCli(args: {
+  system: PlacementReads["system"];
+  readScript: ReadScript;
+  providers: ProviderReads;
   bb: Pick<BbPluginApi, "cli" | "sdk">;
   service: AutomationService;
 }): void {
   const { bb, service } = args;
+  const placement = {
+    get sdk() {
+      return bb.sdk;
+    },
+    system: args.system,
+  };
   bb.cli.register(
     defineCli({
       name: "automation",
@@ -1220,7 +1262,9 @@ export function registerAutomationCli(args: {
           run: async (input, ctx) => {
             const projectId = requireProjectId(input.options.project, ctx);
             const { execution, scriptSource } = await buildExecution(
-              bb,
+              args.readScript,
+              args.providers,
+              placement,
               input.options,
               ctx,
               projectId,
@@ -1286,7 +1330,9 @@ export function registerAutomationCli(args: {
           ],
           run: async (input, ctx) => {
             const { request, scriptSource } = await buildUpdateRequest(
-              bb,
+              args.readScript,
+              args.providers,
+              placement,
               service,
               input.options,
               input.positionals.automationId,

@@ -1,3 +1,4 @@
+import { createMemoryLegacySessionStore } from "../engine/legacy-sessions.js";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -17,7 +18,11 @@ import type { UpstreamTarget } from "../engine/upstream.js";
 import { createSecretBox } from "../secrets.js";
 import type { Principal } from "../tokens.js";
 import { createFakeServer } from "./fake-server.js";
-import type { FakeServer, FakeServerMode } from "./fake-server.js";
+import type {
+  FakeAppOptions,
+  FakeServer,
+  FakeServerMode,
+} from "./fake-server.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -46,6 +51,7 @@ export interface TestRig {
     roots?: Root[];
   }): Promise<Client>;
   restart(): void;
+  legacySessions: ReturnType<typeof createMemoryLegacySessionStore>;
   add(slug: string, mode: FakeServerMode): void;
   close(): Promise<void>;
 }
@@ -57,6 +63,57 @@ export const ANONYMOUS: Principal = {
   hostId: null,
 };
 
+function rpcMethodOf(body: unknown): string | null {
+  if (typeof body !== "string") return null;
+  try {
+    const parsed = z.object({ method: z.string() }).safeParse(JSON.parse(body));
+    return parsed.success ? parsed.data.method : null;
+  } catch {
+    return null;
+  }
+}
+
+function heldAnswer(
+  answer: Promise<Response>,
+  until: Promise<void>,
+  signal: AbortSignal | undefined,
+  stats: { open: number; aborted: number } | undefined,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    if (stats !== undefined) stats.open += 1;
+    const close = (): void => {
+      if (stats !== undefined) stats.open -= 1;
+    };
+    const abort = (): void => {
+      close();
+      if (stats !== undefined) stats.aborted += 1;
+      reject(
+        signal?.reason ??
+          new DOMException("The request was aborted", "AbortError"),
+      );
+    };
+    if (signal?.aborted === true) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    void Promise.all([answer, until]).then(
+      ([response]) => {
+        if (signal?.aborted === true) return;
+        signal?.removeEventListener("abort", abort);
+        close();
+        resolve(response);
+      },
+      (error: unknown) => {
+        if (signal?.aborted === true) return;
+        signal?.removeEventListener("abort", abort);
+        close();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 export function createTestRig(input: {
   servers: Record<string, FakeServerMode>;
   gateway?: Partial<
@@ -64,14 +121,18 @@ export function createTestRig(input: {
       GatewayOptions,
       | "askUser"
       | "callTimeoutMs"
+      | "clientExtensions"
+      | "disabledTools"
       | "earlyHeadAfterMs"
       | "extensions"
       | "now"
       | "onCatalogChanged"
       | "parkTtlMs"
       | "taskHoldMs"
+      | "lateAnswerMs"
       | "toolsPageSize"
       | "listPageSize"
+      | "sessionIdleMs"
     >
   >;
 
@@ -81,6 +142,7 @@ export function createTestRig(input: {
   toolsOnly?: string[];
   tasks?: string[];
   subscriptions?: string[];
+  resumable?: string[];
   logging?: string[];
   pageSize?: Record<string, number>;
 
@@ -92,6 +154,16 @@ export function createTestRig(input: {
   requireHeader?: Record<string, { name: string; value: string }>;
 
   standaloneStreamDelayMs?: number;
+
+  holdAnswers?: {
+    method: string;
+    until: Promise<void>;
+    stats?: { open: number; aborted: number };
+  };
+
+  extraTools?: Record<string, number>;
+
+  apps?: Record<string, FakeAppOptions>;
 }): TestRig {
   const servers: Record<string, FakeServer> = {};
   const targets: UpstreamTarget[] = [];
@@ -108,10 +180,15 @@ export function createTestRig(input: {
       relayTools: input.relayTools === true,
       subscriptions: input.subscriptions?.includes(slug) === true,
       logging: input.logging?.includes(slug) === true,
+      resumable: input.resumable?.includes(slug) === true,
       ...(input.pageSize?.[slug] === undefined
         ? {}
         : { pageSize: input.pageSize[slug] }),
       ...(required === undefined ? {} : { requireHeader: required }),
+      ...(input.extraTools?.[slug] === undefined
+        ? {}
+        : { extraTools: input.extraTools[slug] }),
+      ...(input.apps?.[slug] === undefined ? {} : { apps: input.apps[slug] }),
     });
     servers[slug] = server;
     targets.push({
@@ -131,6 +208,19 @@ export function createTestRig(input: {
     );
     if (server === undefined)
       return Promise.reject(new Error(`no fake server at ${request.url}`));
+    const held = input.holdAnswers;
+    if (
+      held !== undefined &&
+      request.method === "POST" &&
+      rpcMethodOf(init?.body) === held.method
+    ) {
+      return heldAnswer(
+        server.fetch(resource, init),
+        held.until,
+        init?.signal ?? undefined,
+        held.stats,
+      );
+    }
     const delayMs =
       request.method === "GET" ? (input.standaloneStreamDelayMs ?? 0) : 0;
     if (delayMs === 0) return server.fetch(resource, init);
@@ -140,8 +230,10 @@ export function createTestRig(input: {
   };
   const events: TestRig["events"] = [];
   const box = createSecretBox(randomBytes(32));
+  const legacySessions = createMemoryLegacySessionStore();
   const start = (): Gateway =>
     createGateway({
+      legacySessions,
       connections: () => targets,
       box,
       version: "0.0.0-test",
@@ -160,6 +252,7 @@ export function createTestRig(input: {
     },
     servers,
     events,
+    legacySessions,
     async connect({
       era,
       view,

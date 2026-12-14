@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  definePluginApp,
   Markdown,
   experimental_Diff as Diff,
   experimental_FileLink as FileLink,
   experimental_copyToClipboard,
   UrlLink,
-  useBbNavigate,
   useRealtime,
   useRpc,
   type PluginNavPanelProps,
@@ -85,7 +83,7 @@ function relativeTime(iso: string): string {
 const PANEL_PATH = "github";
 
 function useSubPathRoute(subPath: string): [Route, (route: Route) => void] {
-  const bbNavigate = useBbNavigate();
+  const bbNavigate = useGitHubContext().navigate;
   const route = useMemo(() => parseSubPath(subPath), [subPath]);
   const navigate = useCallback(
     (next: Route) => {
@@ -146,7 +144,7 @@ function useSpawn(): {
   spawningKey: string | null;
 } {
   const rpc = useRpc<typeof githubRpcContract>();
-  const navigate = useBbNavigate();
+  const navigate = useGitHubContext().navigate;
   const [spawningKey, setSpawningKey] = useState<string | null>(null);
   const spawn = useCallback(
     (method: "startWork" | "startReview", repo: string, number: number) => {
@@ -267,7 +265,7 @@ function StateBadge({ kind, state }: { kind: "issue" | "pr"; state: string }) {
 }
 
 function ThreadPills({ links }: { links: ThreadLink[] | undefined }) {
-  const navigate = useBbNavigate();
+  const workspace = useGitHubContext().workspace;
   if (links === undefined || links.length === 0) return null;
   return (
     <span className="flex shrink-0 items-center gap-1">
@@ -277,7 +275,7 @@ function ThreadPills({ links }: { links: ThreadLink[] | undefined }) {
           title={`Open BB thread ${link.threadId}`}
           onClick={(event) => {
             event.stopPropagation();
-            navigate.toThread(link.threadId);
+            workspace.thread(link.threadId).open();
           }}
           variant="secondary"
           className="cursor-pointer whitespace-nowrap hover:bg-accent"
@@ -568,7 +566,7 @@ function StatusCell({ item }: { item: Item }) {
 }
 
 function RowMenu({ item }: { item: Item }) {
-  const navigate = useBbNavigate();
+  const navigate = useGitHubContext().navigate;
   const viewer = useViewer();
   const { setIssueState, setAssignees } = useIssueMutations();
   const assignedToMe = viewer !== null && item.assignees.includes(viewer);
@@ -2350,21 +2348,30 @@ function GithubPanelBody({
   );
 }
 
-export default definePluginApp((app) => {
-  app.slots.navPanel({
-    id: "github",
-    title: "GitHub",
-    icon: "Github",
-    path: "github",
-    component: GithubPanel,
-    headerContent: PanelHeader,
-  });
-  app.slots.experimental_tab({
-    context: { kind: "thread" },
-    availability: "action",
-    id: "pull",
-    title: "GitHub PR",
-    icon: "Github",
-    component: PullPanelTab,
-  });
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import { navigation, tab } from "@get-bb/plugin-sdk/next/app";
+import { createContextHook } from "@get-bb/plugin-sdk/next/react";
+const entry = definePlugin({
+  runtime: "app",
+  inject: ["workspace", "slots", "navigate"],
+  apply(ctx) {
+    ctx.slots.register(navigation, {
+      id: "github",
+      title: "GitHub",
+      icon: "Github",
+      path: "github",
+      component: GithubPanel,
+      headerContent: PanelHeader,
+    });
+    ctx.slots.register(tab, {
+      context: { kind: "thread" },
+      availability: "action",
+      id: "pull",
+      title: "GitHub PR",
+      icon: "Github",
+      component: PullPanelTab,
+    });
+  },
 });
+const useGitHubContext = createContextHook<typeof entry>();
+export default entry;

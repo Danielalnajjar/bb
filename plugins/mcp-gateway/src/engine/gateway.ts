@@ -34,7 +34,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Scope } from "../access.js";
-import { NeedsSignInError } from "../oauth/errors.js";
+import { CredentialsRefusedError, NeedsSignInError } from "../oauth/errors.js";
 import type { SignInNeed, SignInSubject } from "../oauth/errors.js";
 import type { Resolve } from "../oauth/guard.js";
 import type { SecretBox } from "../secrets.js";
@@ -53,8 +53,11 @@ import {
   jsonObjectSchema,
 } from "./extensions.js";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import { initializeClient } from "./legacy-sessions.js";
+import type { LegacySessionStore } from "./legacy-sessions.js";
 import type { Skill, SkillFile } from "@modelcontextprotocol/client/ext/skills";
 import { SKILLS_EXTENSION } from "./skills.js";
+import { callableByApp, visibleToModel, withExposedAppUri } from "./apps.js";
 import type {
   ExtensionHandler,
   ExtensionMethod,
@@ -62,9 +65,10 @@ import type {
   JsonObject,
 } from "./extensions.js";
 import {
+  CallEndedError,
   Interactor,
   InterruptedByRestartError,
-  ThreadStoppedError,
+  TokenRevokedError,
   UnanswerableError,
 } from "./interact.js";
 import {
@@ -98,6 +102,7 @@ import {
   isTerminal,
   missingTasksCapability,
   parseDetailedTask,
+  placeholderNonce,
   taskFields,
   taskNotFound,
   taskSchema,
@@ -150,6 +155,8 @@ export interface GatewayOptions {
 
   onCatalogChanged?(kind: CatalogKind): void;
 
+  onUse?(threadId: string, connectionId: string): void;
+
   parkTtlMs?: number;
 
   callTimeoutMs?: number;
@@ -158,14 +165,20 @@ export interface GatewayOptions {
 
   sessionIdleMs?: number;
 
+  legacySessions?: LegacySessionStore;
+
   earlyHeadAfterMs?: number;
 
   taskHoldMs?: number;
+
+  lateAnswerMs?: number;
 
   toolsPageSize?: number;
 
   listPageSize?: number;
   extensions?: readonly ExtensionHandler[];
+
+  clientExtensions?: Extensions;
   fetch?: typeof fetch;
   resolve?: Resolve;
   now?: () => number;
@@ -215,6 +228,7 @@ export interface Gateway {
     scope: Scope | null,
     options?: {
       includeDisabled?: boolean;
+      includeAppOnly?: boolean;
       only?: string;
       startNothing?: boolean;
     },
@@ -237,6 +251,8 @@ export interface Gateway {
   catalogChanged(): void;
 
   stopThread(threadId: string): number;
+
+  endToken(tokenId: string): Promise<number>;
 
   listSkills(
     principal: Principal | null,
@@ -263,6 +279,26 @@ export interface Gateway {
     principal: Principal;
     signal: AbortSignal;
   }): Promise<CallToolResult>;
+
+  describeTool(
+    name: string,
+    scope: Scope,
+  ): Promise<{ connection: CatalogConnection; tool: Tool } | null>;
+
+  callAppTool(input: {
+    connectionId: string;
+    name: string;
+    arguments: Record<string, unknown>;
+    principal: Principal;
+    signal: AbortSignal;
+  }): Promise<CallToolResult>;
+
+  readAppResource(input: {
+    connectionId: string;
+    uri: string;
+    principal: Principal;
+    signal: AbortSignal;
+  }): Promise<ReadResourceResult>;
 
   readResource(input: {
     uri: string;
@@ -296,6 +332,7 @@ const RESERVED_META_PREFIX = "io.modelcontextprotocol/";
 const LEGACY_RESOURCE_NOT_FOUND = -32002;
 const TASK_QUESTIONS_MAX_AGE_MS = 24 * 60 * 60_000;
 const TASKS_PER_THREAD = 256;
+export const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const NO_QUESTIONS: CallScope = {
   elicit: async () => ({ action: "cancel" }),
 };
@@ -351,6 +388,14 @@ const requestContextSchema = z.strictObject({
     hostId: z.string().nullable(),
   }),
 });
+
+export const TOKEN_REVOKED_CODE = -32001;
+
+const REVOKED_ANSWER_WAIT_MS = 2_000;
+
+function tokenRevoked(error: TokenRevokedError): ProtocolError {
+  return new ProtocolError(TOKEN_REVOKED_CODE, error.message);
+}
 
 function acceptsEventStream(request: Request): boolean {
   return (request.headers.get("accept") ?? "").includes("text/event-stream");
@@ -558,10 +603,45 @@ interface LegacySession {
   tokenId: string;
   viewKey: string;
   lastUsed: number;
+  savedAt: number;
+  announce: boolean;
 }
+
+const SESSION_TOUCH_MS = 60_000;
+const LOCAL_SESSION_URL = "http://gateway.local/mcp";
+const REVIVE_REQUEST_ID = "bb-session-recreated";
+
+const legacyInitializeSchema = z.object({
+  method: z.literal("initialize"),
+  params: z.looseObject({ protocolVersion: z.string().max(64) }),
+});
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function withinRequestCap(request: Request): Promise<boolean> {
+  if (request.body === null) return true;
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_REQUEST_BYTES) {
+    await request.body.cancel().catch(() => undefined);
+    return false;
+  }
+  const copy = request.clone().body;
+  if (copy === null) return true;
+  const reader = copy.getReader();
+  let size = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) return true;
+    size += next.value.byteLength;
+    if (size > MAX_REQUEST_BYTES) break;
+  }
+  await Promise.all([
+    reader.cancel().catch(() => undefined),
+    request.body.cancel().catch(() => undefined),
+  ]);
+  return false;
 }
 
 function jsonRpcError(status: number, code: number, message: string): Response {
@@ -571,8 +651,37 @@ function jsonRpcError(status: number, code: number, message: string): Response {
   );
 }
 
+export class AppRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AppRefusedError";
+  }
+}
+
 function toolError(text: string): CallToolResult {
   return { content: [{ type: "text", text }], isError: true };
+}
+
+const SIGN_IN_TOOL = "sign_in";
+
+function signInPlaceholder(connection: CatalogConnection): Tool {
+  return {
+    name: exposedName(connection.slug, SIGN_IN_TOOL),
+    title: `${connection.name}: sign in`,
+    description: `${connection.name} needs a sign-in before bb can list its tools. Calling this asks the person to sign in; its tools appear once they have.`,
+    inputSchema: { type: "object", properties: {} },
+  };
+}
+
+function signedInResult(connection: CatalogConnection): CallToolResult {
+  return {
+    content: [
+      {
+        type: "text",
+        text: `Signed in to ${connection.name}. Its tools are listed now.`,
+      },
+    ],
+  };
 }
 
 function stillNeedsSignIn(error: NeedsSignInError): string {
@@ -639,6 +748,13 @@ function isMethodNotFound(error: unknown): boolean {
     error instanceof ProtocolError &&
     error.code === ProtocolErrorCode.MethodNotFound
   );
+}
+
+function cancelledBy(signal: AbortSignal): Error {
+  const { reason } = signal;
+  return reason instanceof Error
+    ? reason
+    : new Error("The call was cancelled.");
 }
 
 async function relayRequest(
@@ -769,6 +885,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     },
   };
   const handlers = options.extensions ?? BUILT_IN_EXTENSIONS;
+  const baseExtensions = options.clientExtensions ?? NO_EXTENSIONS;
   const clientInfo: Implementation = {
     name: CLIENT_NAME,
     version: options.version,
@@ -841,6 +958,9 @@ export function createGateway(options: GatewayOptions): Gateway {
   const transportOptions = {
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
+    ...(options.lateAnswerMs === undefined
+      ? {}
+      : { lateAnswerMs: options.lateAnswerMs }),
   };
 
   function upstreamFor(target: UpstreamTarget): Upstream {
@@ -855,7 +975,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const upstream = new Upstream(target, {
       clientInfo,
       declares: NO_INPUT,
-      extensions: NO_EXTENSIONS,
+      extensions: baseExtensions,
       watchCatalog: true,
       requestTimeoutMs: connectTimeoutMs,
       onCatalogChanged: (kind) => catalogChanged(target.id, kind),
@@ -893,6 +1013,8 @@ export function createGateway(options: GatewayOptions): Gateway {
     declaresFor: (serverEra: ProtocolEra) => InputCapabilities,
     extensionsFor: (info: UpstreamInfo) => Extensions = () => NO_EXTENSIONS,
   ): Promise<Upstream> {
+    if (principal.threadId !== null)
+      options.onUse?.(principal.threadId, shared.target.id);
     await shared.client();
     const { info } = shared;
     if (info === null) throw new Error("the connection is not open");
@@ -947,7 +1069,7 @@ export function createGateway(options: GatewayOptions): Gateway {
         {
           clientInfo,
           declares,
-          extensions,
+          extensions: { ...baseExtensions, ...extensions },
           watchCatalog: false,
           requestTimeoutMs: connectTimeoutMs,
           onCatalogChanged: (kind) => catalogChanged(target.id, kind),
@@ -1045,7 +1167,11 @@ export function createGateway(options: GatewayOptions): Gateway {
     fetchOne: (upstream: Upstream, target: UpstreamTarget) => Promise<T[]>,
     only?: string,
     startNothing = false,
-  ): Promise<{ items: T[]; failed: CatalogFailure[] }> {
+  ): Promise<{
+    items: T[];
+    failed: CatalogFailure[];
+    signIn: CatalogConnection[];
+  }> {
     const targets = options
       .connections(scope)
       .filter((target) => only === undefined || target.id === only)
@@ -1060,11 +1186,14 @@ export function createGateway(options: GatewayOptions): Gateway {
     );
     const items: T[] = [];
     const failed: CatalogFailure[] = [];
+    const signIn: CatalogConnection[] = [];
     settled.forEach((result, index) => {
       const target = targets[index];
       if (target === undefined) return;
       if (result.status === "fulfilled") items.push(...result.value);
       else {
+        if (result.reason instanceof NeedsSignInError)
+          signIn.push(connectionOf(target));
         failed.push({ slug: target.slug, error: errorText(result.reason) });
         log("upstream-list-failed", {
           slug: target.slug,
@@ -1072,21 +1201,26 @@ export function createGateway(options: GatewayOptions): Gateway {
         });
       }
     });
-    return { items, failed };
+    return { items, failed, signIn };
   }
 
-  async function listTools(
+  async function catalogTools(
     scope: Scope | null,
     listOptions: {
       includeDisabled?: boolean;
+      includeAppOnly?: boolean;
       only?: string;
       startNothing?: boolean;
     } = {},
-  ): ReturnType<Gateway["listTools"]> {
+  ): Promise<{
+    tools: CatalogTool[];
+    failed: CatalogFailure[];
+    signIn: CatalogConnection[];
+  }> {
     const off = disabledTools(
       options.connections(scope).map((target) => target.id),
     );
-    const { items, failed } = await collect(
+    const { items, failed, signIn } = await collect(
       scope,
       async (upstream, target) => {
         const tools = await upstreamTools(upstream);
@@ -1099,13 +1233,24 @@ export function createGateway(options: GatewayOptions): Gateway {
             enabled: disabled?.has(tool.name) !== true,
           }))
           .filter(
-            (entry) => listOptions.includeDisabled === true || entry.enabled,
+            (entry) =>
+              (listOptions.includeDisabled === true || entry.enabled) &&
+              (listOptions.includeAppOnly === true ||
+                visibleToModel(entry.tool)),
           );
       },
       listOptions.only,
       listOptions.startNothing,
     );
-    return { tools: items, failed };
+    return { tools: items, failed, signIn };
+  }
+
+  async function listTools(
+    scope: Scope | null,
+    listOptions: Parameters<Gateway["listTools"]>[1] = {},
+  ): ReturnType<Gateway["listTools"]> {
+    const { tools, failed } = await catalogTools(scope, listOptions);
+    return { tools, failed };
   }
 
   async function listResources(
@@ -1219,6 +1364,18 @@ export function createGateway(options: GatewayOptions): Gateway {
     return { prompts: items, failed };
   }
 
+  function signInPlaceholderOf(
+    name: string,
+    scope: Scope,
+  ): CatalogConnection | null {
+    const target = visibleTarget(scope, slugOfExposedName(name));
+    return target === undefined ||
+      target.process !== undefined ||
+      exposedName(target.slug, SIGN_IN_TOOL) !== name
+      ? null
+      : connectionOf(target);
+  }
+
   async function resolveExposed(
     name: string,
     scope: Scope,
@@ -1235,8 +1392,29 @@ export function createGateway(options: GatewayOptions): Gateway {
       stale.tools.add(target.id);
       tool = await find();
     }
-    if (tool === undefined || isToolOff(target.id, tool.name)) return null;
+    if (
+      tool === undefined ||
+      isToolOff(target.id, tool.name) ||
+      !visibleToModel(tool)
+    ) {
+      return null;
+    }
     return { upstream, tool };
+  }
+
+  async function appTarget(
+    connectionId: string,
+    principal: Principal,
+  ): Promise<{ upstream: Upstream; target: UpstreamTarget }> {
+    const target = options
+      .connections(scopeOf(principal))
+      .find((candidate) => candidate.id === connectionId);
+    if (target === undefined) {
+      throw new AppRefusedError(
+        "this app's connection is not available to its thread any more",
+      );
+    }
+    return { upstream: upstreamFor(target), target };
   }
 
   async function resolveUri(
@@ -1437,9 +1615,12 @@ export function createGateway(options: GatewayOptions): Gateway {
       ) {
         return toolError(error.message);
       }
+      if (error instanceof TokenRevokedError && caller.era !== "direct") {
+        throw tokenRevoked(error);
+      }
       if (
         error instanceof InterruptedByRestartError ||
-        error instanceof ThreadStoppedError
+        error instanceof CallEndedError
       ) {
         return toolError(error.message);
       }
@@ -1447,6 +1628,12 @@ export function createGateway(options: GatewayOptions): Gateway {
     }
     if (isInputRequiredResult(answer)) return answer;
     const captured = session.takeTask(answer);
+    if (
+      captured === null &&
+      caller.signal.aborted &&
+      placeholderNonce(answer) !== null
+    )
+      throw cancelledBy(caller.signal);
     return captured === null
       ? ownMeta(answer)
       : settleTask(upstream, captured, caller, forward, names);
@@ -1653,6 +1840,8 @@ export function createGateway(options: GatewayOptions): Gateway {
           refused,
         );
       }
+      if (error instanceof CredentialsRefusedError)
+        return failed(error.message);
       if (!(error instanceof NeedsSignInError)) throw error;
       const { threadId } = principal;
       if (options.askSignIn === undefined || threadId === null) {
@@ -2128,9 +2317,10 @@ export function createGateway(options: GatewayOptions): Gateway {
             { requiredCapabilities: { [error.capability]: {} } },
           );
         }
+        if (error instanceof TokenRevokedError) throw tokenRevoked(error);
         if (
           error instanceof InterruptedByRestartError ||
-          error instanceof ThreadStoppedError
+          error instanceof CallEndedError
         ) {
           throw new ProtocolError(
             ProtocolErrorCode.InvalidParams,
@@ -2156,14 +2346,24 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (capabilities.tools !== undefined) {
       server.setRequestHandler("tools/list", async (request, context) => {
         if (resolved.kind === "aggregate") {
-          const { tools } = await listTools(scope);
-          const page = pager.page("tools/list", tools, request.params?.cursor);
+          const { tools, signIn } = await catalogTools(scope);
+          const page = pager.page(
+            "tools/list",
+            [
+              ...tools.map(({ name, connection, tool }) => ({
+                ...withExposedAppUri(
+                  withoutHeaderAnnotations(tool),
+                  namesOf(connection.slug).uri,
+                ),
+                name,
+                title: tool.title ?? `${connection.name}: ${tool.name}`,
+              })),
+              ...signIn.map(signInPlaceholder),
+            ],
+            request.params?.cursor,
+          );
           return {
-            tools: page.items.map(({ name, connection, tool }) => ({
-              ...withoutHeaderAnnotations(tool),
-              name,
-              title: tool.title ?? `${connection.name}: ${tool.name}`,
-            })),
+            tools: page.items,
             ...(page.nextCursor === undefined
               ? {}
               : { nextCursor: page.nextCursor }),
@@ -2188,12 +2388,18 @@ export function createGateway(options: GatewayOptions): Gateway {
       server.setRequestHandler("tools/call", (request, context) => {
         const args = request.params.arguments ?? {};
         const caller = callerOf(context);
+        const placeholder =
+          resolved.kind === "aggregate"
+            ? signInPlaceholderOf(request.params.name, scope)
+            : null;
+        let attempts = 0;
         return guard(context, () =>
           withSignIn(
             principal,
             caller.signal,
             request.params.name,
             async () => {
+              attempts += 1;
               const found =
                 resolved.kind === "aggregate"
                   ? await resolveExposed(request.params.name, scope)
@@ -2205,6 +2411,8 @@ export function createGateway(options: GatewayOptions): Gateway {
                           (candidate) => candidate.name === request.params.name,
                         ),
                       };
+              if (placeholder !== null && (found === null || attempts > 1))
+                return signedInResult(placeholder);
               if (found === null) {
                 throw new ProtocolError(
                   ProtocolErrorCode.InvalidParams,
@@ -2655,14 +2863,224 @@ export function createGateway(options: GatewayOptions): Gateway {
     }
   }
 
+  interface TokenStream {
+    end(): void;
+    done: Promise<void>;
+    lasting: boolean;
+    legacy: boolean;
+  }
+  const tokenStreams = new Map<string, Set<TokenStream>>();
+
+  function endable(
+    tokenId: string,
+    response: Response,
+    kind: { lasting: boolean; legacy: boolean },
+  ): Response {
+    const source = response.body;
+    if (source === null || !isEventStream(response)) return response;
+    const reader = source.getReader();
+    const owned = tokenStreams.get(tokenId) ?? new Set<TokenStream>();
+    tokenStreams.set(tokenId, owned);
+    let finished = false;
+    let settle = (): void => undefined;
+    const stream: TokenStream = {
+      end: () => undefined,
+      done: new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+      ...kind,
+    };
+    const finish = (): void => {
+      finished = true;
+      owned.delete(stream);
+      if (owned.size === 0 && tokenStreams.get(tokenId) === owned) {
+        tokenStreams.delete(tokenId);
+      }
+      settle();
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream.end = () => {
+          if (finished) return;
+          finish();
+          void reader.cancel(new TokenRevokedError()).catch(() => undefined);
+          controller.close();
+        };
+        owned.add(stream);
+      },
+      async pull(controller) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (finished) return;
+          finish();
+          controller.error(error);
+          return;
+        }
+        if (finished) return;
+        if (chunk.done) {
+          finish();
+          controller.close();
+          return;
+        }
+        controller.enqueue(chunk.value);
+      },
+      cancel(reason) {
+        finish();
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+
   function sweepSessions(): void {
     const cutoff = now() - sessionIdleMs;
     for (const [id, session] of sessions) {
       if (session.lastUsed < cutoff) {
         sessions.delete(id);
+        options.legacySessions?.drop(id);
         void session.transport.close().catch(() => undefined);
       }
     }
+    options.legacySessions?.sweep(cutoff);
+  }
+
+  function touchSession(id: string, session: LegacySession): void {
+    const at = now();
+    session.lastUsed = at;
+    if (at - session.savedAt < SESSION_TOUCH_MS) return;
+    session.savedAt = at;
+    options.legacySessions?.touch(id, at);
+  }
+
+  function announceTo(session: LegacySession): void {
+    void (async () => {
+      await session.server.sendToolListChanged();
+      await session.server.sendResourceListChanged();
+      await session.server.sendPromptListChanged();
+    })().catch(() => undefined);
+  }
+
+  async function openSession(
+    view: View,
+    principal: Principal,
+    fixedId: string | null,
+  ): Promise<{
+    server: Server;
+    transport: WebStandardStreamableHTTPServerTransport;
+  } | null> {
+    const resolved = await resolveView(view, principal);
+    if (resolved === null) return null;
+    const server = buildServer(
+      resolved,
+      "legacy",
+      principal,
+      await capabilitiesFor(resolved, principal, true),
+    );
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: () => fixedId ?? randomUUID(),
+      onsessioninitialized: (id) => {
+        const at = now();
+        sessions.set(id, {
+          transport,
+          server,
+          tokenId: principal.tokenId,
+          viewKey: JSON.stringify(view),
+          lastUsed: at,
+          savedAt: at,
+          announce: fixedId !== null,
+        });
+      },
+      onsessionclosed: (id) => {
+        sessions.delete(id);
+        options.legacySessions?.drop(id);
+      },
+    });
+    await server.connect(transport);
+    return { server, transport };
+  }
+
+  const reviving = new Map<string, Promise<LegacySession | null>>();
+
+  function reviveOnce(
+    sessionId: string,
+    view: View,
+    principal: Principal,
+  ): Promise<LegacySession | null> {
+    const key = JSON.stringify([sessionId, principal.tokenId, view]);
+    const pending = reviving.get(key);
+    if (pending !== undefined) return pending;
+    const revival = reviveSession(sessionId, view, principal).finally(() => {
+      reviving.delete(key);
+    });
+    reviving.set(key, revival);
+    return revival;
+  }
+
+  async function reviveSession(
+    sessionId: string,
+    view: View,
+    principal: Principal,
+  ): Promise<LegacySession | null> {
+    const store = options.legacySessions;
+    if (store === undefined) return null;
+    const record = store.find(sessionId);
+    if (
+      record === null ||
+      record.tokenId !== principal.tokenId ||
+      record.viewKey !== JSON.stringify(view) ||
+      record.lastUsed < now() - sessionIdleMs
+    )
+      return null;
+    sweepSessions();
+    if (sessions.size >= MAX_LEGACY_SESSIONS) return null;
+    const opened = await openSession(view, principal, sessionId);
+    if (opened === null) return null;
+    const headers = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": record.protocolVersion,
+    };
+    const initialized = await opened.transport.handleRequest(
+      new Request(LOCAL_SESSION_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: REVIVE_REQUEST_ID,
+          method: "initialize",
+          params: {
+            protocolVersion: record.protocolVersion,
+            capabilities: record.capabilities,
+            clientInfo: record.clientInfo,
+          },
+        }),
+      }),
+    );
+    await initialized.text();
+    const session = sessions.get(sessionId);
+    if (session === undefined) return null;
+    await opened.transport.handleRequest(
+      new Request(LOCAL_SESSION_URL, {
+        method: "POST",
+        headers: { ...headers, "mcp-session-id": sessionId },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        }),
+      }),
+    );
+    store.touch(sessionId, now());
+    log("legacy-session-recreated", {
+      protocolVersion: record.protocolVersion,
+      view: view.kind,
+    });
+    return session;
   }
 
   async function handleLegacy(
@@ -2673,17 +3091,29 @@ export function createGateway(options: GatewayOptions): Gateway {
     const viewKey = JSON.stringify(view);
     const sessionId = request.headers.get("mcp-session-id");
     if (sessionId !== null) {
-      const session = sessions.get(sessionId);
+      const session =
+        sessions.get(sessionId) ??
+        (await reviveOnce(sessionId, view, principal));
 
       if (
         session === undefined ||
+        session === null ||
         session.tokenId !== principal.tokenId ||
         session.viewKey !== viewKey
       ) {
         return jsonRpcError(404, -32001, "Session not found");
       }
-      session.lastUsed = now();
-      return session.transport.handleRequest(request);
+      touchSession(sessionId, session);
+      const answered = endable(
+        principal.tokenId,
+        await session.transport.handleRequest(request),
+        { lasting: request.method === "GET", legacy: true },
+      );
+      if (session.announce && request.method === "GET") {
+        session.announce = false;
+        announceTo(session);
+      }
+      return answered;
     }
     if (request.method !== "POST") {
       return jsonRpcError(
@@ -2700,37 +3130,52 @@ export function createGateway(options: GatewayOptions): Gateway {
         "Too many open sessions",
       );
     }
-    const resolved = await resolveView(view, principal);
-    if (resolved === null)
-      return jsonRpcError(404, -32001, "Connection not found");
-    const server = buildServer(
-      resolved,
-      "legacy",
-      principal,
-      await capabilitiesFor(resolved, principal, true),
+    const initialize = legacyInitializeSchema.safeParse(
+      await request
+        .clone()
+        .json()
+        .catch(() => null),
     );
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (id) => {
-        sessions.set(id, {
-          transport,
-          server,
-          tokenId: principal.tokenId,
-          viewKey,
-          lastUsed: now(),
-        });
-      },
-      onsessionclosed: (id) => {
-        sessions.delete(id);
-      },
-    });
-    await server.connect(transport);
-    return transport.handleRequest(request);
+    const opened = await openSession(view, principal, null);
+    if (opened === null)
+      return jsonRpcError(404, -32001, "Connection not found");
+    const answered = endable(
+      principal.tokenId,
+      await opened.transport.handleRequest(request),
+      { lasting: false, legacy: true },
+    );
+    const id = opened.transport.sessionId;
+    const client = initialize.success
+      ? initializeClient(initialize.data.params)
+      : null;
+    if (
+      id !== undefined &&
+      sessions.has(id) &&
+      initialize.success &&
+      client !== null
+    ) {
+      options.legacySessions?.save(id, {
+        tokenId: principal.tokenId,
+        viewKey,
+        protocolVersion: initialize.data.params.protocolVersion,
+        ...client,
+        lastUsed: now(),
+      });
+    }
+    return answered;
   }
 
   return {
     async handle(request, view, principal) {
       try {
+        if (!(await withinRequestCap(request))) {
+          log("downstream-request-too-large", {});
+          return jsonRpcError(
+            413,
+            ProtocolErrorCode.InvalidRequest,
+            "The request is larger than 8 MB",
+          );
+        }
         if (request.method !== "POST" || (await isLegacyRequest(request))) {
           return await handleLegacy(request, view, principal);
         }
@@ -2778,9 +3223,13 @@ export function createGateway(options: GatewayOptions): Gateway {
           method === null || CORE_METHODS.has(method)
             ? fetched
             : fetched.then(withMethodNotFoundStatus);
-        return acceptsEventStream(request)
-          ? await withEarlyHead(answer, earlyHeadAfterMs)
-          : await answer;
+        return endable(
+          principal.tokenId,
+          acceptsEventStream(request)
+            ? await withEarlyHead(answer, earlyHeadAfterMs)
+            : await answer,
+          { lasting: listening !== null, legacy: false },
+        );
       } catch (error) {
         log("downstream-request-failed", { error: errorText(error) });
         return jsonRpcError(
@@ -2803,6 +3252,47 @@ export function createGateway(options: GatewayOptions): Gateway {
         promptGets.stopThread(threadId);
       if (stopped > 0) log("thread-calls-stopped", { threadId, stopped });
       return stopped;
+    },
+    async endToken(tokenId) {
+      let ended =
+        toolCalls.stopToken(tokenId) +
+        resourceReads.stopToken(tokenId) +
+        promptGets.stopToken(tokenId);
+      const answering = [...(tokenStreams.get(tokenId) ?? [])]
+        .filter((stream) => !stream.lasting)
+        .map((stream) => stream.done);
+      if (answering.length > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.all(answering),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, REVOKED_ANSWER_WAIT_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+      }
+      for (const stream of [...(tokenStreams.get(tokenId) ?? [])]) {
+        stream.end();
+        if (!stream.legacy) ended += 1;
+      }
+      const closing: Promise<void>[] = [];
+      for (const [id, session] of sessions) {
+        if (session.tokenId !== tokenId) continue;
+        sessions.delete(id);
+        options.legacySessions?.drop(id);
+        closing.push(session.transport.close().catch(() => undefined));
+        ended += 1;
+      }
+      for (const sessionsOfConnection of callerSessions.values()) {
+        for (const [key, session] of sessionsOfConnection) {
+          if (!key.startsWith(`${tokenId}|`)) continue;
+          sessionsOfConnection.delete(key);
+          closing.push(session.close().catch(() => undefined));
+        }
+      }
+      await Promise.all(closing);
+      if (ended > 0) log("token-ended", { tokenId, ended });
+      return ended;
     },
     async callTool({ name, arguments: args, principal, signal }) {
       try {
@@ -2840,6 +3330,91 @@ export function createGateway(options: GatewayOptions): Gateway {
       } catch (error) {
         return toolError(errorText(error));
       }
+    },
+    async describeTool(name, scope) {
+      const found = await resolveExposed(name, scope);
+      return found === null
+        ? null
+        : { connection: connectionOf(found.upstream.target), tool: found.tool };
+    },
+    async callAppTool({
+      connectionId,
+      name,
+      arguments: args,
+      principal,
+      signal,
+    }) {
+      const { upstream, target } = await appTarget(connectionId, principal);
+      const find = async (): Promise<Tool | undefined> =>
+        (await upstreamTools(upstream)).find((tool) => tool.name === name);
+      let tool = await find();
+      if (tool === undefined) {
+        stale.tools.add(target.id);
+        tool = await find();
+      }
+      if (tool === undefined || isToolOff(target.id, tool.name)) {
+        throw new AppRefusedError(
+          `${target.name} has no tool ${name} for this thread`,
+        );
+      }
+      if (!callableByApp(tool)) {
+        throw new AppRefusedError(
+          `${target.name} does not let its apps call ${name}`,
+        );
+      }
+      const definition = tool;
+      return withSignIn(
+        principal,
+        signal,
+        name,
+        async (): Promise<CallToolResult> => {
+          const answer = await runTool(
+            upstream,
+            { name: definition.name, definition },
+            args,
+            directCaller(principal, signal),
+            () => NO_EXTENSIONS,
+            null,
+          );
+          if (isCreatedTask(answer)) {
+            return toolError(
+              `${target.name} answered with a task bb did not wait for`,
+            );
+          }
+          return isInputRequiredResult(answer)
+            ? toolError(new UnanswerableError(target.name).message)
+            : answer;
+        },
+        toolError,
+      );
+    },
+    async readAppResource({ connectionId, uri, principal, signal }) {
+      const { upstream, target } = await appTarget(connectionId, principal);
+      const exposed = parseExposedUri(uri);
+      const raw =
+        exposed !== null && exposed.slug === target.slug ? exposed.uri : uri;
+      await upstream.client();
+      if (upstream.info?.capabilities.resources === undefined) {
+        throw new AppRefusedError(`${target.name} serves no resources`);
+      }
+      return withSignIn(
+        principal,
+        signal,
+        raw,
+        async () => {
+          const answer = await readThrough(
+            upstream,
+            raw,
+            directCaller(principal, signal),
+            () => NO_EXTENSIONS,
+          );
+          if (isInputRequiredResult(answer)) {
+            throw new UnanswerableError(target.name);
+          }
+          return answer;
+        },
+        directFailure,
+      );
     },
     readResource({ uri, principal, signal }) {
       return withSignIn(

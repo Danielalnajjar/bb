@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { createDeferredPromise } from "@bb/test-helpers";
+import { threadContext } from "../test-thread-context.js";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -17,11 +19,14 @@ import {
   makeThreadWithRuntime,
 } from "@bb/test-helpers/domain-fixtures";
 import type { JsonValue } from "@get-bb/plugin-sdk";
-import { makeWorkspaceStatus } from "../../testing.js";
+import {
+  makeWorkspaceStatus,
+  makeWorkspaceWorkingTree,
+} from "../../testing.js";
 import { gitRpcContract } from "../../rpc-contract.js";
 import type { GitStatusRow } from "../../contract.js";
 import { makeDiffFileEntry } from "./diff-file-fixtures.js";
-import { DiffTab } from "./DiffTab.js";
+import { createDiffTab, DiffTab } from "./DiffTab.js";
 import { useDiffTabVisible } from "./diff-tab-visible.js";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -34,7 +39,7 @@ vi.mock("@tanstack/react-virtual", () => ({
       })),
     getTotalSize: () => count * 40,
     measureElement: () => {},
-    scrollToIndex: () => {},
+    getOffsetForIndex: (index: number) => [index * 40, "start"],
   }),
 }));
 
@@ -77,26 +82,24 @@ function statusRows(row: GitStatusRow) {
     Object.fromEntries(keys.map((key) => [key, row]));
 }
 
-const SDK = {
-  environments: { get: async () => ({ path: "/work/env-1" }) },
-};
+const DETAILS = { path: "/work/env-1", hostId: "host-1" };
 
 function renderTab(
   rpc: Partial<PluginRpcTestHandlers<typeof gitRpcContract>> = {},
   options: {
     environmentId?: string;
-    sdk?: {
-      environments: {
-        get: () => Promise<{ path: string | null; hostId?: string }>;
-      };
-    };
+    details?: typeof DETAILS;
     canOpenFileExternally?: (target: ExperimentalLiveFileTarget) => boolean;
     experimental_copyToClipboard?: (args: { text: string }) => Promise<boolean>;
     experimental_fixedTabTarget?: { tabId: string; target: JsonValue };
     tabVisible?: boolean;
   } = {},
 ) {
-  const { environmentId = "env-1", sdk = SDK, ...slotOptions } = options;
+  const {
+    environmentId = "env-1",
+    details = DETAILS,
+    ...slotOptions
+  } = options;
   return renderSlot(
     { component: DiffTab },
     { ...PROPS, environment: { id: environmentId } },
@@ -104,7 +107,7 @@ function renderTab(
       rpc: { ...RPC, ...rpc } as PluginRpcTestHandlers<typeof gitRpcContract>,
       experimental_rpcContract: gitRpcContract,
       pluginId: "bb--git",
-      sdk: sdk as never,
+      appContext: threadContext({}, details),
       ...slotOptions,
     },
   );
@@ -154,6 +157,7 @@ describe("useDiffTabVisible", () => {
         >,
         experimental_rpcContract: gitRpcContract,
         pluginId: "bb--git",
+        appContext: threadContext(),
       },
     );
     await waitFor(() =>
@@ -195,7 +199,13 @@ function worktrees(): Record<string, ExperimentalEnvironmentState> {
         {
           status: "ready",
           environment: {
-            ...makeEnvironment({ id, path: `/work/${id}/app` }),
+            ...makeEnvironment({
+              id,
+              path: `/work/${id}/app`,
+              branchName: fixture.tag
+                .replace(/^.*:/, "")
+                .replace(/^[^/]*\//, ""),
+            }),
             label: "Worktree",
             workspaceTag: fixture.tag,
             unavailableLabel: fixture.unavailableLabel ?? null,
@@ -215,8 +225,8 @@ function serverThreadOptions(
     rpc: { ...RPC, ...rpc } as PluginRpcTestHandlers<typeof gitRpcContract>,
     experimental_rpcContract: gitRpcContract,
     pluginId: "bb--git",
-    sdk: SDK as never,
-    threads: serverThread(workEnvironmentIds),
+
+    appContext: threadContext(serverThread(workEnvironmentIds)),
     environments: worktrees(),
   };
 }
@@ -257,20 +267,28 @@ async function settle(): Promise<void> {
 
 describe("a thread that runs in no environment", () => {
   it("shows the diff of its first worktree, and of the one picked in the tab's own selector", async () => {
-    const rendered = renderServerThreadTab(["env-new", "env-old"]);
+    const Tab = createDiffTab(({ input }) => (
+      <span>Actions for {input.environmentId}</span>
+    ));
+    const rendered = renderSlot(
+      { component: Tab },
+      { threadId: "thr-1", environment: null },
+      serverThreadOptions(["env-new", "env-old"]),
+    );
+    expect(await screen.findByText("Actions for env-new")).toBeTruthy();
     await waitFor(() => expect(filesReadFor(rendered, "env-new")).toBe(true));
     expect(filesReadFor(rendered, "env-old")).toBe(false);
     const selector = screen.getByRole("button", { name: "Worktree" });
-    expect(selector.textContent).toBe("app/bb/new");
+    expect(selector.textContent).toBe("bb/new");
 
     fireEvent.keyDown(selector, { key: "Enter" });
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "app/bb/old" }),
-    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "bb/old" }));
 
     await waitFor(() => expect(filesReadFor(rendered, "env-old")).toBe(true));
+    expect(await screen.findByText("Actions for env-old")).toBeTruthy();
+    expect(screen.queryByText("Actions for env-new")).toBeNull();
     expect(screen.getByRole("button", { name: "Worktree" }).textContent).toBe(
-      "app/bb/old",
+      "bb/old",
     );
   });
 
@@ -338,6 +356,51 @@ describe("a thread that runs in no environment", () => {
 });
 
 describe("DiffTab", () => {
+  const viewport = () => {
+    const toggle = screen.getByRole("button", { name: "Collapse a.ts" });
+    const element = toggle.closest(".overflow-y-auto");
+    if (!element) throw new Error("Missing diff scroll container");
+    return element;
+  };
+
+  it("starts at the first file when switching from all to uncommitted changes", async () => {
+    renderTab({
+      status: statusRows({
+        outcome: "available",
+        workspace: makeWorkspaceStatus({
+          workingTree: makeWorkspaceWorkingTree({
+            fileCount: 1,
+            hasUncommittedChanges: true,
+            state: "dirty_uncommitted",
+          }),
+        }),
+      }),
+      files: ({ target }) => ({
+        outcome: "available",
+        files: (target.type === "all" ? ["a.ts", "b.ts"] : ["a.ts"]).map(
+          (path) => makeDiffFileEntry({ path, loadMode: "on_demand" }),
+        ),
+        truncated: false,
+        shortstat: "",
+        mergeBaseRef: null,
+        initialPatches: [],
+        repos: [],
+      }),
+    });
+    const committed = await screen.findByRole("button", {
+      name: "Collapse b.ts",
+    });
+    viewport().scrollTop = 400;
+    fireEvent.keyDown(screen.getByRole("button", { name: "All changes" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Uncommitted changes" }),
+    );
+    await waitFor(() => expect(committed.isConnected).toBe(false));
+    expect(viewport().scrollTop).toBe(0);
+  });
+
   it("shows the status failure and retries the status read", async () => {
     const rendered = renderTab(
       {
@@ -462,6 +525,101 @@ describe("DiffTab", () => {
       expect(previewCalls(rendered)).toHaveLength(1);
     });
 
+    it.each(["modified", "viewed", "deleted", "cancelled"] as const)(
+      "handles a %s jump outside the saved extension filter",
+      async (kind) => {
+        const environmentId = `env-filtered-jump-${kind}`;
+        const file = (path: string, deleted = false) =>
+          makeDiffFileEntry({
+            path,
+            changeKind: deleted ? "deleted" : "modified",
+            loadMode: "on_demand",
+          });
+        const target = file("README.md", kind === "deleted");
+        const done = file("done.ts");
+        const files = [
+          file("a.ts"),
+          target,
+          file("style.css"),
+          done,
+          file("old.ts", true),
+        ];
+        const rpc = {
+          files: () => ({ ...filesWithA(), files }),
+          viewed: () => ({
+            files: (kind === "viewed" ? [done, target] : [done]).map(
+              ({ path, revision }) => ({ path, revision }),
+            ),
+          }),
+        };
+        const toggleFilter = async (name: RegExp) => {
+          fireEvent.keyDown(
+            screen.getByRole("button", { name: "Filter files" }),
+            { key: "Enter" },
+          );
+          const item = await screen.findByRole("menuitemcheckbox", { name });
+          fireEvent.click(item);
+          fireEvent.keyDown(item, { key: "Escape" });
+          await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        };
+        const waitForViewed = () =>
+          waitFor(() => {
+            expect(
+              screen
+                .getByRole("checkbox", { name: "Viewed a.ts" })
+                .hasAttribute("disabled"),
+            ).toBe(false);
+          });
+        const first = renderTab(rpc, { environmentId });
+        await waitForViewed();
+        await toggleFilter(/\.ts/);
+        await toggleFilter(/Viewed files/);
+        await toggleFilter(/Deleted files/);
+        expect(screen.queryByText(/README\.md/)).toBeNull();
+        first.unmount();
+
+        const delayed = createDeferredPromise<void>();
+        const jump = renderTab(
+          {
+            ...rpc,
+            viewed: async () => {
+              await delayed.promise;
+              return rpc.viewed();
+            },
+          },
+          {
+            environmentId,
+            experimental_fixedTabTarget: {
+              tabId: "diff",
+              target: { kind: "file", path: target.path },
+            },
+          },
+        );
+        await screen.findByRole("checkbox", { name: "Viewed a.ts" });
+        expect(viewport().scrollTop).toBe(0);
+        if (kind === "cancelled") {
+          fireEvent.wheel(viewport());
+          viewport().scrollTop = 15;
+        }
+        delayed.resolve();
+        await waitForViewed();
+        expect(viewport().scrollTop).toBe(kind === "cancelled" ? 15 : 40);
+        expect(screen.getByText(/README\.md/)).toBeTruthy();
+        expect(screen.getByText(/a\.ts/)).toBeTruthy();
+        expect(screen.queryByText(/style\.css/)).toBeNull();
+        expect(Boolean(screen.queryByText(/done\.ts/))).toBe(kind === "viewed");
+        expect(Boolean(screen.queryByText(/old\.ts/))).toBe(kind === "deleted");
+        expect(previewCalls(jump)).toEqual([]);
+        await toggleFilter(/\.css/);
+        jump.unmount();
+
+        renderTab(rpc, { environmentId });
+        await waitForViewed();
+        expect(screen.getByText(/style\.css/)).toBeTruthy();
+        expect(screen.queryByText(/README\.md|done\.ts|old\.ts/)).toBeNull();
+      },
+    );
+
     it("stays on the diff when the requested file has changes", async () => {
       const rendered = renderTab(
         { files: filesWithA },
@@ -528,14 +686,7 @@ describe("DiffTab", () => {
         },
         {
           environmentId: "env-sub",
-          sdk: {
-            environments: {
-              get: async () => ({
-                path: "/work/app/frontend",
-                hostId: "host-1",
-              }),
-            },
-          },
+          details: { path: "/work/app/frontend", hostId: "host-1" },
           experimental_copyToClipboard: async ({ text }) => {
             copiedPaths.push(text);
             return true;

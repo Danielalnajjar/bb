@@ -2096,6 +2096,22 @@ export interface ExperimentalThreadInfoProps {
   environment: ExperimentalThreadEnvironment | null;
 }
 
+/** One of bb's own rows {@link ExperimentalThreadInfoEnvironmentRowsProps.omitRows} can leave out. */
+export type ExperimentalThreadInfoEnvironmentRowId = "environment" | "machine";
+
+/** Props of {@link PluginSdkApp.experimental_ThreadInfoEnvironmentRows}. */
+export interface ExperimentalThreadInfoEnvironmentRowsProps extends ExperimentalThreadInfoProps {
+  /**
+   * bb's own rows to leave out, for a caller that already shows what they
+   * say above the rows: `"environment"` (the environment's kind and name) and
+   * `"machine"` (its machine and whether it is connected). The Git plugin's
+   * Worktrees section leaves out the Environment row, since each worktree's
+   * heading names it, and the Machine row too when it groups worktrees under
+   * a heading per machine. Default: none.
+   */
+  omitRows?: readonly ExperimentalThreadInfoEnvironmentRowId[];
+}
+
 /**
  * A thread as {@link PluginSdkApp.experimental_useThread} reports it: the
  * fields `useSdk().threads.get` returns, without `activeBackgroundAgentCount`,
@@ -3538,6 +3554,8 @@ export interface ExperimentalComposerCommandSearch {
 export interface ExperimentalComposerPendingUpload {
   id: string;
   file: File;
+  /** Already uploaded paths picked after this file. Preview it before the first one still present. */
+  followingPaths?: readonly string[];
 }
 
 /** The draft's attachments and bb's upload pipeline for them. */
@@ -4653,6 +4671,12 @@ export interface PluginTimelineRendererRow {
   kind: string;
   /** The tool name for a `"tool"` row; null for an extension row. */
   toolName: string | null;
+  /**
+   * The call id of a `"tool"` row; null for an extension or form row. For a
+   * call to one of this plugin's agent tools it equals the `callId` the
+   * tool's `execute` received.
+   */
+  callId: string | null;
   status: PluginTimelineRowStatus;
   startedAt: number;
   completedAt: number | null;
@@ -4686,7 +4710,8 @@ export interface PluginTimelineRendererProps {
  * Render the expanded body of the timeline rows this plugin owns: its own
  * extension item kinds (`"<pluginId>/<name>"`, where `<pluginId>` is this
  * plugin), and `"tool"` for the generic tool items of the providers this
- * plugin registered. Core kinds (message, command, fileChange, fileRead,
+ * plugin registered. A `"tool"` registration with `ownsTool` renders the
+ * rows of this plugin's own agent tools instead, in any provider's thread. Core kinds (message, command, fileChange, fileRead,
  * search, delegation, planSteps, …) always use the core renderers and are
  * customized through the bridge's presentation alone.
  *
@@ -4702,6 +4727,17 @@ export interface PluginTimelineRendererRegistration {
    * `"tool"` for the generic tool items of this plugin's providers.
    */
   kind: string;
+  /**
+   * Only with `kind: "tool"`. Makes this registration render the rows of
+   * the agent tools this plugin registered (`bb.agents.registerTool` or a
+   * tool source) in any provider's thread, rather than the tool rows of this
+   * plugin's providers. bb asks it with the tool's own name for each tool row
+   * that came from bb's tools, with the `"bb:"` server prefix some bridges
+   * add removed. Answer true only for this plugin's own tools: when two
+   * plugins claim a tool, the first by plugin id renders it. A claimed row
+   * takes precedence over the provider's `"tool"` renderer.
+   */
+  ownsTool?: (toolName: string) => boolean;
   component: ComponentType<PluginTimelineRendererProps>;
 }
 
@@ -7588,6 +7624,20 @@ export interface PluginSdkApp {
    * Experimental: see docs/api_to_audit.md.
    */
   experimental_ThreadInfo: ComponentType<ExperimentalThreadTabProps>;
+  /**
+   * The environment part of the Info tab's details block: every
+   * `experimental_threadInfoRow` in the environment, pull request and git
+   * groups of {@link PluginSdkApp.experimental_THREAD_INFO_ROW_GROUPS}, bb's
+   * Environment, Machine and Directory rows included, mounted for
+   * `environment`. bb's Info tab draws a thread's own environment with it.
+   * Render it with another environment the thread works in to show that
+   * environment exactly as a thread running in it would, as the Git plugin's
+   * Worktrees section does for each worktree a thread without an environment
+   * made, with `omitRows` for what its own headings already say. It draws
+   * the rows alone: put it in a column, as the details block does.
+   * Experimental: see docs/api_to_audit.md.
+   */
+  experimental_ThreadInfoEnvironmentRows: ComponentType<ExperimentalThreadInfoEnvironmentRowsProps>;
   /**
    * bb's collapsible card for the stack above a thread's composer (see
    * {@link ExperimentalCollapsibleStackCardProps}). Render it from a

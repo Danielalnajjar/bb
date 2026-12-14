@@ -1,9 +1,14 @@
+import { testFactory } from "@get-bb/plugin-sdk/next";
 import { serve } from "@hono/node-server";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makePluginAgentConfigurationContext,
+} from "@get-bb/plugin-sdk/testing";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import plugin, { EXPERIMENT_KEY } from "./server.js";
+import entry, { EXPERIMENT_KEY } from "./server.js";
+const plugin = testFactory(entry);
 import { mentionId } from "./skill-tools.js";
 import { createFakeServer } from "./testing/fake-server.js";
 import type { FakeServer } from "./testing/fake-server.js";
@@ -41,10 +46,11 @@ async function load(mode: "modern" | "legacy" = "modern") {
     pluginId: "bb--mcp-gateway",
     loopbackBaseUrl: "http://127.0.0.1:4000",
     experiments: [EXPERIMENT_KEY],
+    agentSkillIds: ["mcp-gateway"],
   });
   cleanups.push(() => host.harness.lifecycle.dispose());
   host.harness.sdk.stub("projects.list", () => []);
-  plugin(host.bb);
+  await plugin(host.bb);
   await host.harness.behavior.runCli(["add", url, "--name", "Docs"]);
   const tool = (name: string, input: unknown, threadId = THREAD.threadId) =>
     host.harness.behavior.callAgentTool(name, input, {
@@ -181,16 +187,28 @@ describe("connection skills for agents", () => {
     await expect(rpc("skills.list", { connection: "docs" })).rejects.toThrow();
   });
 
-  it("names a connection's skills in the thread instructions once bb has seen them", async () => {
+  it("keeps the thread instructions the same once bb has seen a connection's skills", async () => {
     const { host } = await load();
-    const instructions = (): string =>
-      host.harness.registrations.instructionProvider?.(THREAD) ?? "";
-    expect(instructions()).not.toContain("skills");
-    await expect
-      .poll(instructions)
-      .toContain(
-        "Their skills (load one with bb_mcp_load_skill before its kind of task): docs/refunds, docs/git-workflow.",
-      );
+    const context = makePluginAgentConfigurationContext({
+      thread: { id: THREAD.threadId },
+      project: { id: THREAD.projectId },
+    });
+    const instructions = async (): Promise<string> =>
+      (await host.harness.behavior.resolveAgentConfiguration(context))
+        .instructions ?? "";
+    const first = await instructions();
+    expect(first).toContain(
+      "Some serve skills: bb_mcp_list_skills lists them; load one with bb_mcp_load_skill before its kind of task.",
+    );
+    expect(
+      await host.harness.behavior.callRpc("skills.list", {
+        connection: "docs",
+      }),
+    ).toMatchObject({
+      skills: [{ name: "refunds" }, { name: "git-workflow" }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await instructions()).toBe(first);
   });
 
   it("lets the person attach a skill with $", async () => {

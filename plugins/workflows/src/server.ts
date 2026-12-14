@@ -1,8 +1,10 @@
-import type { BbPluginApi, PluginAgentToolResult } from "@get-bb/plugin-sdk";
+import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
+import type { PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { registerWorkflowCli } from "./cli.js";
 import { migrations } from "./data.js";
 import { toJsonValue } from "./json-value.js";
+import { followRetryDecisions } from "./retry-handoff.js";
 import { createWorkflowService } from "./service.js";
 import {
   DEFAULT_WORKFLOW_SETTINGS,
@@ -77,7 +79,10 @@ function errorResult(error: string): PluginAgentToolResult {
   return { content: [{ type: "text", text: error }], isError: true };
 }
 
-export default async function plugin(bb: BbPluginApi) {
+const inject = ["providers", "legacy"] as const;
+export default definePlugin({ inject, apply: plugin });
+async function plugin(ctx: Context<typeof inject>) {
+  const { legacy: bb, providers, pluginId } = ctx;
   const settings = registerWorkflowSettings(bb);
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -89,7 +94,16 @@ export default async function plugin(bb: BbPluginApi) {
       `Workflow settings are invalid; defaults are active until the settings are corrected: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const service = createWorkflowService(bb, db, initialSettings);
+  const service = createWorkflowService(
+    {
+      legacy: bb,
+      providers,
+      pluginId,
+      readDecision: followRetryDecisions(ctx),
+    },
+    db,
+    initialSettings,
+  );
   settings.onChange(
     (next) => service.updateSettings(next),
     (error) =>
@@ -97,7 +111,7 @@ export default async function plugin(bb: BbPluginApi) {
         `Workflow settings are invalid; the last valid values remain active: ${error.message}`,
       ),
   );
-  registerWorkflowCli(bb, service);
+  registerWorkflowCli(bb, providers, service);
 
   function workflowForThread(threadId: string, runId: string | null) {
     const run =
@@ -144,7 +158,7 @@ export default async function plugin(bb: BbPluginApi) {
     parameters: runInputSchema,
     async execute(input, ctx) {
       try {
-        const prepared = await prepareWorkflowSource(bb, ctx, input);
+        const prepared = await prepareWorkflowSource(bb, providers, ctx, input);
         const run = await service.start({
           projectId: ctx.projectId,
           originThreadId: ctx.threadId,
@@ -214,7 +228,7 @@ export default async function plugin(bb: BbPluginApi) {
           : { instructions: worker.instructions }),
       };
     }
-    if (context.origin.pluginId === bb.pluginId) {
+    if (context.origin.pluginId === pluginId) {
       return {
         tools: ["bb_workflow_result"],
         skills: [],
@@ -240,7 +254,7 @@ export default async function plugin(bb: BbPluginApi) {
         service.onThreadFailed(threadId, event.error);
         return;
       case "cancelled":
-        if (event.entry.originPluginId === bb.pluginId) {
+        if (event.entry.originPluginId === pluginId) {
           service.onWorkerMessageCancelled(threadId);
         }
         return;

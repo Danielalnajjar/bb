@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -100,7 +101,9 @@ import { useComposerTextEffects } from "@/lib/composer-text-effects";
 import { useLatestRef } from "@bb/shared-ui/hooks/use-latest-ref";
 import {
   getPromptDraftAccessor,
+  insertDraftAttachment,
   sendPromptDraft,
+  type PromptDraftController,
 } from "@/hooks/usePromptDraftStorage";
 import { appToast } from "@/components/ui/app-toast";
 import { useThreadCreationOptions } from "@/hooks/useThreadCreationOptions";
@@ -147,7 +150,6 @@ import {
 import {
   emptyPromptDraftState,
   promptDraftToInput,
-  type PromptDraftAttachment,
   type PromptDraftState,
 } from "@bb/client-core";
 import {
@@ -220,6 +222,7 @@ interface ThreadDetailPromptAreaProps {
   providerCommands: readonly ProviderCommand[] | null;
   sessionOptions: readonly ThreadTimelineSessionOption[] | null;
   modelFallback: ThreadTimelineModelFallback | null;
+  failedTurnNotice: ReactNode;
   activeWorkflows: TimelineWorkflowWorkRow[];
   activeBackgroundCommands: TimelineWorkflowWorkRow[];
   childThreadsSection: ThreadPromptChildThreadsSection | null;
@@ -509,6 +512,7 @@ export function ThreadDetailPromptArea({
   providerCommands,
   sessionOptions,
   modelFallback,
+  failedTurnNotice,
   activeWorkflows,
   activeBackgroundCommands,
   childThreadsSection,
@@ -634,17 +638,12 @@ export function ThreadDetailPromptArea({
     sentMessageEdit?.draft ?? null,
   );
   const updateSentMessageEditDraft = sentMessageEdit?.updateDraft;
-  const addSentMessageEditAttachment = useCallback(
-    (attachment: PromptDraftAttachment) => {
+  const addSentMessageEditAttachment = useCallback<
+    PromptDraftController["addAttachment"]
+  >(
+    (attachment, followingPaths) => {
       updateSentMessageEditDraft?.((current) =>
-        current.attachments.some(
-          (existing) => existing.path === attachment.path,
-        )
-          ? current
-          : {
-              ...current,
-              attachments: [...current.attachments, attachment],
-            },
+        insertDraftAttachment(current, attachment, followingPaths),
       );
     },
     [updateSentMessageEditDraft],
@@ -662,8 +661,7 @@ export function ThreadDetailPromptArea({
     inlinePendingUploads,
   } = useComposerAttachmentUploads({
     projectId,
-    draftStorageKey: promptDraft.storageKey,
-    addDraftAttachment: promptDraft.addAttachment,
+    promptDraft,
     inlineEditSessionId: inlineDraftSession?.editSessionId ?? null,
     inlineSessionRef: inlineDraftSessionRef,
   });
@@ -674,9 +672,9 @@ export function ThreadDetailPromptArea({
     pendingUploads: sentMessagePendingUploads,
   } = useDraftAttachmentUploads({
     projectId,
-    target: sentMessageEdit
+    draft: sentMessageEdit
       ? {
-          key: sentMessageEdit.operationId,
+          storageKey: sentMessageEdit.operationId,
           addAttachment: addSentMessageEditAttachment,
         }
       : null,
@@ -2472,6 +2470,7 @@ export function ThreadDetailPromptArea({
     <FollowUpPromptBox
       id={composerId}
       attachments={bottomAttachmentsConfig}
+      leadingBanner={pendingInteractionNode ? null : failedTurnNotice}
       stack={pendingInteractionNode ? pendingInteractionStack : promptStack}
       pendingInteraction={pendingInteractionNode}
       activePromptMode={isHandoffSelection ? null : activePromptMode}

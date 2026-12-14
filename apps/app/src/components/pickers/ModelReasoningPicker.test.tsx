@@ -888,6 +888,49 @@ describe("ModelReasoningPicker", () => {
     expect(onSelectedProviderChange).toHaveBeenCalledWith("acp-grok");
   });
 
+  it.each([false, true])(
+    "returns to the filtered models without changing effort (compact=%s)",
+    async (compact) => {
+      const { onReasoningChange } = renderPicker({
+        compact,
+        modelOptions: manyCodexModels,
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Provider, model and reasoning" }),
+      );
+      fireEvent.change(await screen.findByPlaceholderText("Search models"), {
+        target: { value: "5.5" },
+      });
+      const row = screen.getByRole("button", { name: "Reasoning Medium" });
+      fireEvent.click(row);
+      expect(document.activeElement).toBe(
+        screen.getByRole("radio", { name: "Medium" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Back to models" }));
+      expect(document.activeElement).toBe(row);
+      expect(screen.getByPlaceholderText("Search models")).toHaveProperty(
+        "value",
+        "5.5",
+      );
+      expect(onReasoningChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opens with Right and backs out with Escape without closing the picker", () => {
+    const { onReasoningChange } = renderPicker();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Provider, model and reasoning" }),
+    );
+    const row = screen.getByRole("button", { name: "Reasoning Medium" });
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Medium" }), {
+      key: "Escape",
+    });
+    expect(screen.queryByRole("radio", { name: "Medium" })).toBeNull();
+    expect(document.activeElement).toBe(row);
+    expect(onReasoningChange).not.toHaveBeenCalled();
+  });
+
   it("stays open while changing both the model and reasoning effort", () => {
     const { onModelChange, onReasoningChange } = renderPicker({
       modelOptions: [...codexModels, { value: "gpt-5.2", label: "GPT-5.2" }],
@@ -901,7 +944,8 @@ describe("ModelReasoningPicker", () => {
     expect(onModelChange).toHaveBeenCalledWith("gpt-5.2");
     expect(screen.getByRole("dialog")).not.toBeNull();
 
-    fireEvent.click(screen.getByText("High"));
+    fireEvent.click(screen.getByRole("button", { name: "Reasoning Medium" }));
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
 
     expect(onReasoningChange).toHaveBeenCalledWith("high");
     expect(screen.getByRole("dialog")).not.toBeNull();
@@ -1280,6 +1324,64 @@ describe("ModelReasoningPicker", () => {
     fireEvent.click(apiQualifier);
 
     expect(onModelChange).toHaveBeenCalledWith(apiModel);
+  });
+
+  it("keeps provider names visible when searching duplicate harness models by route", async () => {
+    const label = "Claude Opus 5.5";
+    const anthropic = {
+      value: "anthropic/claude-opus-5-5",
+      label,
+      routeProviderId: "anthropic",
+      routeProviderLabel: "Anthropic",
+    };
+    const zen = {
+      value: "opencode/claude-opus-5-5",
+      label,
+      routeProviderId: "opencode",
+      routeProviderLabel: "OpenCode Zen",
+    };
+    const { onModelChange } = renderPicker({
+      pickerProviderOptions: [{ value: "bb-harness", label: "bb harness" }],
+      selectedProviderId: "bb-harness",
+      modelOptions: [anthropic],
+      moreModelOptions: [zen],
+      compact: true,
+    });
+    const trigger = screen.getByRole("button", {
+      name: "Provider, model and reasoning",
+    });
+    expect(trigger.textContent).not.toContain("Anthropic");
+    expect(
+      screen.getByTitle(
+        "bb harness: Claude Opus 5.5 · Anthropic · Medium reasoning",
+      ),
+    ).not.toBeNull();
+    fireEvent.click(trigger);
+    const search = await screen.findByPlaceholderText("Search models");
+    fireEvent.change(search, { target: { value: "opus" } });
+    expect(screen.getByText("Anthropic")).not.toBeNull();
+    expect(screen.getByText("OpenCode Zen")).not.toBeNull();
+    fireEvent.change(search, { target: { value: "opus zen" } });
+    expect(screen.queryByText("Anthropic")).toBeNull();
+    fireEvent.click(screen.getByText("OpenCode Zen"));
+    expect(onModelChange).toHaveBeenCalledWith(zen.value);
+  });
+
+  it("omits redundant route names when the catalog has only one route", () => {
+    renderPicker({
+      modelOptions: [
+        {
+          value: "anthropic/opus",
+          label: "Opus",
+          routeProviderId: "anthropic",
+          routeProviderLabel: "Anthropic",
+        },
+      ],
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Provider, model and reasoning" }),
+    );
+    expect(screen.queryByText(/anthropic/i)).toBeNull();
   });
 
   it("ranks primary and selected-only model matches together", () => {

@@ -55,6 +55,21 @@ export const CLIENT_NOTIFICATION_DISMISS_CHANNEL = "notification-dismiss";
 export const clientNotificationDismissalSchema = z
   .object({ threadId: z.string().min(1) })
   .strict();
+import { defineService } from "@get-bb/plugin-sdk/next";
+export const notifications = defineService(
+  "push-notifications:delivery",
+  {},
+  {
+    events: {
+      received: clientNotificationSchema,
+      dismissed: clientNotificationDismissalSchema,
+    },
+    channels: {
+      received: CLIENT_NOTIFICATION_CHANNEL,
+      dismissed: CLIENT_NOTIFICATION_DISMISS_CHANNEL,
+    },
+  },
+);
 export type ClientNotificationDismissal = z.infer<
   typeof clientNotificationDismissalSchema
 >;

@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { pushNotificationsRpcContract } from "./contract.js";
 import type { ThreadNotificationInputs } from "./preferences.js";
 
-const app = await loadPluginApp(() => import("./app.js"));
+const app = await loadPluginApp(() => import("./app.js"), {
+  pluginId: "push-notifications",
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -175,7 +177,7 @@ function Probe({
 }) {
   const data = notificationsThreadAction.useData!({
     threadIds,
-    experimental_threads: [],
+    threads: [],
   });
   const sdk = useSdk();
   const navigate = useBbNavigate();
@@ -189,7 +191,7 @@ function Probe({
           ...experimental_makeActionContext({ sdk, navigate, panel }),
         }),
       (threads) =>
-        notificationsThreadAction.experimental_bulkItem?.({
+        notificationsThreadAction.bulkItem?.({
           threads,
           data,
           ...experimental_makeActionContext({ sdk, navigate, panel }),

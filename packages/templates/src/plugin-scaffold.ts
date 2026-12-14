@@ -21,6 +21,7 @@ import {
 } from "./generated/plugin-starter-files.generated.js";
 
 interface ScaffoldPluginArgs {
+  next?: boolean;
   targetDir: string;
   packageName: string;
   bbVersion: string;
@@ -98,7 +99,7 @@ export async function migratePluginToPackageLayout(
   const { rootDir, sdkVersion, sdkInDependencies, dryRun = false } = args;
   const manifestPlan = await planManifest(rootDir, sdkVersion, {
     sdkInDependencies,
-    raiseFloor: true,
+    minimumSdk: sdkVersion,
     shimmedTypePins: "none",
   });
   const typesPlan = await planVendoredDeletions(rootDir);
@@ -249,6 +250,7 @@ async function assertInsidePlugin(
 }
 
 interface SetPluginSdkPinArgs {
+  minimumSdk?: string;
   rootDir: string;
   sdkVersion: string;
   sdkInDependencies: boolean;
@@ -263,6 +265,7 @@ export interface ShimmedTypePinChange {
 }
 
 interface PluginSdkPinChange {
+  enginesFloor: ManifestPlan["enginesFloor"];
   pin: { from: string | null; to: string } | null;
   sdkField: PluginSdkField;
   sdkRelocation: PluginSdkRelocation;
@@ -275,7 +278,7 @@ export async function setPluginSdkPin(
   const { rootDir, sdkVersion, sdkInDependencies, dryRun = false } = args;
   const plan = await planManifest(rootDir, sdkVersion, {
     sdkInDependencies,
-    raiseFloor: false,
+    minimumSdk: args.minimumSdk,
     shimmedTypePins: "declared",
   });
   if (plan.text === null) return null;
@@ -287,6 +290,7 @@ export async function setPluginSdkPin(
     sdkField: plan.sdkField,
     sdkRelocation: plan.sdkRelocation,
     shimmedTypePins: plan.shimmedTypePins,
+    enginesFloor: plan.enginesFloor,
   };
 }
 
@@ -306,7 +310,7 @@ async function planManifest(
   sdkVersion: string,
   options: {
     sdkInDependencies: boolean;
-    raiseFloor: boolean;
+    minimumSdk: string | undefined;
     shimmedTypePins: ShimmedTypePinPolicy;
   },
 ): Promise<ManifestPlan> {
@@ -380,13 +384,13 @@ async function planManifest(
   );
 
   let enginesFloor: ManifestPlan["enginesFloor"] = null;
-  if (options.raiseFloor) {
+  if (options.minimumSdk) {
     const engines = asRecord(manifest.engines);
     const current = engines.bbPluginSdk;
     const from = typeof current === "string" ? current : null;
-    if (isFloorBelow(from, sdkVersion)) {
-      enginesFloor = { from, to: `>=${sdkVersion}` };
-      manifest.engines = { ...engines, bbPluginSdk: `>=${sdkVersion}` };
+    if (isFloorBelow(from, options.minimumSdk)) {
+      enginesFloor = { from, to: `>=${options.minimumSdk}` };
+      manifest.engines = { ...engines, bbPluginSdk: enginesFloor.to };
     }
   }
 
@@ -500,14 +504,22 @@ function insertDependency(
   return next;
 }
 
-function isFloorBelow(range: string | null, version: string): boolean {
-  if (range === null || range.trim().length === 0) return true;
+function compareSdkFloor(range: string, version: string) {
   try {
     const floor = minVersion(range);
-    return floor !== null && semverCompare(floor, version) < 0;
+    return floor === null ? undefined : semverCompare(floor, version);
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function pluginSdkFloorAtLeast(range: string, version: string): boolean {
+  return (compareSdkFloor(range, version) ?? -1) >= 0;
+}
+
+function isFloorBelow(range: string | null, version: string): boolean {
+  if (!range?.trim()) return true;
+  return (compareSdkFloor(range, version) ?? 0) < 0;
 }
 
 interface TsconfigPlan {
@@ -775,21 +787,73 @@ function componentsJsonSource(bbVersion: string): string {
   )}\n`;
 }
 
-function serverEntrySource(packageName: string): string {
+function todoContractSource(id: string) {
+  return `import { defineService, remote, state } from "@get-bb/plugin-sdk/next";
+import * as v from "valibot";
+
+const todoSchema = v.object({
+  id: v.string(),
+  title: v.string(),
+  done: v.boolean(),
+  createdAt: v.string(),
+});
+export type Todo = v.InferOutput<typeof todoSchema>;
+
+export const todoService = defineService("${id}:todos", {
+  list: state({
+    method: "todos_list",
+    input: v.null(),
+    output: v.object({ todos: v.array(todoSchema) }),
+  }),
+  add: remote({
+    method: "todos_add",
+    input: v.object({ title: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(200)) }),
+    output: todoSchema,
+  }),
+  setDone: remote({
+    method: "todos_set_done",
+    input: v.object({ id: v.string(), done: v.boolean() }),
+    output: todoSchema,
+  }),
+  remove: remote({
+    method: "todos_remove",
+    input: v.object({ id: v.string() }),
+    output: v.object({ removed: v.boolean() }),
+  }),
+});
+`;
+}
+
+function serverEntrySource(packageName: string, next: boolean): string {
+  const api = next ? "ctx" : "bb";
   const id = derivePluginId(packageName);
   const name = pluginNameOf(packageName);
   return `// ${packageName} — a BB plugin backend entry.
 //
-// The default export is a factory that receives the plugin API. BB supplies
-// the tiny defineRpcContract runtime helper; the API type remains type-only.
+${
+  next
+    ? "// This server publishes the service shared with the app in todos.ts."
+    : `// The default export is a factory that receives the plugin API. BB supplies
+// the tiny defineRpcContract runtime helper; the API type remains type-only.`
+}
 //
-// The example is a todo list. One store in bb.storage.kv serves three
+// The example is a todo list. One store in ${api}.storage.kv serves three
 // surfaces: the Example todos page (app.tsx, over RPC), the \`bb ${id}\` CLI
 // command (below), and the skill in skills/example-todos/SKILL.md that tells
-// agents how to use that command. A write from any surface publishes a realtime signal so
+// agents how to use that command. A write from any surface ${next ? "updates the observable list so" : "publishes a realtime signal so"}
 // every open page refetches.
 import { randomUUID } from "node:crypto";
-import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+${
+  next
+    ? `import { definePlugin, observable, type Context } from "@get-bb/plugin-sdk/next";
+import { todoService, type Todo } from "./todos";
+
+const inject = ["cli", "logger", "settings", "storage"] as const;
+export default definePlugin({ inject, apply });
+
+async function apply(ctx: Context<typeof inject>) {
+  ctx.logger.info("loaded");`
+    : `import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const todoSchema = z.object({
@@ -825,12 +889,13 @@ export const rpcContract = defineRpcContract({
 const TODOS_CHANGED = "todos-changed";
 
 export default async function plugin(bb: BbPluginApi) {
-  bb.log.info("loaded");
+  bb.log.info("loaded");`
+}
 
   // Declarative settings — rendered in BB's settings UI and editable with
   // \`bb plugin config ${id}\`. Add \`secret: true\` for values like API keys.
   // Settings are read once per load: reload the plugin after changing one.
-  const settings = bb.settings.define({
+  const settings = ${api}.settings.define({
     showDone: {
       type: "boolean",
       label: "Show completed todos",
@@ -840,14 +905,18 @@ export default async function plugin(bb: BbPluginApi) {
   const { showDone } = await settings.get();
 
   // Namespaced key-value storage in bb.db (JSON values, up to 256KB each).
-  // For bigger or relational data use bb.storage.database().
+  // For bigger or relational data use ${api}.storage.database().
   async function readTodos(): Promise<Todo[]> {
-    return (await bb.storage.kv.get<Todo[]>("todos")) ?? [];
+    return (await ${api}.storage.kv.get<Todo[]>("todos")) ?? [];
   }
   async function writeTodos(todos: Todo[]): Promise<void> {
-    await bb.storage.kv.set("todos", todos);
-    // Ephemeral broadcast to every connected client; nothing is persisted.
-    bb.realtime.publish(TODOS_CHANGED, { count: todos.length });
+    await ${api}.storage.kv.set("todos", todos);
+    ${
+      next
+        ? "items.set({ todos: showDone ? todos : todos.filter(todo => !todo.done) });"
+        : `// Ephemeral broadcast to every connected client; nothing is persisted.
+    bb.realtime.publish(TODOS_CHANGED, { count: todos.length });`
+    }
   }
 
   async function listTodos(): Promise<Todo[]> {
@@ -880,15 +949,15 @@ export default async function plugin(bb: BbPluginApi) {
     return true;
   }
 
-  bb.rpc.register(rpcContract, {
-    todos_list: async () => ({ todos: await listTodos() }),
-    todos_add: ({ title }) => addTodo(title),
-    todos_set_done: async ({ id, done }) => {
+  ${next ? "const items = observable({ todos: await listTodos() });\n  ctx.provide(todoService, {" : "bb.rpc.register(rpcContract, {"}
+    ${next ? "list: items," : "todos_list: async () => ({ todos: await listTodos() }),"}
+    ${next ? "add" : "todos_add"}: ({ title }) => addTodo(title),
+    ${next ? "setDone" : "todos_set_done"}: async ({ id, done }) => {
       const todo = await setTodoDone(id, done);
       if (todo === null) throw new Error(\`No todo with id \${id}\`);
       return todo;
     },
-    todos_remove: async ({ id }) => ({ removed: await removeTodo(id) }),
+    ${next ? "remove" : "todos_remove"}: async ({ id }) => ({ removed: await removeTodo(id) }),
   });
 
   // The \`bb ${id}\` command: what agents (and you) use from a shell. Parsing
@@ -905,7 +974,7 @@ export default async function plugin(bb: BbPluginApi) {
   function formatTodo(todo: Todo): string {
     return \`[\${todo.done ? "x" : " "}] \${todo.id}  \${todo.title}\`;
   }
-  bb.cli.register({
+  ${api}.cli.register({
     name: "${id}",
     summary: "Manage the ${name} plugin's example todo list",
     commands: [
@@ -980,11 +1049,26 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Cleanup on reload/disable/shutdown; hooks run LIFO. The sanctioned place
   // to clear timers and close connections.
-  bb.onDispose(() => {
+  ${
+    next
+      ? `ctx.effect(() => () => {
+    ctx.logger.info("disposed");
+  });`
+      : `bb.onDispose(() => {
     bb.log.info("disposed");
-  });
+  });`
+  }
 
-  // Long-lived background work: starts after load, gets an AbortSignal on
+  ${
+    next
+      ? `// For a worker, add "background" to inject.
+  // ctx.background.service("worker", async (run) => {
+  //   while (!run.signal.aborted) {
+  //     ctx.logger.info("worker running");
+  //     await run.sleep(60_000);
+  //   }
+  // });`
+      : `// Long-lived background work: starts after load, gets an AbortSignal on
   // reload/disable/shutdown, and restarts with backoff if it crashes. Sleeps
   // must wake on abort — a plain setTimeout sleeps through the stop window
   // and the plugin reports "degraded (service did not stop)" on reload.
@@ -1001,12 +1085,13 @@ export default async function plugin(bb: BbPluginApi) {
   //       });
   //     }
   //   },
-  // });
+  // });`
+  }
 }
 `;
 }
 
-function appEntrySource(packageName: string): string {
+function appEntrySource(packageName: string, next: boolean): string {
   const id = derivePluginId(packageName);
   return `// ${packageName} — a BB plugin frontend entry.
 //
@@ -1019,17 +1104,42 @@ function appEntrySource(packageName: string): string {
 // \`npx shadcn add @bb/<name>\` (see components.json) — dropdowns, tables,
 // the full shadcn set, version-matched to this BB install. Run
 // \`npm install\` once before \`bb plugin build\`.
-import { useCallback, useEffect, useState } from "react";
+import { ${next ? "" : "useCallback, useEffect, "}useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { rpcContract, Todo } from "./server";
+${
+  next
+    ? `import { definePlugin, type AppOutlet } from "@get-bb/plugin-sdk/next";
+import { defineSlot, navigation } from "@get-bb/plugin-sdk/next/app";
+import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
+import { todoService, type Todo } from "./todos";`
+    : `import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import type { rpcContract, Todo } from "./server";`
+}
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-/** The todo list, kept current by the server's "todos-changed" signal. */
+${
+  next
+    ? `const useBB = createContextHook<typeof app>();
+
+function useTodos() {
+  const { todos } = useBB();
+  const list = useObserve(todos.list());
+  const [failure, setFailure] = useState<string | null>(null);
+  const report = (cause: unknown) => setFailure(cause instanceof Error ? cause.message : String(cause));
+  return {
+    rpc: todos,
+    todos: list.status === "ready" ? list.data.todos : null,
+    error: list.status === "error" ? list.error.message : failure,
+    report,
+    clearError: () => setFailure(null),
+  };
+}
+`
+    : `/** The todo list, kept current by the server's "todos-changed" signal. */
 function useTodos() {
   const rpc = useRpc<typeof rpcContract>();
   const [todos, setTodos] = useState<Todo[] | null>(null);
@@ -1051,7 +1161,8 @@ function useTodos() {
   useRealtime("todos-changed", refetch);
   return { rpc, todos, error, report, refetch };
 }
-
+`
+}
 function TodoRow({
   todo,
   onToggle,
@@ -1107,8 +1218,8 @@ function EmptyState({ children }: { children: ReactNode }) {
 // Tailwind classes compile against the host theme's live CSS variables —
 // derive colors from the theme tokens, never hardcoded grays. The frame
 // (scrolling page, centered column) matches BB's own nav-panel pages.
-function TodosPage() {
-  const { rpc, todos, error, report, refetch } = useTodos();
+function TodosPage(${next ? "{ Extras }: { Extras: AppOutlet<{ count: number }> }" : ""}) {
+  const { rpc, todos, error, report, ${next ? "clearError" : "refetch"} } = useTodos();
   const [title, setTitle] = useState("");
   const [pending, setPending] = useState(false);
   const add = async (event: FormEvent<HTMLFormElement>) => {
@@ -1117,9 +1228,9 @@ function TodosPage() {
     if (next === "" || pending) return;
     setPending(true);
     try {
-      await rpc.call("todos_add", { title: next });
+      await ${next ? "rpc.add({ title: next })" : 'rpc.call("todos_add", { title: next })'};
       setTitle("");
-      refetch();
+      ${next ? "clearError" : "refetch"}();
     } catch (cause) {
       report(cause);
     } finally {
@@ -1133,7 +1244,7 @@ function TodosPage() {
         <p className="text-sm text-muted-foreground">
           Agents keep this list with <code>bb ${id}</code>; the skill in{" "}
           <code>skills/example-todos</code> tells them how.
-        </p>
+        </p>${next ? "\n        {todos && <Extras input={{ count: todos.length }} />}" : ""}
         <form onSubmit={add} className="mt-4 flex items-center gap-2">
           <Input
             value={title}
@@ -1153,7 +1264,7 @@ function TodosPage() {
         )}
         <div className="mt-4">
           {todos === null ? (
-            <EmptyState>Loading todos…</EmptyState>
+            ${next ? "error ? null : " : ""}<EmptyState>Loading todos…</EmptyState>
           ) : todos.length === 0 ? (
             <EmptyState>
               Nothing to do. Add one above, or run{" "}
@@ -1166,14 +1277,22 @@ function TodosPage() {
                   key={todo.id}
                   todo={todo}
                   onToggle={(done) => {
-                    rpc
+                    ${
+                      next
+                        ? "rpc.setDone({ id: todo.id, done }).then(clearError, report);"
+                        : `rpc
                       .call("todos_set_done", { id: todo.id, done })
-                      .then(refetch, report);
+                      .then(refetch, report);`
+                    }
                   }}
                   onRemove={() => {
-                    rpc
+                    ${
+                      next
+                        ? "rpc.remove({ id: todo.id }).then(clearError, report);"
+                        : `rpc
                       .call("todos_remove", { id: todo.id })
-                      .then(refetch, report);
+                      .then(refetch, report);`
+                    }
                   }}
                 />
               ))}
@@ -1190,7 +1309,26 @@ function TodosPage() {
   );
 }
 
-// The default export must be definePluginApp(...); BB interprets it after
+${
+  next
+    ? `const extras = defineSlot<{ count: number }>("${id}:extras");
+
+const app = definePlugin({
+  runtime: "app",
+  inject: ["slots", todoService],
+  apply(ctx) {
+    const Extras = ctx.slots.declare(extras);
+    ctx.slots.register(navigation, {
+      id: "example-todos",
+      title: "Example todos",
+      icon: "ListTodo",
+      path: "example-todos",
+      component: () => <TodosPage Extras={Extras} />,
+    });
+  },
+});
+export default app;`
+    : `// The default export must be definePluginApp(...); BB interprets it after
 // loading the bundle. navPanel adds a page to the left sidebar; register
 // other UI under app.slots and composer actions, plus-menu rows, banners, or
 // rich-text rules with app.composer.customize(...) (see the bb guide's
@@ -1205,7 +1343,8 @@ export default definePluginApp((app) => {
     path: "example-todos",
     component: TodosPage,
   });
-});
+});`
+}
 `;
 }
 
@@ -1304,24 +1443,35 @@ one todo at a time with \`bb ${id} add\`, and close finished work with
 `;
 }
 
-function readmeSource(packageName: string): string {
+function readmeSource(packageName: string, next: boolean): string {
   const id = derivePluginId(packageName);
   return `# ${packageName}
 
 A BB plugin that keeps a todo list. It shows every surface a plugin can own:
 
-- \`server.ts\` — the backend: a todo store in \`bb.storage.kv\`, RPC methods
+- \`server.ts\` — the backend: a todo store in \`${next ? "ctx" : "bb"}.storage.kv\`, RPC methods
   for the page, a \`bb ${id}\` CLI command, a setting, and a realtime signal
   that keeps every open page current.
 - \`app.tsx\` — the frontend: an **Example todos** page in the left sidebar
-  (\`app.slots.navPanel\`) built from the vendored components.
+  (\`${next ? "ctx.slots.register(navigation, …)" : "app.slots.navPanel"}\`) built from the vendored components.
 - \`skills/example-todos/SKILL.md\` — a skill that tells agents how to keep the list
   with \`bb ${id}\`. BB imports it into agent threads automatically.
 - \`PLUGIN_OVERVIEW.md\` — the store listing text: a longer version of
   \`bb.description\` that the plugin detail page shows under it. See
   [Store listing](#store-listing).
 
-Try it: install the plugin, open **Example todos** in the sidebar, then run
+${
+  next
+    ? `This starter opts the server and app into Plugin SDK Next. Keep the SDK in
+production dependencies: both bundles import the /next helper. The server
+and app share the Valibot contract in \`todos.ts\`. The page uses \`useObserve\`
+to watch the list. Other Standard Schema validators work too. Run
+\`bb plugin doctor\` before building and \`bb plugin graph\` after install.
+Other app plugins can register for \`${id}:extras\` with props \`{ count: number }\`.
+
+`
+    : ""
+}Try it: install the plugin, open **Example todos** in the sidebar, then run
 \`bb ${id} add "Ship it"\` in a terminal. The page updates at once.
 
 ## UI components
@@ -1370,7 +1520,7 @@ git installs) so people installing your plugin never need npm.
   list alone, so a build-required package here rather than in
   \`devDependencies\` is what keeps your plugin installable. \`devDependencies\`
   is for types and tooling only (BB shims React, the portal primitives, and
-  \`@get-bb/plugin-sdk\` at runtime — never bundle them).
+  \`@get-bb/plugin-sdk/app\` at runtime — never bundle them).
 
 Run \`bb plugin build\` before publishing git/npm installs. It writes
 \`dist/server.js\` + \`server.meta.json\` and \`app.js\` / \`app.css\` /
@@ -1445,13 +1595,13 @@ bb plugin reload ${id}
 ## Types & API reference
 
 The plugin API ships as the npm package \`@get-bb/plugin-sdk\`, pinned to an
-exact version in \`devDependencies\` (\`${PLUGIN_SDK_VERSION}\` — the SDK of the BB
+exact version in \`${next ? "dependencies" : "devDependencies"}\` (\`${PLUGIN_SDK_VERSION}\` — the SDK of the BB
 that scaffolded this plugin). After \`npm install\`, the full surface is on disk
 at:
 
 \`\`\`
 node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk.d.ts      # backend
-node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts  # frontend
+node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts  # frontend${next ? "\nnode_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-next.d.ts # Context" : ""}
 \`\`\`
 
 Your editor and \`tsc\` resolve \`@get-bb/plugin-sdk\` there through ordinary node
@@ -1475,7 +1625,8 @@ repo and read the source: <https://github.com/get-bb/bb>.
 }
 
 export async function scaffoldPlugin(args: ScaffoldPluginArgs): Promise<void> {
-  const { targetDir, packageName, bbVersion } = args;
+  const { targetDir, packageName, bbVersion, next = false } = args;
+  const sdk = { "@get-bb/plugin-sdk": PLUGIN_SDK_VERSION };
   try {
     await mkdir(targetDir, { recursive: false });
   } catch (error) {
@@ -1506,10 +1657,10 @@ export async function scaffoldPlugin(args: ScaffoldPluginArgs): Promise<void> {
         bbMarketplace: {},
         dependencies: {
           ...PLUGIN_STARTER_DEPENDENCIES,
-          zod: "^4.6.5",
+          ...(next ? { ...sdk, valibot: "^1.6.0" } : { zod: "^4.6.5" }),
         },
         devDependencies: {
-          "@get-bb/plugin-sdk": PLUGIN_SDK_VERSION,
+          ...(next ? {} : sdk),
           "@types/better-sqlite3": "^9.6.0",
           "@types/node": "^22.0.0",
           "@types/react": "^19.0.0",
@@ -1525,8 +1676,19 @@ export async function scaffoldPlugin(args: ScaffoldPluginArgs): Promise<void> {
       2,
     ) + "\n",
   );
-  await writeFile(join(targetDir, "server.ts"), serverEntrySource(packageName));
-  await writeFile(join(targetDir, "app.tsx"), appEntrySource(packageName));
+  await writeFile(
+    join(targetDir, "server.ts"),
+    serverEntrySource(packageName, next),
+  );
+  await writeFile(
+    join(targetDir, "app.tsx"),
+    appEntrySource(packageName, next),
+  );
+  if (next)
+    await writeFile(
+      join(targetDir, "todos.ts"),
+      todoContractSource(derivePluginId(packageName)),
+    );
   await writeFile(join(targetDir, "tsconfig.json"), tsconfigSource());
   for (const file of PLUGIN_STARTER_FILES) {
     const filePath = join(targetDir, file.target);
@@ -1541,7 +1703,10 @@ export async function scaffoldPlugin(args: ScaffoldPluginArgs): Promise<void> {
   await mkdir(skillDir, { recursive: true });
   await writeFile(join(skillDir, "SKILL.md"), skillSource(packageName));
   await writeFile(join(targetDir, ".gitignore"), "dist/\nnode_modules/\n");
-  await writeFile(join(targetDir, "README.md"), readmeSource(packageName));
+  await writeFile(
+    join(targetDir, "README.md"),
+    readmeSource(packageName, next),
+  );
   await writeFile(
     join(targetDir, "PLUGIN_OVERVIEW.md"),
     pluginOverviewSource(packageName),

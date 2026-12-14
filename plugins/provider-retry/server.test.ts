@@ -10,7 +10,8 @@ import {
   type CreateFakePluginHostOptions,
 } from "@get-bb/plugin-sdk/testing";
 import type { PluginTurnFailedEvent } from "@get-bb/plugin-sdk";
-import plugin from "./server.js";
+import { testFactory } from "@get-bb/plugin-sdk/next";
+import entry from "./server.js";
 import {
   MAX_RETRY_ATTEMPTS,
   OVERLOAD_RETRY_BASE_MS,
@@ -19,6 +20,8 @@ import {
   UNAVAILABLE_RETRY_BASE_MS,
   decideRetry,
 } from "./src/retry-policy.js";
+
+const plugin = testFactory(entry);
 
 type QueueEntry = ReturnType<typeof makeQueueEntry>;
 
@@ -424,6 +427,15 @@ describe("provider retry policy", () => {
 });
 
 describe("provider retry plugin", () => {
+  it("declares thread access and CLI without legacy", () => {
+    expect(entry.inject).toEqual({
+      threads: "@bb/threads",
+      cli: "@bb/cli",
+      logger: "@bb/logger",
+      storage: "@bb/storage",
+      settings: "@bb/settings",
+    });
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW_MS);
@@ -709,7 +721,7 @@ describe("provider retry plugin", () => {
     });
     expect(
       host.harness.inspection.sdk.callsTo("threads.queue.list")[0]?.[0],
-    ).toEqual({ threadId: THREAD_ID });
+    ).toEqual({ threadId: THREAD_ID, signal: expect.any(AbortSignal) });
     await host.harness.dispose();
   });
 

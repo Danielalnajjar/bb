@@ -9,6 +9,234 @@ The authoritative contracts are the exported declarations in
 [`src/app-contract.ts`](src/app-contract.ts). Keep author-facing guidance in
 the built-in `bb-plugin-authoring` skill synchronized with those declarations.
 
+## Context preview
+
+The `/next` path marks the preview; its APIs use plain names without an
+`experimental_` prefix. The current plugin API requires SDK 0.6.313.
+Use `definePlugin` from `@get-bb/plugin-sdk/next`. Existing stable entries
+and built preview bundles do not need to change. When rebuilding earlier
+preview source, switch to the [plugin API](https://github.com/get-bb/bb/blob/main/docs/plugin-sdk-framework/authoring.md#migrating-an-earlier-preview-entry)
+and set the plugin SDK floor to `>=0.6.313`. See the
+[authoring guide](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-context.md#server-context-preview)
+for required and optional dependencies, cleanup, and test doubles.
+SDK 0.6.321+: `ctx.discover(service)` finds plugins publishing the declared
+method. For multiple projected methods select one with
+`ctx.discover(usage, { by: "listResources", signal })`. Each result has a
+`pluginId`, a `displayName` and typed calls to that plugin. A declaration
+like `defineService("provider-usage.v1", methods)` without an owner is
+discovery-only. Use `ctx.remote.connect(service)` for explicit RPC to a
+declared owner without a local dependency. Set the SDK floor to
+`>=0.6.321` for these forms. Older compiled entries keep their bindings.
+
+The `runtime: "host"` entry provides worker-scoped effects on
+`bb.host`. The server can use `ctx.remote.host(contract)` with either a
+legacy or a Context host entry. The worker still receives a v1 artifact.
+The `runtime: "app"` entry adds [plugin-owned React slots](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/frontend-registration.md#frontend-context-preview)
+and activation effects. Keep using `/app` for shared hooks and components.
+
+For observed state (SDK 0.6.320+), bind a source to its own reread:
+
+```ts
+ctx.provide(repository, {
+  files: {
+    read: ({ environmentId, target }) => readFiles(environmentId, target),
+    watch({ input, refresh }) {
+      return repositoryEvents.onFilesChanged(input.environmentId, refresh);
+    },
+  },
+});
+```
+
+The first observer starts a watch. Use `key` instead of `input` for keyed
+state. The host schedules an exact reread after synchronous setup in case
+the first fetch beat subscription. For an async source call `refresh()`
+when ready too. Updates during a fetch cause one follow-up, not parallel
+reads. Final release aborts `signal`, runs cleanup and retires the callback.
+Use the publication's `refresh(method, input)` outside a watch.
+
+Server SDK 0.6.319+: `inject: [notes]` waits for a required local provider.
+Use `ctx.get(notes)` once at the point of use, or follow availability without
+stopping the parent:
+
+```ts
+const stop = ctx.inject([notes], (child) => {
+  child.on("notes/changed", handleChange);
+});
+```
+
+Only declared service methods, on/once and a signal enter the child. Setup
+can return synchronous cleanup. Withdrawal or replacement aborts the old
+scope; call `stop()` to detach permanently. This does not discover RPCs.
+
+From SDK 0.6.318, server entries can read `ctx.pluginId` and register
+`ctx.on("plugin/install", handler)` without a grant. The handler runs on a
+fresh user install, not on reload. See the
+[server lifecycle guide](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-ui-lifecycle.md#server-context-sdk-06318).
+
+From SDK 0.6.273, inject `slots` and register core targets such as
+`navigation` and `settingsSection` from `@get-bb/plugin-sdk/next/app`.
+Use `defineSlot<Props>("owner:name")` for shared child outlets. Components
+can use `usePluginContext<typeof app>()` or `createContextHook<typeof app>()`
+from `@get-bb/plugin-sdk/next/react`. Use `useObserve` for a state snapshot or
+observable and `useService` for an optional client model. See the
+[React example](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/client-context.md).
+
+From SDK 0.6.269, share one `defineService("owner:name", ...)` declaration
+between entries. A provider calls `ctx.provide(service, implementation)`;
+use `inject: { serviceName: service }` on both sides. The server gets a required
+local binding; its app gets the projected client as `ctx.serviceName`.
+There is no automatic RPC fallback. Methods marked `remote` or
+`state` become RPC endpoints. `local` methods stay private to the server runtime.
+See [declared services](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-context.md#declared-services-and-remote-namespaces).
+
+From SDK 0.6.270 the Next starter uses Valibot for RPC schemas. The
+`/next` runtime bundles no validator. Standard Schema v1 remains the
+contract, including Zod 4. For discoverable methods bb converts supported
+synchronous Valibot schemas on the server, not in the app bundle.
+
+Mark a snapshot read with `state({ input, output })`. Publish an observable
+cell or an external read source. In the app, use
+`const items = ctx.serviceName.list()`. Read with
+`items.getSnapshot()` and subscribe with `items.subscribe(listener)`.
+Only subscribed reads stay live. Use ordinary methods for commands.
+Share a model with `defineService<Model>("owner:model")`,
+`ctx.provide(token, model)` and `ctx.service(token)` in app entries.
+See [client services](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/client-context.md).
+
+Declare core dependencies by name, e.g. `inject: ["storage", "threads"]`.
+For explicit aliases use a token map. Most tokens come from `@get-bb/plugin-sdk/next`. Import
+`systemSettings`, `platform`, `aiServices` and `machineEnvironment` from
+`@get-bb/plugin-sdk/next/system` (server only). Import `mentions`,
+`interactions`, `sidebar`, `dialogs`, `navigate` and `composer` from
+`@get-bb/plugin-sdk/next/app`. The alias is the
+property on the context. Undeclared services are absent, not just hidden
+from TypeScript. Already-built entries retain their bundled helpers.
+
+| Entry  | Available tokens                                                                                                                                                                                                                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server | `platform`, `machineEnvironment`, `aiServices`, `systemSettings`, `preferences`, `system`, `terminals`, `files`, `workspace`, `mentions`, `interactions`, `sidebar`, `dialogs`, `providers`, `agents`, `logger`, `settings`, `storage`, `cli`, `background`, `hosts`, `environments`, `projects`, `threads`, `legacy` |
+| App    | `preferences`, `system`, `terminals`, `workspace`, `sidebar`, `dialogs`, `navigate`, `composer`, `providers`, `slots`, `hosts`, `environments`, `projects`, `threads`, `legacy`                                                                                                                                       |
+| Host   | `paths` on the worker; `legacy` on the individual call                                                                                                                                                                                                                                                                |
+
+Use `inject: { storage, bb: legacy }` for `ctx.storage` and `ctx.bb`.
+Prefer narrower tokens. Inject `cli` to call `ctx.cli.register(defineCli(...))`.
+Service registration, lifecycle, remote namespaces and observation remain
+framework operations, not core dependencies.
+
+From SDK 0.6.274, inject `background` on the server. Register
+`ctx.background.service(name, start)` or `ctx.background.schedule(name, cron, work)`
+during setup. Each attempt or scheduled invocation gets its own `run.signal`,
+`run.effect` and abortable `run.sleep(ms)`. See [background work](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-context.md#background-work).
+
+From SDK 0.6.275, inject `threads` on the server to call
+`ctx.threads.retry(threadId, options?)` and `ctx.threads.queue.list(filters?)`.
+Pass a queued row straight to `queue.send(row, mode?)` or `queue.cancel(row)`.
+See [threads and queued messages](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-context.md#threads-and-queued-messages).
+Provider Retry uses these operations without injecting `legacy`.
+
+SDK 0.6.276 adds synchronous `ctx.threads.byId(id)` handles. Use
+`await thread.get()` for current state, `await thread.send("Continue")`
+for commands, and `thread.events.follow({ afterSeq, signal })` for ordered
+event history. `spawn` and `fork` return handles with an `initial` snapshot.
+See [thread handles](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/backend-context.md#thread-handles).
+
+SDK 0.6.313+: inject hosts. Use ctx.hosts.list(), ctx.hosts.byId(id).get() and ctx.on('host/changed', listener) for machine changes and reconnects. Return the disposer from a scoped effect.
+In an app, useObserve(ctx.hosts.byId(id).observe()) reads a host from the live host list. Only ready snapshots have non-null data.
+
+SDK 0.6.280+: inject environments. Use ctx.environments.list({ limit: 20 }) and ctx.environments.byId(id).repos(). Creation requires hold: "plugin" or "user"; the caller provides no plugin ID.
+In an app, useObserve(ctx.environments.byId(id).observe()) reads the existing live detail cache. Ready data is the environment record, not the legacy hook's display labels.
+
+SDK 0.6.281+: inject projects. Use ctx.projects.list({ includePersonal: true }) and ctx.projects.byId(id) for project operations. Branches require a hostId; choose at most one hostId or environmentId for routed file reads.
+In an app, useObserve(ctx.projects.byId(id).observe()) reads project data from the project list, including the personal project.
+
+SDK 0.6.282+: Inject agents on the server. Use ctx.agents.configure(session => ({ skills: [...] })) for per-session tools, skills and instructions, and ctx.agents.instructions(({ projectId }) => text) for dynamic instructions. Register each once; return null for no dynamic text.
+
+SDK 0.6.283+: Register ctx.agents.tool({ name, description, input, execute }) on the server. Use a Valibot object or another Standard Schema v1 validator with input JSON Schema export. The handler gets validated output and a call signal scoped to invocation and plugin lifetime.
+
+SDK 0.6.284+: Use ctx.agents.toolSource({ list, execute }) to list tools synchronously per session. Treat dynamic input as unknown and validate it when executing. Use ctx.agents.mcpServers(session => servers) for MCP contributions. Return null to opt out.
+
+SDK 0.6.285+: Inject providers. Use ctx.providers.catalog() for registered providers or ctx.providers.list({ environmentId }) for availability. The synchronous ctx.providers.byId(id) binds models, state, usage and setEnabled. Model reads accept a host plus optional project or an environment, never both.
+
+SDK 0.6.286+: Register providers in the server entry with ctx.providers.register(declaration). Choose placement and use serverBridge only for server placement. Registration follows the plugin lifetime. Use provider.contributeEnv and provider.contributeEnvHealth on ctx.providers.byId(id) for per-provider integration.
+
+SDK 0.6.287+: Inject providers in an app entry. Read the directory with useObserve(ctx.providers.observe()) or observe models, state and usage via ctx.providers.byId(id). Snapshots are read-only; provider mutations and registration are server-only.
+
+SDK 0.6.288+: Inject { navigation: navigate } with navigate from /next/app. Use ctx.navigation.toThread(id), toProject, toPluginPanel, toSettings, toPluginManagement, openUrl, threadHref or settingsHref. The navigation token remains the panel registration target.
+
+SDK 0.6.289+: Inject composer from /next/app. ctx.composer.open({ initialPrompt, focusPrompt: true }) opens a draft without sending a turn. Use replacePrompt only to intentionally replace an existing draft. insert(parts) and focus() return false when there is no active composer.
+
+SDK 0.6.290+: Inject workspace from /next. On the server, workspace.thread(id) binds open, pane and tabs.get/update. In the app, use workspace.observe() for the split layout, and thread(id).open(), focus() or tabs.observe() for local UI.
+
+SDK 0.6.291+: Use sidebar and dialogs from /next/app in either entry. Server: sidebar.bootstrap(options?), sidebar.page({ cursor }), dialogs.pickFolder({ hostId, clientHostId }). App: useObserve(ctx.sidebar.observe()) for the full navigation snapshot; dialogs.pickFolder({ hostId }) resolves the local client identity and rejects unsupported or remote targets. A null path means dismissal.
+
+SDK 0.6.292+: Share defineInteraction({ id, input, output }) from /next/app. Inject interactions from the same React-free entry on the server; request(contract, payload, { threadId, title, signal }) validates Standard Schema v1 wire data and returns a submitted value or a cancellation reason. An invalid submission rejects rather than reporting dismissal.
+
+SDK 0.6.293+: Register the shared contract with ctx.slots.register(question, { component: Card, invalid: Fallback }). InteractionProps<typeof question> exposes validated interaction.payload, submit(value) and cancel(). On the server, inject mentions from /next/app and call mentions.register({ id, label, search, resolve }); use call.signal and return { context, images }.
+
+SDK 0.6.294+: Inject files from /next on the server. ctx.files.onHost(hostId) binds a host without looking it up; defaultHost() explicitly requests normal SDK routing. Use read({ path, rootPath, ref }), list or listPaths. A revision needs the repository root and absolute working-tree path.
+
+SDK 0.6.295+: A host-bound file handle also exposes write, mkdir, move, remove and createPreview. Use expectedSha256 to guard edits, null for create-only, and handle a conflict explicitly. Keep rootPath on root-scoped operations. Preview requests accept ttlMs and signal.
+
+SDK 0.6.296+: Inject terminals from /next on the server. list({ scope }) and create({ scope, cols, rows, start }) use thread, environment or host_path scopes. Creation returns a handle with initial metadata. byId(id) binds without reading. Use get, rename(title), resize, input({ dataBase64 }), output({ sinceSeq }), restart and close({ mode: 'if-clean' }). Restart creates a replacement shell rather than replaying the original command. Bind the new session with ctx.terminals.byId((await handle.restart()).id); the old handle keeps its original id.
+
+SDK 0.6.297+: Inject terminals from /next in an app. useObserve(ctx.terminals.byId(id).observe()) reads session metadata, not the PTY stream. Use output({ sinceSeq, limitChunks }) explicitly for bounded replay. App handles cannot send input, resize, restart or close a session.
+
+SDK 0.6.298+: Register fileOpener from /next/app with ctx.slots.register(fileOpener, { id, title, extensions, filenames, component }). The component receives path, source with optional hostId, lineRange and Original. Inject navigate to openFilePreview, openFileExternally or openTerminal({ terminalId }) in the owning surface.
+
+SDK 0.6.299+: Inject system from /next on the server. Read config(), version({ force: true }) or attention() with an optional signal. The primaryHostId in config may be null. Select the host explicitly before using files.onHost(id).
+
+SDK 0.6.300+: Inject system and hosts from /next in an app. useObserve(ctx.system.observe()) reads the current config; useObserve(ctx.hosts.observe()) reads the host directory. Both use the existing app cache and release subscriptions on teardown.
+
+SDK 0.6.301+: Inject preferences from /next. On the server, list() returns saved UI preferences. Use set({ key, value, expectedRevision }) for a guarded write; reset({ key }) resets unconditionally. In an app, useObserve(ctx.preferences.observe()) reads the shared saved snapshot.
+
+SDK 0.6.302+: On the server inject systemSettings from /next/system separately from system reads. Use updateGeneral with a complete settings object, replaceKeyboard with the full override list, updateExperiments with a patch, or reload() to reload configuration. These commands change bb, not plugin-owned settings.
+
+SDK 0.6.303+: Inject platform from /next/system on the server for explicit administrative operations. updates has status, apply, acknowledge, schedule, cancel and setAuto. cli has status, install, remove, skillsStatus and installSkills. mobile has downloads and releases. quitStatus() only reads desktop state.
+
+SDK 0.6.304+: Server-only tokens from /next/system: aiServices has list, select, test and transcribe({ file, signal }); machineEnvironment has list, set, remove and replace. They are separate from system reads and platform operations. Machine environment values remain redacted on reads.
+
+SDK 0.6.314+: Import command and threadAction from @get-bb/plugin-sdk/next/app. Inject slots and use ctx.slots.register(command, registration) or ctx.slots.register(threadAction, registration). Use keyScope: "pluginPage" for a page-only shortcut. A thread action reads { threadIds, threads } in useData and returns data for item and bulkItem.
+
+SDK 0.6.315+: Import messageDirective and codeFenceRenderer from @get-bb/plugin-sdk/next/app. Inject slots, then call ctx.slots.register(messageDirective, { id, component }) or ctx.slots.register(codeFenceRenderer, { id, languages, component }). Treat message content as untrusted. Render Original for a fence you cannot display.
+
+SDK 0.6.316+: Import composerCustomization and composerCommand from @get-bb/plugin-sdk/next/app. Inject slots and call ctx.slots.register(composerCustomization, { id, plusMenu, popups }) or ctx.slots.register(composerCommand, { id, title, run }). Both menu and command handlers receive { composer } for the editor handling the action. Use composer.replace(update) or composer.openPopup(id) on that handle.
+
+SDK 0.6.317+: Import sidebarFooter from @get-bb/plugin-sdk/next/app and inject slots. Register a disclosure with ctx.slots.register(sidebarFooter, { kind: "disclosure", id, label, icon, component }) and keep its open, close and toggle controls. For a button use kind: "action" with onActivate instead of component.
+
+SDK 0.6.313+: definePlugin from @get-bb/plugin-sdk/next selects a server by default, runtime: "app" for a UI entry or runtime: "host" for a worker. Use inject: ["threads"] to get ctx.threads. A runtime: "shared" plugin mounted with ctx.use(reader, config) only receives its declared commands and events.
+
+Use ctx.on or ctx.once with thread/changed, project/changed, environment/changed, host/changed, system/changed or system/configChanged and the corresponding injection. connection/changed needs no product. Declare service events with defineService(key, methods, { events }). The publisher declares provides: { tasks }, calls ctx.provide("tasks", methods) and awaits ctx.emit("tasks/changed", payload). A required server reader or the owning app uses inject: { tasks } and ctx.on("tasks/changed", handler).
+
+SDK 0.6.313+: Declare state({ input, output }) next to remote methods. Implement a null-input member with observable(initial), or supply { read, watch } for externally owned data. The app calls useObserve(ctx.tasks.member(input)); no request starts during render. Use defineService<Model>(key) for app-local models.
+
+SDK 0.6.277 adds read-only app handles for the same `threads` token.
+Call `useObserve(ctx.threads.byId(id).observe())` in a mounted component
+or subscribe to the store outside React. See [observable thread handles](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/client-context.md#observable-thread-handles-sdk-06277).
+
+`bb plugin new hello` still creates a stable plugin. To try the preview,
+add `--next` or migrate one entry at a time. The SDK belongs in `dependencies` for bundled `/next` helpers. Check
+declared floors with `bb plugin doctor` and inspect required services after
+install with `bb plugin graph` or `(await bb.sdk.plugins.list()).plugins`
+(optional `context` field since SDK 0.6.267). See the
+[migration checklist](https://github.com/get-bb/bb/blob/main/plugins/bb-guide/skills/bb-plugin-authoring/references/distribution.md#migrating-one-entry-to-next).
+
+From the bb repository, run `pnpm plugin-sdk:migration-report` or
+`pnpm --silent plugin-sdk:migration-report --json` for first-party entries
+and the Plugin Guide catalog. Add `--legacy` to list Context entries that
+declare the legacy token (including aliases) or need review. It checks
+entry declarations, not property access. Dynamic injections and wrappers
+may need review; inspect re-exports manually. `bb plugin graph --legacy` lists
+live server Context entries declaring `@bb/legacy`. Older
+artifacts may have implicit access without declaring it. The report
+doesn't measure how much core functionality is implemented by services.
+For the SDK surface itself, build the portable declarations and run
+`pnpm plugin-sdk:parity --prefix bb.sdk.threads`. The [parity inventory](https://github.com/get-bb/bb/blob/main/docs/plugin-sdk-parity.md)
+distinguishes Next availability, implementation, test links and first-party
+references. Its decision check runs in the SDK test suite.
+
+Provider Retry owns the decision contract. Automations keeps a checked copy
+until that contract can be installed independently by both plugin forks.
+
 ## Composer customization
 
 Composer UI extensions register through `app.composer.customize(...)`. A

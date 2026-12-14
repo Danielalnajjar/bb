@@ -68,30 +68,11 @@ interface PathSegment {
   isFileName: boolean;
 }
 
-interface PathSegmentCandidate {
-  segment: PathSegment;
+interface PathSegmentMatch {
   segmentIndex: number;
-}
-
-interface PathSegmentMatch extends PathSegmentCandidate {
   positions: number[];
   score: number;
   start: number;
-}
-
-interface SegmentTextMatch {
-  positions: number[];
-  score: number;
-  start: number;
-}
-
-interface StructuredPathState<T> {
-  item: NormalizedPathItem<T>;
-  pathSegments: PathSegment[];
-  positions: number[];
-  score: number;
-  firstMatchStart: number | null;
-  nextSegmentIndex: number;
 }
 
 interface ComparableValues {
@@ -187,6 +168,11 @@ function getCaseInsensitiveComparableValues(
     query: query.toLowerCase(),
     value: value.toLowerCase(),
   };
+}
+
+function startsWithQueryCase(value: string, query: string): boolean {
+  const comparable = getComparableValues(query, value);
+  return comparable.value.startsWith(comparable.query);
 }
 
 function isSubsequence(query: string, value: string): boolean {
@@ -289,57 +275,40 @@ function mergePositions(left: number[], right: number[]): number[] {
   return [...new Set([...left, ...right])].sort((a, b) => a - b);
 }
 
-function isBetterSegmentTextMatch(
-  candidate: SegmentTextMatch,
-  candidateLength: number,
-  best: SegmentTextMatch,
-  bestLength: number,
-): boolean {
-  if (candidate.score !== best.score) {
-    return candidate.score > best.score;
-  }
-  if (candidate.start !== best.start) {
-    return candidate.start < best.start;
-  }
-  return candidateLength < bestLength;
-}
+type SegmentMatches = ReadonlyMap<string, FzfResultItem<string>>;
 
-function collectUncachedSegmentText(
-  text: string,
-  needle: string | null,
-  cache: Map<string, SegmentTextMatch | null>,
-  uncachedTexts: string[],
-): void {
-  if (cache.has(text)) {
-    return;
+function getPathSegmentMatch(
+  matches: SegmentMatches,
+  pathSegments: readonly PathSegment[],
+  startSegmentIndex: number,
+  skipFileName: boolean,
+): PathSegmentMatch | null {
+  let best: FzfResultItem<string> | undefined;
+  let segmentIndex = -1;
+  const end = pathSegments.length - (skipFileName ? 1 : 0);
+  for (let index = startSegmentIndex; index < end; index += 1) {
+    const match = matches.get(pathSegments[index].text);
+    if (!match) continue;
+    if (
+      !best ||
+      match.score > best.score ||
+      (match.score === best.score &&
+        (match.start < best.start ||
+          (match.start === best.start && match.item.length < best.item.length)))
+    ) {
+      best = match;
+      segmentIndex = index;
+    }
   }
-  cache.set(text, null);
-  if (needle === null || mayContainPathCandidateNeedle(needle, text)) {
-    uncachedTexts.push(text);
-  }
-}
+  if (!best) return null;
 
-function scoreUncachedSegmentTexts(
-  querySegment: string,
-  uncachedTexts: readonly string[],
-  cache: Map<string, SegmentTextMatch | null>,
-): void {
-  if (uncachedTexts.length === 0) {
-    return;
-  }
-
-  const matcher = new Fzf(uncachedTexts, {
-    casing: "smart-case",
-    forward: true,
-    sort: false,
-  });
-  for (const match of matcher.find(querySegment)) {
-    cache.set(match.item, {
-      positions: [...match.positions].sort((left, right) => left - right),
-      score: match.score,
-      start: match.start,
-    });
-  }
+  const segment = pathSegments[segmentIndex];
+  return {
+    segmentIndex,
+    positions: [...best.positions].map((position) => segment.start + position),
+    score: best.score,
+    start: segment.start + best.start,
+  };
 }
 
 function getDirectorySegmentPrefixPathMatch<T>(
@@ -374,7 +343,6 @@ function getDirectorySegmentPrefixPathMatch<T>(
     }
 
     const match: PathSegmentMatch = {
-      segment,
       segmentIndex,
       positions: Array.from(
         { length: query.length },
@@ -418,271 +386,143 @@ function getExactDirectoryPrefixPathMatches<T>(
   items: readonly NormalizedPathItem<T>[],
   query: string,
 ): RankedPathMatch<T>[] {
-  const queryParts = getPathQueryParts(query);
-  if (!queryParts.directoryPrefix || items.length === 0) {
-    return [];
-  }
-
-  const { directoryPrefix, leafQuery } = queryParts;
-  const isCaseSensitivePrefix =
-    directoryPrefix !== directoryPrefix.toLowerCase();
-  const prefixMatchingItems: NormalizedPathItem<T>[] = [];
-  for (const item of items) {
-    const matchesPrefix = isCaseSensitivePrefix
-      ? item.path.startsWith(directoryPrefix)
-      : item.path.toLowerCase().startsWith(directoryPrefix);
-    if (matchesPrefix) {
-      prefixMatchingItems.push(item);
-    }
-  }
-
-  if (prefixMatchingItems.length === 0) {
-    return [];
-  }
-
-  const prefixLength = directoryPrefix.length;
-  const prefixPositions = getPrefixPositions(prefixLength);
+  const { directoryPrefix, leafQuery } = getPathQueryParts(query);
+  const scoped = items.filter(({ path }) =>
+    startsWithQueryCase(path, directoryPrefix),
+  );
+  if (scoped.length === 0) return [];
+  const prefixPositions = getPrefixPositions(directoryPrefix.length);
   if (!leafQuery) {
-    const exactPrefixScore = getRankedScore(
-      PathIntentRank.ExactDirectoryPrefix,
-      0,
-    );
-    return prefixMatchingItems.map((item) => ({
-      item: item.item,
-      path: item.path,
+    return scoped.map(({ item, path }) => ({
+      item,
+      path,
       positions: [...prefixPositions],
-      score: exactPrefixScore,
+      score: getRankedScore(PathIntentRank.ExactDirectoryPrefix, 0),
       start: 0,
     }));
   }
 
-  const seenTails = new Set<string>();
-  const uniqueTails: string[] = [];
-  const itemTails: string[] = new Array<string>(prefixMatchingItems.length);
-  for (let index = 0; index < prefixMatchingItems.length; index += 1) {
-    const tail = prefixMatchingItems[index].path.slice(prefixLength);
-    itemTails[index] = tail;
-    if (!seenTails.has(tail)) {
-      seenTails.add(tail);
-      uniqueTails.push(tail);
-    }
-  }
-
-  const matcher = new Fzf(uniqueTails, {
+  const tail = (candidate: NormalizedPathItem<T>) =>
+    candidate.path.slice(directoryPrefix.length);
+  const matcher = new Fzf(scoped, {
+    selector: tail,
     casing: "smart-case",
     forward: true,
     sort: false,
   });
-  const tailMatchesByTail = new Map<
-    string,
-    { positions: number[]; score: number }
-  >();
-  for (const tailMatch of matcher.find(leafQuery)) {
-    const tail = tailMatch.item;
-    tailMatchesByTail.set(tail, {
-      positions: mergePositions(
-        prefixPositions,
-        [...tailMatch.positions].map((position) => prefixLength + position),
-      ),
-      score: getRankedScore(
-        PathIntentRank.ExactDirectoryPrefix,
-        tailMatch.score + getPathRelevanceBonus(tail, leafQuery),
-      ),
-    });
-  }
-
-  const rankedMatches: RankedPathMatch<T>[] = [];
-  for (let index = 0; index < prefixMatchingItems.length; index += 1) {
-    const matchedTail = tailMatchesByTail.get(itemTails[index]);
-    if (!matchedTail) {
-      continue;
-    }
-    const item = prefixMatchingItems[index];
-    rankedMatches.push({
-      item: item.item,
-      path: item.path,
-      positions: [...matchedTail.positions],
-      score: matchedTail.score,
-      start: 0,
-    });
-  }
-
-  return rankedMatches;
+  const matches: FzfResultItem<NormalizedPathItem<T>>[] =
+    matcher.find(leafQuery);
+  return matches.map((match) => ({
+    item: match.item.item,
+    path: match.item.path,
+    positions: mergePositions(
+      prefixPositions,
+      [...match.positions].map((position) => directoryPrefix.length + position),
+    ),
+    score: getRankedScore(
+      PathIntentRank.ExactDirectoryPrefix,
+      match.score + getPathRelevanceBonus(tail(match.item), leafQuery),
+    ),
+    start: 0,
+  }));
 }
 
-function getEndSegmentIndex(
-  state: { pathSegments: readonly PathSegment[] },
-  skipFileName: boolean,
-): number {
-  return skipFileName
-    ? state.pathSegments.length - 1
-    : state.pathSegments.length;
+function getStructuredPathMatch<T>(
+  item: NormalizedPathItem<T>,
+  pathSegments: readonly PathSegment[],
+  matches: readonly SegmentMatches[],
+  trailingSlash: boolean,
+  leafQuery: string,
+): RankedPathMatch<T> | null {
+  const positions: number[] = [];
+  let score = 0;
+  let firstMatchStart: number | null = null;
+  let nextSegmentIndex = 0;
+
+  for (
+    let querySegmentIndex = 0;
+    querySegmentIndex < matches.length;
+    querySegmentIndex += 1
+  ) {
+    const segmentMatch = getPathSegmentMatch(
+      matches[querySegmentIndex],
+      pathSegments,
+      nextSegmentIndex,
+      trailingSlash && querySegmentIndex === matches.length - 1,
+    );
+    if (!segmentMatch) {
+      return null;
+    }
+
+    positions.push(...segmentMatch.positions);
+    firstMatchStart =
+      firstMatchStart === null
+        ? segmentMatch.start
+        : Math.min(firstMatchStart, segmentMatch.start);
+    score += segmentMatch.score;
+    if (segmentMatch.segmentIndex === nextSegmentIndex) {
+      score += PATH_INTENT_SCORE.consecutiveSegment;
+    }
+    nextSegmentIndex = segmentMatch.segmentIndex + 1;
+  }
+
+  const leafSegment = pathSegments[pathSegments.length - 1];
+  const leafMatch = matches[matches.length - 1].get(leafSegment.text);
+  if (leafMatch) {
+    score +=
+      PATH_INTENT_SCORE.leafSegment +
+      leafMatch.score -
+      Math.max(leafSegment.text.length - leafQuery.length, 0);
+  }
+
+  return {
+    item: item.item,
+    path: item.path,
+    positions: [...new Set(positions)].sort((left, right) => left - right),
+    score: getRankedScore(PathIntentRank.StructuredPath, score),
+    start: firstMatchStart ?? 0,
+  };
 }
 
 function getStructuredPathMatches<T>(
   items: readonly NormalizedPathItem<T>[],
   query: string,
 ): RankedPathMatch<T>[] {
-  const querySegments = query
-    .split("/")
-    .filter((segment) => segment.length > 0);
-  if (
-    querySegments.length === 0 ||
-    querySegments.length > STRUCTURED_QUERY_SEGMENT_MAX_COUNT ||
-    items.length === 0
-  ) {
+  const terms = query.split("/").filter((term) => term.length > 0);
+  if (terms.length === 0 || terms.length > STRUCTURED_QUERY_SEGMENT_MAX_COUNT) {
     return [];
   }
 
-  const trailingSlash = query.endsWith("/");
-  const leafQuery = querySegments[querySegments.length - 1];
-  const leafSegmentCache = new Map<string, SegmentTextMatch | null>();
-  const segmentMatchesByQuery = new Map<
-    string,
-    Map<string, SegmentTextMatch | null>
-  >([[leafQuery, leafSegmentCache]]);
-  let activeStates: StructuredPathState<T>[] = items.map((item) => ({
-    item,
-    pathSegments: splitPathSegments(item.path),
-    positions: [],
-    score: 0,
-    firstMatchStart: null,
-    nextSegmentIndex: 0,
-  }));
-
-  for (
-    let querySegmentIndex = 0;
-    querySegmentIndex < querySegments.length && activeStates.length > 0;
-    querySegmentIndex += 1
-  ) {
-    const querySegment = querySegments[querySegmentIndex];
-    const skipFileName =
-      trailingSlash && querySegmentIndex === querySegments.length - 1;
-    let segmentCache = segmentMatchesByQuery.get(querySegment);
-    if (!segmentCache) {
-      segmentCache = new Map<string, SegmentTextMatch | null>();
-      segmentMatchesByQuery.set(querySegment, segmentCache);
-    }
-
-    const needle = getPathCandidateNeedle(querySegment);
-    const uncachedTexts: string[] = [];
-    for (const state of activeStates) {
-      const endSegmentIndex = getEndSegmentIndex(state, skipFileName);
-      for (
-        let segmentIndex = state.nextSegmentIndex;
-        segmentIndex < endSegmentIndex;
-        segmentIndex += 1
-      ) {
-        collectUncachedSegmentText(
-          state.pathSegments[segmentIndex].text,
-          needle,
-          segmentCache,
-          uncachedTexts,
-        );
-      }
-    }
-    scoreUncachedSegmentTexts(querySegment, uncachedTexts, segmentCache);
-
-    const nextActiveStates: StructuredPathState<T>[] = [];
-    for (const state of activeStates) {
-      const endSegmentIndex = getEndSegmentIndex(state, skipFileName);
-      let bestMatch: SegmentTextMatch | null = null;
-      let bestSegment: PathSegment | null = null;
-      let bestSegmentIndex = -1;
-
-      for (
-        let segmentIndex = state.nextSegmentIndex;
-        segmentIndex < endSegmentIndex;
-        segmentIndex += 1
-      ) {
-        const segment = state.pathSegments[segmentIndex];
-        const candidateMatch = segmentCache.get(segment.text);
-        if (!candidateMatch) {
-          continue;
-        }
-        if (
-          bestMatch === null ||
-          bestSegment === null ||
-          isBetterSegmentTextMatch(
-            candidateMatch,
-            segment.text.length,
-            bestMatch,
-            bestSegment.text.length,
-          )
-        ) {
-          bestMatch = candidateMatch;
-          bestSegment = segment;
-          bestSegmentIndex = segmentIndex;
-        }
-      }
-
-      if (bestMatch === null || bestSegment === null) {
-        continue;
-      }
-
-      for (const position of bestMatch.positions) {
-        state.positions.push(bestSegment.start + position);
-      }
-      const matchGlobalStart = bestSegment.start + bestMatch.start;
-      state.firstMatchStart =
-        state.firstMatchStart === null
-          ? matchGlobalStart
-          : Math.min(state.firstMatchStart, matchGlobalStart);
-      state.score += bestMatch.score;
-      if (bestSegmentIndex === state.nextSegmentIndex) {
-        state.score += PATH_INTENT_SCORE.consecutiveSegment;
-      }
-      state.nextSegmentIndex = bestSegmentIndex + 1;
-      nextActiveStates.push(state);
-    }
-
-    activeStates = nextActiveStates;
-  }
-
-  if (activeStates.length === 0) {
-    return [];
-  }
-
-  if (trailingSlash) {
-    const leafNeedle = getPathCandidateNeedle(leafQuery);
-    const uncachedLeafTexts: string[] = [];
-    for (const state of activeStates) {
-      const leafSegment = state.pathSegments[state.pathSegments.length - 1];
-      if (leafSegment) {
-        collectUncachedSegmentText(
-          leafSegment.text,
-          leafNeedle,
-          leafSegmentCache,
-          uncachedLeafTexts,
-        );
-      }
-    }
-    scoreUncachedSegmentTexts(leafQuery, uncachedLeafTexts, leafSegmentCache);
-  }
-
-  return activeStates.map((state) => {
-    const leafSegment = state.pathSegments[state.pathSegments.length - 1];
-    const leafMatch = leafSegment
-      ? (leafSegmentCache.get(leafSegment.text) ?? null)
-      : null;
-    let totalScore = state.score;
-    if (leafSegment && leafMatch) {
-      totalScore +=
-        PATH_INTENT_SCORE.leafSegment +
-        leafMatch.score -
-        Math.max(leafSegment.text.length - leafQuery.length, 0);
-    }
-
-    return {
-      item: state.item.item,
-      path: state.item.path,
-      positions: [...new Set(state.positions)].sort(
-        (left, right) => left - right,
-      ),
-      score: getRankedScore(PathIntentRank.StructuredPath, totalScore),
-      start: state.firstMatchStart ?? 0,
-    };
+  const names = new Set<string>();
+  const paths = items.map(({ path }) => {
+    const segments = splitPathSegments(path);
+    for (const segment of segments) names.add(segment.text);
+    return segments;
   });
+  const matcher = new Fzf([...names], {
+    casing: "smart-case",
+    forward: true,
+    sort: false,
+  });
+  const matches = terms.map((term) => {
+    const byName = new Map<string, FzfResultItem<string>>();
+    const results: FzfResultItem<string>[] = matcher.find(term);
+    for (const match of results) byName.set(match.item, match);
+    return byName;
+  });
+  const trailingSlash = query.endsWith("/");
+  const leafQuery = terms[terms.length - 1];
+  return items
+    .map((item, index) =>
+      getStructuredPathMatch(
+        item,
+        paths[index],
+        matches,
+        trailingSlash,
+        leafQuery,
+      ),
+    )
+    .filter(isPresent);
 }
 
 function getDirectorySegmentPrefixPathMatches<T>(
