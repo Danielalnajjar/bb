@@ -530,8 +530,6 @@ export default async function browserAutomationPlugin(bb: BbPluginApi) {
   bb.agents.configure(() => ({
     tools: [],
     skills: ["browser-automation"],
-    instructions:
-      "When `bb browser-automation open` returns a previewDirective, copy it into your next response exactly once as a standalone line before you continue working. Do not wrap it in backticks or a code fence, and do not invent or edit the session ID. The directive shows the user a live view of that headless browser in BB chat. Desktop sessions return no directive.",
   }));
   async function executeCli(
     request: BrowserCliRequest,
@@ -592,7 +590,11 @@ export default async function browserAutomationPlugin(bb: BbPluginApi) {
         ? {
             ...opened.data,
             ...(opened.data.backend === "local"
-              ? { previewDirective: previewDirective(opened.data.id) }
+              ? {
+                  previewDirective: previewDirective(opened.data.id),
+                  previewInstruction:
+                    "Copy previewDirective into your next response exactly once as a standalone line before you continue working. Do not wrap it in backticks or a code fence, and do not invent or edit the session ID. It shows the user a live view of this headless browser in BB chat.",
+                }
               : {}),
           }
         : output.success
