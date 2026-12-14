@@ -53,27 +53,49 @@ export async function readThreadsPointingAt(
   ]);
   return [...children, ...forks];
 }
+const ENVIRONMENT_LIST_CONCURRENCY = 4;
 export async function readThreadsInEnvironments(
   bb: BbPluginApi,
   environmentIds: readonly string[],
   signal?: AbortSignal,
 ) {
-  const pages = await Promise.all(
-    environmentIds.map(async (environmentId) => {
+  const failed = new AbortController();
+  const lanesSignal = signal
+    ? AbortSignal.any([signal, failed.signal])
+    : failed.signal;
+  const results: Awaited<ReturnType<typeof bb.sdk.threads.list>>[] = [];
+  let next = 0;
+  async function lane() {
+    while (next < environmentIds.length) {
+      const index = next++;
       const rows: Awaited<ReturnType<typeof bb.sdk.threads.list>> = [];
       for (let offset = 0; ; offset += 500) {
-        signal?.throwIfAborted();
+        lanesSignal.throwIfAborted();
         const page = await bb.sdk.threads.list({
-          environmentId,
+          environmentId: environmentIds[index]!,
           includeHidden: true,
           limit: 500,
           offset,
-          signal,
+          signal: lanesSignal,
         });
         rows.push(...page);
-        if (page.length < 500) return rows;
+        if (page.length < 500) break;
       }
-    }),
-  );
-  return pages.flat();
+      results[index] = rows;
+    }
+  }
+  try {
+    await Promise.all(
+      Array.from(
+        {
+          length: Math.min(ENVIRONMENT_LIST_CONCURRENCY, environmentIds.length),
+        },
+        lane,
+      ),
+    );
+  } catch (error) {
+    failed.abort();
+    throw error;
+  }
+  return results.flat();
 }

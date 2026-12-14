@@ -2534,6 +2534,10 @@ function archivedStorageHost(
   threads: Map<string, ReturnType<typeof makeThreadResponse>>,
   storageLocation: (threadId: string) => { hostId: string },
   environmentHost: (environmentId: string) => string | null = () => "host_test",
+  held: {
+    environments: HeldEnvironment[];
+    listInEnvironment: (environmentId: string) => void;
+  } = { environments: [], listInEnvironment: () => {} },
 ) {
   const notFound = () =>
     new experimental_BbHttpError({
@@ -2561,22 +2565,29 @@ function archivedStorageHost(
     sdk: {
       threads: {
         get: async ({ threadId }) => threads.get(threadId)!,
-        list: async ({ threadIds }) =>
-          [...threads.values()].filter(
-            (thread) => threadIds?.includes(thread.id) ?? true,
-          ),
+        list: async ({ threadIds, environmentId }) => {
+          if (environmentId !== undefined)
+            await held.listInEnvironment(environmentId);
+          return [...threads.values()].filter(
+            (thread) =>
+              (threadIds?.includes(thread.id) ?? true) &&
+              (environmentId === undefined ||
+                thread.environmentId === environmentId),
+          );
+        },
         storageLocation: async ({ threadId }) => ({
           ...storageLocation(threadId),
           storageRootPath: `/storage/${threadId}`,
         }),
       },
       environments: {
-        list: async () => [],
+        list: async () => held.environments,
         get: async ({ environmentId }) => {
           const hostId = environmentHost(environmentId);
           if (hostId === null) throw notFound();
-          return { id: environmentId, hostId };
+          return { id: environmentId, hostId, status: "destroyed" as const };
         },
+        delete: async () => {},
       },
       hosts: {
         get: async ({ hostId }) => {
@@ -3740,5 +3751,161 @@ it("clears already archived threads when deleting storage on archive is turned o
     await expect.poll(() => discarded).toEqual(["thr_archived"]);
   } finally {
     await host.harness.dispose();
+  }
+});
+
+type HeldEnvironment = Awaited<
+  ReturnType<BbPluginApi["sdk"]["environments"]["list"]>
+>[number];
+const heldEnvironment = (id: string, directory: string): HeldEnvironment => ({
+  id,
+  name: null,
+  projectId: "proj_work",
+  hostId: "host_test",
+  path: `/storage/${directory}/work`,
+  additionalPaths: [],
+  isGitRepo: true,
+  isWorktree: true,
+  branchName: "work",
+  baseBranch: "main",
+  defaultBranch: "main",
+  mergeBaseBranch: "main",
+  status: "ready",
+  environmentProviderId: "bb--environment-git-worktree",
+  environmentProviderSelection: null,
+  environmentProviderInstanceKey: null,
+  lifecycle: { phase: "active", retireAt: null, teardown: null },
+  hostLifecycle: "active",
+  managed: true,
+  heldBy: null,
+  statusMessage: null,
+  workspaceProvisionType: "managed-worktree",
+  createdAt: 0,
+  updatedAt: 0,
+});
+function saturableThreadList() {
+  const listed: string[] = [];
+  let outstanding = 0;
+  let peak = 0;
+  return {
+    listed,
+    peak: () => peak,
+    listInEnvironment: async (environmentId: string) => {
+      listed.push(environmentId);
+      outstanding++;
+      peak = Math.max(peak, outstanding);
+      try {
+        if (outstanding > 33)
+          throw new experimental_BbHttpError({
+            status: 503,
+            code: null,
+            message: "DB read worker 0 already has 32 tasks waiting",
+            body: null,
+          });
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      } finally {
+        outstanding--;
+      }
+    },
+  };
+}
+
+it("clears an archived thread's storage on a host holding hundreds of workspaces by reading only that thread's own environments", async () => {
+  const threads = archivedThreads(["thr_absent", "thr_busy"]);
+  threads.set(
+    "thr_user",
+    makeThreadResponse({
+      id: "thr_user",
+      status: "idle",
+      environmentId: "env_busy",
+    }),
+  );
+  const environments = [
+    ...Array.from({ length: 247 }, (_, i) =>
+      heldEnvironment(`env_other_${i}`, `thr_other_${i}`),
+    ),
+    heldEnvironment("env_busy", "thr_busy"),
+  ];
+  const lists = saturableThreadList();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000_000);
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    { environments, listInEnvironment: lists.listInEnvironment },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard.mock.calls).toEqual([[["thr_absent"]]]);
+    expect(lists.listed).toEqual(["env_busy"]);
+    expect(
+      host.bb.storage
+        .database()
+        .prepare(
+          "SELECT thread_id, outcome FROM archive_cleanup ORDER BY thread_id",
+        )
+        .all(),
+    ).toEqual([{ thread_id: "thr_absent", outcome: "cleared" }]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+it("keeps archived storage and stops the pass when the server's thread read queue is full", async () => {
+  const threads = archivedThreads(["thr_one", "thr_two"]);
+  const environments = [
+    heldEnvironment("env_thr_one", "thr_one"),
+    heldEnvironment("env_thr_two", "thr_two"),
+  ];
+  const lists = saturableThreadList();
+  let now = 1_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  let full = true;
+  const { host, discard, start } = archivedStorageHost(
+    threads,
+    () => ({ hostId: "host_test" }),
+    () => "host_test",
+    {
+      environments,
+      listInEnvironment: async (environmentId) => {
+        await lists.listInEnvironment(environmentId);
+        if (full)
+          throw new experimental_BbHttpError({
+            status: 503,
+            code: null,
+            message: "DB read worker 0 already has 32 tasks waiting",
+            body: null,
+          });
+      },
+    },
+  );
+  try {
+    await start();
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard).not.toHaveBeenCalled();
+    expect(lists.listed).toEqual(["env_thr_one"]);
+    const rows = () =>
+      host.bb.storage
+        .database()
+        .prepare(
+          "SELECT thread_id, outcome, failure_count FROM archive_cleanup ORDER BY thread_id",
+        )
+        .all();
+    expect(rows()).toEqual([
+      { thread_id: "thr_one", outcome: null, failure_count: 1 },
+      { thread_id: "thr_two", outcome: null, failure_count: 0 },
+    ]);
+
+    full = false;
+    now += 60_000;
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    now += 60_000;
+    await host.harness.behavior.runSchedule("archived-storage-backfill");
+    expect(discard.mock.calls.flat(2).sort()).toEqual(["thr_one", "thr_two"]);
+  } finally {
+    clock.mockRestore();
+    await host.harness.lifecycle.dispose();
   }
 });
