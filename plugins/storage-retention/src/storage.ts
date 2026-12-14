@@ -1719,20 +1719,19 @@ export function createStorage(
     const release = await acquire(hostId, started);
     try {
       const rootPath = await storageRoot(hostId);
-      const current = await bb.sdk.threads.get({ threadId });
-      if (["starting", "active", "stopping"].includes(current.status))
-        throw new Error("Stop the thread before clearing its storage");
-      if (archivedAt !== null) {
-        if (
-          current.archivedAt !== archivedAt ||
-          current.deletedAt !== null ||
-          current.pinnedAt !== null ||
-          current.archivedAt + ARCHIVE_UNDO_GRACE_MS > Date.now()
-        )
-          return "skipped";
+      const clearable = async () => {
+        const current = await bb.sdk.threads.get({ threadId });
         if (["starting", "active", "stopping"].includes(current.status))
           throw new Error("Stop the thread before clearing its storage");
-      }
+        return (
+          archivedAt === null ||
+          (current.archivedAt === archivedAt &&
+            current.deletedAt === null &&
+            current.pinnedAt === null &&
+            current.archivedAt + ARCHIVE_UNDO_GRACE_MS <= Date.now())
+        );
+      };
+      if (!(await clearable())) return "skipped";
       const workspace = await readWorkspace(
         rootPath,
         await readEnvironments(hostId),
@@ -1744,11 +1743,13 @@ export function createStorage(
           `This thread’s storage contains the folder ${workspace.path}, which an environment still uses`,
         );
       }
+      if (!(await clearable())) return "skipped";
       if (workspace !== undefined) await releaseWorkspace(workspace);
       const removedBytes =
         archivedAt === null
           ? null
           : await measureThreadStorage(hostId, rootPath, threadId);
+      if (!(await clearable())) return "skipped";
       await worker.call(
         "discard",
         { rootPath, names: [threadId], recreate: true },
