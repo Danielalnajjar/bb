@@ -15,11 +15,65 @@ const SECRETS_DESCRIPTION =
   "Headers whose values the person types into a masked form after approving, for example " +
   '[{ "kind": "header", "name": "Authorization", "description": "Linear API key" }]. ' +
   "Never put a key, token or password in any argument, and never ask the person for one in chat.";
+const clientCredentialsSchema = z
+  .enum(["secret", "private_key"])
+  .optional()
+  .describe(
+    "For a server that signs bb in as a machine (OAuth client credentials, no person signs in): after approving, the person types a client ID and a client secret (secret) or private key (private_key) into a masked form. " +
+      "A machine sign-in acts for bb, not for a person: every agent that can use this connection (see Who can use it) acts with these credentials. Never put a value here.",
+  );
 const REASON_DESCRIPTION =
   "One sentence for the person on why, shown on the card.";
 const reasonSchema = z.string().trim().min(1).max(500);
 const AUDIENCE_DESCRIPTION =
   "By default it is for every thread in every project; the card lets the person narrow it to this project or this thread before approving.";
+const commandSchema = z
+  .strictObject({
+    machine: z
+      .string()
+      .optional()
+      .describe(
+        "The machine to run it on (name or id). Default: this thread's machine.",
+      ),
+    program: z
+      .string()
+      .min(1)
+      .describe(
+        "The program, for example npx or /usr/local/bin/my-server. bb finds its full path on that machine.",
+      ),
+    args: z
+      .array(z.string())
+      .max(256)
+      .optional()
+      .describe(
+        "Its arguments, one per entry. Nothing is expanded: no shell, no $VARS.",
+      ),
+    cwd: z
+      .string()
+      .optional()
+      .describe("Absolute working directory. Default: the home directory."),
+    env: z
+      .array(z.string())
+      .max(64)
+      .optional()
+      .describe(
+        "Names of environment variables it needs. The person types the values into a masked card; never put a value here.",
+      ),
+  })
+  .describe(
+    "A local MCP server that speaks MCP over stdio: bb runs this command on a machine. Running it needs the person's approval of the exact command, which the card shows.",
+  );
+
+function toCommandRequest(input: z.infer<typeof commandSchema>) {
+  return {
+    command: input.program,
+    ...(input.machine === undefined ? {} : { machine: input.machine }),
+    ...(input.args === undefined ? {} : { args: input.args }),
+    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+    ...(input.env === undefined ? {} : { env: input.env }),
+  };
+}
+
 const homeSchema = z
   .enum(["global", "project"])
   .optional()
@@ -90,14 +144,21 @@ export function registerManageTools(
   bb.agents.registerTool({
     name: "bb_mcp_add_connection",
     description:
-      "Ask the person to connect a remote MCP server to bb. bb shows them a card with exactly what will be added; " +
+      "Ask the person to connect an MCP server to bb: a remote one by url, or a local one by command, which bb runs on a machine. " +
+      "bb shows them a card with exactly what will be added and, for a command, exactly what will run; " +
       `nothing is added until they approve. ${AUDIENCE_DESCRIPTION} ` +
       "If the server needs an API key, declare it in secrets and the person types it into a masked form; " +
       "if it uses OAuth, declare nothing: the person signs in after approving. " +
       "The result arrives later as a message: do not call again while waiting.",
     parameters: z.strictObject({
       name: z.string().describe("Display name, for example Linear."),
-      url: z.string().describe("The server's MCP address (http or https)."),
+      url: z
+        .string()
+        .optional()
+        .describe(
+          "The server's MCP address (http or https). Give this or command.",
+        ),
+      command: commandSchema.optional(),
       slug: z
         .string()
         .optional()
@@ -109,6 +170,7 @@ export function registerManageTools(
         .max(8)
         .optional()
         .describe(SECRETS_DESCRIPTION),
+      clientCredentials: clientCredentialsSchema,
       home: homeSchema,
       thisThreadOnly: thisThreadOnlySchema,
       reason: reasonSchema.describe(REASON_DESCRIPTION),
@@ -123,9 +185,15 @@ export function registerManageTools(
       run(() =>
         manage.add(contextOf(context), {
           name: input.name,
-          url: input.url,
+          ...(input.url === undefined ? {} : { url: input.url }),
+          ...(input.command === undefined
+            ? {}
+            : { command: toCommandRequest(input.command) }),
           ...(input.slug === undefined ? {} : { slug: input.slug }),
           ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
+          ...(input.clientCredentials === undefined
+            ? {}
+            : { clientCredentials: input.clientCredentials }),
           ...(input.home === undefined ? {} : { home: input.home }),
           ...(input.thisThreadOnly === true
             ? { threads: "thread" as const }
@@ -227,6 +295,11 @@ export function registerManageTools(
         ),
       name: z.string().optional().describe("A new display name."),
       url: z.string().optional().describe("A new address."),
+      command: commandSchema
+        .optional()
+        .describe(
+          "A new command for a connection that runs one. The person approves exactly what will run; send it on its own, without other changes.",
+        ),
       secrets: z
         .array(secretSpecSchema)
         .max(8)
@@ -234,6 +307,7 @@ export function registerManageTools(
         .describe(
           `New header values for the person to enter. ${SECRETS_DESCRIPTION}`,
         ),
+      clientCredentials: clientCredentialsSchema,
       home: z
         .enum(["project", "global"])
         .optional()
@@ -277,7 +351,13 @@ export function registerManageTools(
             : { toolsOff: input.tools.disable }),
           ...(input.name === undefined ? {} : { name: input.name }),
           ...(input.url === undefined ? {} : { url: input.url }),
+          ...(input.command === undefined
+            ? {}
+            : { command: toCommandRequest(input.command) }),
           ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
+          ...(input.clientCredentials === undefined
+            ? {}
+            : { clientCredentials: input.clientCredentials }),
           ...(input.home === undefined
             ? {}
             : {

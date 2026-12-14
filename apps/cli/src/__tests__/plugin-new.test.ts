@@ -87,6 +87,32 @@ describe("bb plugin new dependency install", () => {
     expect(logged).not.toContain("  npm install --include=dev");
   });
 
+  it("opts in to Next with an SDK pin that survives production installs", async () => {
+    await runPluginNew(["extras", "--next"]);
+    const dir = join(workDir, "bb-plugin-extras");
+    const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+    expect(pkg.dependencies["@get-bb/plugin-sdk"]).toBe(PLUGIN_SDK_VERSION);
+    expect(pkg.devDependencies["@get-bb/plugin-sdk"]).toBeUndefined();
+    expect(pkg.dependencies.valibot).toBeDefined();
+    expect(pkg.dependencies.zod).toBeUndefined();
+    expect(await readFile(join(dir, "server.ts"), "utf8")).toContain(
+      "definePlugin({ inject, apply })",
+    );
+    const app = await readFile(join(dir, "app.tsx"), "utf8");
+    expect(app).toContain('runtime: "app"');
+    expect(app).toContain("useObserve(todos.list())");
+    const server = await readFile(join(dir, "server.ts"), "utf8");
+    expect(server).toContain("items.set(");
+    expect(server).not.toContain("ctx.invalidate");
+    expect(app).not.toMatch(/legacy|useRealtime|refetch/);
+    expect(await readFile(join(dir, "todos.ts"), "utf8")).toContain(
+      'defineService("extras:todos"',
+    );
+    expect(await readFile(join(dir, "README.md"), "utf8")).toContain(
+      "extras:extras",
+    );
+  });
+
   it("accepts a tree npm hoisted to a workspace root", async () => {
     await writeFile(
       join(workDir, "package.json"),

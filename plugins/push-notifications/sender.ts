@@ -1,3 +1,4 @@
+import type { Threads } from "@get-bb/plugin-sdk/next";
 import { randomUUID } from "node:crypto";
 import type {
   BbPluginApi,
@@ -8,8 +9,6 @@ import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 import {
-  CLIENT_NOTIFICATION_CHANNEL,
-  CLIENT_NOTIFICATION_DISMISS_CHANNEL,
   deliveryChannelSchema,
   NOTIFICATION_BODY_MAX_LENGTH,
   NOTIFICATION_TITLE_MAX_LENGTH,
@@ -184,6 +183,7 @@ export type PushSenderFetch = (
     headers: Record<string, string>;
     body: string;
     dispatcher: Dispatcher;
+    signal?: AbortSignal;
   },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
@@ -210,7 +210,7 @@ interface PendingExpoReceipt {
 }
 
 export interface PushSender {
-  checkExpoReceipts(): Promise<void>;
+  checkExpoReceipts(signal: AbortSignal): Promise<void>;
   getLastOutcome(): LastSendOutcome;
   onInteractionPending(
     payload: PluginThreadEventPayloads["interaction.pending"],
@@ -231,6 +231,9 @@ export interface PushSender {
 }
 
 export interface CreatePushSenderArgs {
+  notify(message: ClientNotification): Promise<void>;
+  dismiss(message: ClientNotificationDismissal): Promise<void>;
+  threads: Threads;
   bb: BbPluginApi;
   subscriptions: PushSubscriptionStore;
   getExpoPushUrl(): Promise<string>;
@@ -456,9 +459,9 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     if (kinds.size === 0) return null;
     let interaction: PendingInteraction | null = null;
     if (kinds.has("pending-interaction")) {
-      const interactions = await bb.sdk.threads.interactions.list({
-        threadId: thread.id,
-      });
+      const interactions = await args.threads
+        .byId(thread.id)
+        .interactions.list();
       interaction =
         interactions.find((candidate) => candidate.status === "pending") ??
         null;
@@ -485,7 +488,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     threadId: string,
   ): Promise<string | null> {
     try {
-      return threadDisplayTitle(await bb.sdk.threads.get({ threadId }));
+      return threadDisplayTitle(await args.threads.byId(threadId).get());
     } catch {
       return null;
     }
@@ -497,7 +500,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
   ): Promise<void> {
     let thread: ThreadResponse;
     try {
-      thread = await bb.sdk.threads.get({ threadId });
+      thread = await args.threads.byId(threadId).get();
     } catch {
       return;
     }
@@ -619,7 +622,10 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     threadId: string,
     eventAt: number,
   ): Promise<ThreadResponse | null> {
-    const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+    const thread = await args.threads
+      .byId(threadId)
+      .get()
+      .catch(() => null);
     return thread !== null &&
       isLive(thread) &&
       (thread.lastReadAt ?? 0) < eventAt
@@ -686,7 +692,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
         channel !== "mobile",
     );
     if (channels.length > 0) {
-      bb.realtime.publish(CLIENT_NOTIFICATION_CHANNEL, {
+      await args.notify({
         ...notification.message,
         channels,
       } satisfies ClientNotification);
@@ -746,7 +752,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     const key = `${DELIVERED_THREAD_KEY_PREFIX}${threadId}`;
     if ((await bb.storage.kv.get<unknown>(key)) === undefined) return;
     await bb.storage.kv.delete(key);
-    bb.realtime.publish(CLIENT_NOTIFICATION_DISMISS_CHANNEL, {
+    await args.dismiss({
       threadId,
     } satisfies ClientNotificationDismissal);
     const rows = await subscriptions.list();
@@ -783,7 +789,10 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     let thread: OutgoingNotification["thread"] = null;
     if (input.threadId !== undefined) {
       const threadId = input.threadId;
-      const found = await bb.sdk.threads.get({ threadId }).catch(() => null);
+      const found = await args.threads
+        .byId(threadId)
+        .get()
+        .catch(() => null);
       if (found === null || found.deletedAt !== null) {
         throw new SendNotificationError(
           "thread_not_found",
@@ -957,7 +966,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     return due;
   }
 
-  async function sweepExpoReceipts(): Promise<void> {
+  async function sweepExpoReceipts(signal: AbortSignal): Promise<void> {
     if (!running) return;
     const due = await dueExpoReceipts();
     if (due.length === 0) return;
@@ -966,11 +975,13 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
       await args.getExpoPushUrl(),
     ).toString();
     for (const batch of chunks(due, EXPO_RECEIPT_BATCH_SIZE)) {
+      if (signal.aborted) return;
       const activeDispatcher = running ? dispatcher : null;
       if (activeDispatcher === null) return;
       let responseText: string;
       try {
         const response = await fetchImpl(receiptsUrl, {
+          signal,
           method: "POST",
           headers: {
             accept: "application/json",
@@ -983,6 +994,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
         });
         responseText = await response.text();
       } catch {
+        if (signal.aborted) return;
         warnNetworkFailure(
           `Expo push receipt request failed for ${due.length} tickets`,
         );
@@ -1004,6 +1016,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
         continue;
       }
       for (const pending of batch) {
+        if (signal.aborted) return;
         const receipt = parsed.data.data[pending.ticketId];
         if (receipt === undefined) continue;
         if (receipt.status === "error") {
@@ -1039,8 +1052,8 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
   }
 
   return {
-    checkExpoReceipts() {
-      const check = sweepExpoReceipts();
+    checkExpoReceipts(signal) {
+      const check = sweepExpoReceipts(signal);
       const tracked = check.then(
         () => undefined,
         () => undefined,

@@ -1190,6 +1190,11 @@ const EXPERIMENT_DEFINITIONS: Record<
     description:
       "Connect an MCP server to bb once and its tools are there for agents. Manage connections with bb mcp-gateway; header values such as API keys are stored encrypted on this server and are never shown again.",
   },
+  reasoningSlider: {
+    label: "Reasoning slider",
+    description:
+      "Adjust reasoning in the model picker with a stepped slider. Tap the level name for the full list. Providers with custom choices keep the list.",
+  },
   sidebarPagination: {
     label: "Sidebar pagination",
     description:
@@ -1565,7 +1570,7 @@ export function SettingsView() {
   }
 
   return (
-    <PageShell contentClassName="pt-4 md:pt-5">
+    <PageShell key={location.pathname} contentClassName="pt-4 md:pt-5">
       <div className="mx-auto w-full max-w-3xl pb-10">
         {activeSection === null || settingsPageOwnsHeader(activeSection) ? (
           content

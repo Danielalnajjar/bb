@@ -12,11 +12,19 @@ import type {
 import { rankByWords } from "@bb/text-utils";
 import { z } from "zod";
 import type { Scope } from "./access.js";
+import type { AppsService } from "./apps/service.js";
 import { ConnectionError } from "./connections.js";
-import type { Gateway } from "./engine/gateway.js";
-import { MANAGE_TOOL_NAMES, registerManageTools } from "./manage-tools.js";
+import type { CatalogTool, Gateway } from "./engine/gateway.js";
+import {
+  MANAGE_TOOL_NAMES,
+  registerManageTools,
+  toToolResult,
+} from "./manage-tools.js";
 import type { Manage } from "./manage.js";
 import type { ConnectionService, ToolSummary } from "./service.js";
+import { projectionModeOf } from "./projected.js";
+import type { SkillLoader } from "./skill-loader.js";
+import { SKILL_TOOL_NAMES, registerSkillTools } from "./skill-tools.js";
 import type { Principal } from "./tokens.js";
 
 export const AGENT_TOOL_NAMES = [
@@ -27,6 +35,7 @@ export const AGENT_TOOL_NAMES = [
   "bb_mcp_list_resources",
   "bb_mcp_read_resource",
   "bb_mcp_get_prompt",
+  ...SKILL_TOOL_NAMES,
   ...MANAGE_TOOL_NAMES,
 ] as const;
 
@@ -163,16 +172,67 @@ export function promptToAgentResult(
   };
 }
 
+export async function callThroughGateway(
+  gateway: Pick<Gateway, "callTool">,
+  input: { name: string; arguments: Record<string, unknown> },
+  context: {
+    threadId: string;
+    projectId: string;
+    callId?: string;
+    signal: AbortSignal;
+  },
+  apps: AppsService | null = null,
+): Promise<PluginAgentToolResult> {
+  try {
+    const capture = apps?.begin({
+      name: input.name,
+      arguments: input.arguments,
+      context: {
+        threadId: context.threadId,
+        projectId: context.projectId,
+        callId: typeof context.callId === "string" ? context.callId : null,
+        signal: context.signal,
+      },
+    });
+    const result = await gateway.callTool({
+      name: input.name,
+      arguments: input.arguments,
+      principal: principalOf(context),
+      signal: context.signal,
+    });
+    await capture?.settle(result).catch(() => undefined);
+    return toAgentResult(result);
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export function connectionsLine(
+  enabled: readonly { slug: string; name: string }[],
+): string {
+  return enabled
+    .map((connection) => `${connection.slug} (${connection.name})`)
+    .join(", ");
+}
+
 export function registerAgentTools(
   bb: Pick<BbPluginApi, "agents">,
-  deps: { service: ConnectionService; gateway: Gateway; manage: Manage },
+  deps: {
+    service: ConnectionService;
+    gateway: Gateway;
+    manage: Manage;
+    skills: SkillLoader;
+    namespacedTools?: boolean;
+    apps?: AppsService;
+  },
 ): void {
   const { service, gateway } = deps;
+  const apps = deps.apps ?? null;
 
   bb.agents.registerTool({
     name: "bb_mcp_list_connections",
     description:
-      "List the MCP servers connected to bb (its MCP connections) that this thread can see: short name, name, address and whether each is on for this thread.",
+      "List the MCP servers connected to bb (its MCP connections) that this thread can see: short name, name, address, whether each is on for this thread, and whether it needs a sign-in or refused bb's credentials.",
     parameters: z.strictObject({}),
     presentation: {
       label: {
@@ -185,9 +245,16 @@ export function registerAgentTools(
         service.access(scopeOf(context)).map((entry) => ({
           connection: entry.connection,
           name: entry.name,
-          url: entry.url,
+          ...(entry.command === null
+            ? { url: entry.url }
+            : { command: entry.command }),
           on: entry.on,
           home: entry.homeProjectId === null ? "all projects" : "this project",
+          ...(entry.credentialsRefused
+            ? { signIn: "credentials refused" }
+            : entry.needsSignIn
+              ? { signIn: "needs sign-in" }
+              : {}),
         })),
       ),
   });
@@ -264,26 +331,20 @@ export function registerAgentTools(
         completed: "Called an MCP tool",
       },
     },
-    async execute({ name, arguments: args }, context) {
-      try {
-        return toAgentResult(
-          await gateway.callTool({
-            name,
-            arguments: args ?? {},
-            principal: principalOf(context),
-            signal: context.signal,
-          }),
-        );
-      } catch (error) {
-        return failure(error);
-      }
-    },
+    execute: ({ name, arguments: args }, context) =>
+      callThroughGateway(
+        gateway,
+        { name, arguments: args ?? {} },
+        context,
+        apps,
+      ),
   });
 
   bb.agents.registerTool({
     name: "bb_mcp_test_connection",
     description:
-      "Check that bb can reach one MCP connection, and report the server's name, protocol version and tool count, or the error.",
+      "Check that bb can reach one MCP connection, and report the server's name, protocol version and tool count, or the error. " +
+      "For a connection that runs a command nobody has approved yet, this asks the person to approve it in a card first.",
     parameters: z.strictObject({
       connection: z.string().describe("The connection's short name."),
     }),
@@ -293,9 +354,23 @@ export function registerAgentTools(
         completed: "Tested an MCP connection",
       },
     },
-    async execute({ connection }) {
+    async execute({ connection }, context) {
       try {
-        return json(await service.test(connection));
+        const probe = await service.test(connection);
+        if (!probe.ok && probe.reason === "needs_approval") {
+          return toToolResult(
+            await deps.manage.approveLaunch(
+              {
+                threadId: context.threadId,
+                projectId: context.projectId,
+                signal: context.signal,
+                via: "tool",
+              },
+              { connection },
+            ),
+          );
+        }
+        return json(probe);
       } catch (error) {
         if (error instanceof ConnectionError) return failure(error);
         throw error;
@@ -508,22 +583,33 @@ export function registerAgentTools(
     },
   });
 
+  registerSkillTools(bb, deps.skills);
   registerManageTools(bb, deps.manage);
 
-  bb.agents.configure(() => ({
-    tools: [...AGENT_TOOL_NAMES],
-    skills: ["mcp-gateway"],
-  }));
-
-  bb.agents.contributeInstructions((context) => {
-    const enabled = service.visible(scopeOf(context));
+  const connectionsInstructions = (scope: Scope): string | null => {
+    const enabled = service.visible(scope);
     if (enabled.length === 0) return null;
-    const names = enabled
-      .map((connection) => `${connection.slug} (${connection.name})`)
-      .join(", ");
     return (
-      `bb is connected to these MCP servers: ${names}. ` +
-      "Find their tools with bb_mcp_search_tools and call one with bb_mcp_call_tool; their resources and prompts with bb_mcp_list_resources."
+      `bb is connected to these MCP servers: ${connectionsLine(enabled)}. ` +
+      "Find their tools with bb_mcp_search_tools and call one with bb_mcp_call_tool; their resources and prompts with bb_mcp_list_resources." +
+      " A connection that needs a sign-in shows no tools until the person signs in; bb_mcp_sign_in asks them." +
+      " Some serve skills: bb_mcp_list_skills lists them; load one with bb_mcp_load_skill before its kind of task."
     );
+  };
+
+  bb.agents.configure((context) => {
+    const instructions =
+      deps.namespacedTools === true &&
+      projectionModeOf(context) === "namespaced"
+        ? null
+        : connectionsInstructions({
+            threadId: context.thread.id,
+            projectId: context.project.id,
+          });
+    return {
+      tools: [...AGENT_TOOL_NAMES],
+      skills: ["mcp-gateway"],
+      ...(instructions === null ? {} : { instructions }),
+    };
   });
 }

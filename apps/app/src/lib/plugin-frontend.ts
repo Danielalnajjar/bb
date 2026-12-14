@@ -27,7 +27,21 @@ import { pluginShellSummaryQueryOptions } from "@/hooks/queries/plugin-shell-sum
 import { isPluginAccessDenied } from "@/lib/plugin-shell-access";
 import { toast as pluginToast } from "@/lib/plugin-sonner";
 import { isOfficialPlugin } from "@/lib/official-plugins";
+import {
+  focusedPluginActions,
+  useBindPluginActionContext,
+} from "./plugin-action-context-provider";
+import { useAppNavigationHost } from "./app-navigation-host";
+import {
+  appRealtime,
+  appActions,
+  scopeAppActions,
+  createClientRegistry,
+} from "@get-bb/plugin-sdk/internal/plugin-app-collector";
 import { appQueryClient } from "./app-query-client";
+import { wsManager } from "./ws";
+import { createAppWorkspace, createAppResources } from "./app-resources";
+import { createAppThreads } from "./app-threads";
 import {
   setServerPluginsStarting,
   setPluginFrontendReconcilePending,
@@ -39,6 +53,8 @@ import type {
   PluginSdkApp,
 } from "@get-bb/plugin-sdk";
 import { normalizePluginThreadRowStatus } from "@get-bb/plugin-sdk/internal/composer-customization-validation";
+import { usePluginId } from "@/components/plugin/plugin-context";
+import { createAppOutlet } from "@/components/plugin/AppOutlet";
 import { resetCrashedPluginSlots } from "@/components/plugin/PluginSlotMount";
 import { runWithPluginDomIsolationAsync } from "./foreign-dom-mutation-guard";
 import {
@@ -76,6 +92,7 @@ import {
   retiredPluginSdkAppMembers,
 } from "./plugin-sdk-app-impl";
 import {
+  getPluginAppContext,
   beginPluginSlotBatch,
   flushPluginSlotChanges,
   removePluginSlotRegistrations,
@@ -223,6 +240,7 @@ export async function loadPluginFrontend(
 }
 
 export interface BbPluginRuntime {
+  useAppContext(): object | undefined;
   react: unknown;
   reactDom: unknown;
   reactDomClient: unknown;
@@ -262,6 +280,16 @@ export function installPluginRuntime(): BbPluginRuntime {
     reactDomClient,
     jsxRuntime,
     jsxDevRuntime,
+    useAppContext() {
+      const id = usePluginId();
+      const root = getPluginAppContext(id);
+      const bind = useBindPluginActionContext();
+      const host = useAppNavigationHost();
+      return react.useMemo(
+        () => scopeAppActions(root, () => bind(id, () => host)),
+        [root, id, bind, host],
+      );
+    },
     pluginSdkApp: {
       ...pluginSdkAppImplementation,
       ...retiredPluginSdkAppMembers,
@@ -411,6 +439,7 @@ function appendPluginImportRetry(url: string, retryCount: number): string {
 }
 
 interface PluginFrontendReconcileState {
+  clients: ReturnType<typeof createClientRegistry>;
   records: Map<string, PluginFrontendRecord>;
   appliedHashes: Map<string, string>;
   failedImportAttempts: Map<string, { hash: string; count: number }>;
@@ -427,6 +456,7 @@ export function createPluginFrontendReconcileState(): PluginFrontendReconcileSta
     records: new Map(),
     appliedHashes: new Map(),
     failedImportAttempts: new Map(),
+    clients: createClientRegistry(),
     activeGenerations: new Map(),
     generationByPluginId: new Map(),
     pendingControllers: new Map(),
@@ -961,6 +991,35 @@ async function reconcileCandidate(
     return;
   }
 
+  const controller = new AbortController();
+  const clients = state.clients.stage(
+    pluginId,
+    controller.signal,
+    async (read, signal, publish) => {
+      const { watchRpcStream, rpcQueryHostFor } =
+        await import("./plugin-sdk-hooks");
+      if (signal.aborted) return;
+      await watchRpcStream(
+        rpcQueryHostFor(read.pluginId, appQueryClient),
+        read,
+        signal,
+        publish,
+      );
+    },
+    createAppThreads(appQueryClient, controller.signal),
+    {
+      ...createAppResources(appQueryClient, controller.signal),
+      "@bb/realtime": appRealtime(pluginId, controller.signal, (receive) =>
+        wsManager.onPluginSignal(receive),
+      ),
+      ...appActions(
+        controller.signal,
+        () => focusedPluginActions(pluginId),
+        createAppWorkspace(appQueryClient, controller.signal),
+      ),
+    },
+  );
+  let appContext: object | undefined;
   let collected: ReturnType<typeof collectPluginAppRegistrations>;
   try {
     const definition = record.module.default;
@@ -969,10 +1028,30 @@ async function reconcileCandidate(
         "the bundle's default export is not definePluginApp(...) from @get-bb/plugin-sdk/app",
       );
     }
-    collected = collectPluginAppRegistrations(definition, (message) => {
-      deps.warn(`[plugin:${pluginId}] ${message}`);
-    });
+    collected = collectPluginAppRegistrations(
+      definition,
+      (message) => {
+        deps.warn(`[plugin:${pluginId}] ${message}`);
+      },
+      createAppOutlet,
+      {
+        signal: controller.signal,
+        async call(id, method, input, signal) {
+          const { callPluginRpc } = await import("./plugin-sdk-hooks");
+          signal.throwIfAborted();
+          return callPluginRpc(fetch, id, method, input, signal);
+        },
+      },
+      clients.binding,
+      {
+        pluginId,
+        capture(context) {
+          appContext = context;
+        },
+      },
+    );
   } catch (error) {
+    controller.abort();
     const message = errorMessage(error);
     deps.warn(`[plugin:${pluginId}] frontend registration failed: ${message}`);
     await deactivateCommittedGeneration(pluginId, state, deps);
@@ -1009,7 +1088,6 @@ async function reconcileCandidate(
     deps,
     false,
   );
-  const controller = new AbortController();
   const statusOwner = Symbol(
     `${pluginId}:content-script-generation:${generation}`,
   );
@@ -1056,7 +1134,11 @@ async function reconcileCandidate(
   }
 
   state.activeGenerations.set(pluginId, activationResult.activation);
-  deps.setRegistrations(pluginId, collected);
+  clients.commit();
+  deps.setRegistrations(
+    pluginId,
+    appContext ? Object.assign(collected, { appContext }) : collected,
+  );
   if (replacesActiveGeneration) deps.flushSlotBatch();
   state.records.set(pluginId, record);
   state.appliedHashes.set(pluginId, candidate.bundle.hash);

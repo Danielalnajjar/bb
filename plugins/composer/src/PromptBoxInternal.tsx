@@ -47,7 +47,7 @@ import {
   type Ref,
 } from "react";
 import {
-  commandPillDismissedRangeEnd,
+  pillDismissedRangeEnd,
   findActiveTrigger,
   type ActiveTrigger,
   type TypeaheadTrigger,
@@ -1209,7 +1209,7 @@ export function PromptBoxInternal({
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<
     string | null
   >(null);
-  const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(
+  const [expandedImagePath, setExpandedImagePath] = useState<string | null>(
     null,
   );
   const [activeHistoryIndex, setActiveHistoryIndex] = useState<number | null>(
@@ -2522,6 +2522,10 @@ export function PromptBoxInternal({
       if (!currentEditor || activeTrigger?.kind !== "mention") return;
 
       const replacement = item.text.trim();
+      const trailingText = mentionPillTrailingText(
+        currentEditor.state.doc,
+        activeTrigger.to,
+      );
       insertPromptMentionPill({
         editor: currentEditor,
         range: { from: activeTrigger.from, to: activeTrigger.to },
@@ -2533,13 +2537,13 @@ export function PromptBoxInternal({
               : `${activeTrigger.char}${replacement}`,
           },
         ],
-        trailingText: mentionPillTrailingText(
-          currentEditor.state.doc,
-          activeTrigger.to,
-        ),
+        trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: activeTrigger.from + 2,
+          end: pillDismissedRangeEnd({
+            triggerPosition: activeTrigger.from,
+            trailingText,
+          }),
           hasLeftRange: false,
           reopenBeforeOffset: null,
         },
@@ -2570,7 +2574,7 @@ export function PromptBoxInternal({
         trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: commandPillDismissedRangeEnd({
+          end: pillDismissedRangeEnd({
             triggerPosition: activeTrigger.from,
             trailingText,
           }),
@@ -3373,8 +3377,8 @@ export function PromptBoxInternal({
               attachments={attachments}
               pendingUploads={pendingUploads}
               attachmentProjectId={attachmentProjectId}
-              expandedImageIndex={expandedImageIndex}
-              onExpandedImageIndexChange={setExpandedImageIndex}
+              expandedImagePath={expandedImagePath}
+              onExpandedImagePathChange={setExpandedImagePath}
               onRemoveAttachment={
                 onUpdateAttachments ? removeAttachment : undefined
               }
@@ -3485,8 +3489,8 @@ export function PromptBoxInternal({
                   attachments={attachments}
                   pendingUploads={pendingUploads}
                   attachmentProjectId={attachmentProjectId}
-                  expandedImageIndex={expandedImageIndex}
-                  onExpandedImageIndexChange={setExpandedImageIndex}
+                  expandedImagePath={expandedImagePath}
+                  onExpandedImagePathChange={setExpandedImagePath}
                   onRemoveAttachment={
                     onUpdateAttachments ? removeAttachment : undefined
                   }

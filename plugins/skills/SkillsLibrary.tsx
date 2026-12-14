@@ -1,9 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import {
-  useSdk,
-  useBbNavigate,
-  experimental_useProviders,
-} from "@get-bb/plugin-sdk/app";
+import { useSdk } from "@get-bb/plugin-sdk/app";
 import { MY_SKILLS, PANEL_PATH, type SkillsPage } from "./routes";
 import { SkillFile } from "./skill-file";
 import {
@@ -54,10 +50,15 @@ import {
 import { CreateSkillButton } from "./create-skill";
 import { registryEntryOptions } from "./detail-queries";
 
+import type app from "./app";
+import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
+const useSkillsContext = createContextHook<typeof app>();
+const EMPTY_PROVIDERS: readonly never[] = [];
 const EMPTY_SKILLS: readonly SkillSummary[] = [];
 
 function useProviderRoster(): ProviderRoster {
-  const providers = experimental_useProviders().providers;
+  const ctx = useSkillsContext();
+  const providers = useObserve(ctx.providers.observe()).data ?? EMPTY_PROVIDERS;
   return useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider])),
     [providers],
@@ -147,7 +148,7 @@ export function SkillsLibrary({ page }: { page: SkillsPage }) {
   const registry = sdk.skills.registry;
   const providerRoster = useProviderRoster();
   const queryClient = useQueryClient();
-  const navigate = useBbNavigate();
+  const { navigate: navigation, composer } = useSkillsContext();
   const routeSkillId = page.kind === "skill" ? page.id : undefined;
   const routeRegistrySkillId = page.kind === "registry" ? page.id : undefined;
   const [libraryQuery, setLibraryQuery] = useState("");
@@ -405,29 +406,29 @@ export function SkillsLibrary({ page }: { page: SkillsPage }) {
   );
   const openSkill = useCallback(
     (skill: SkillSummary) => {
-      navigate.toPluginPanel(PANEL_PATH, { subPath: `skill/${skill.id}` });
+      navigation.toPluginPanel(PANEL_PATH, { subPath: `skill/${skill.id}` });
     },
-    [navigate],
+    [navigation],
   );
   const editSkillViaThread = useCallback(
     (skill: SkillSummary) => {
-      navigate.toCompose({
+      composer.open({
         focusPrompt: true,
         initialPrompt: buildSkillEditThreadPrompt({
           id: skill.id,
           name: skill.name,
           path: skill.filePath,
         }),
-        experimental_replacePrompt: true,
+        replacePrompt: true,
       });
     },
-    [navigate],
+    [composer],
   );
   const openRegistrySkill = useCallback(
     (skill: RegistrySkill) => {
       const localSkill = findLocalRegistrySkill(skill);
       if (localSkill !== null) {
-        navigate.toPluginPanel(PANEL_PATH, {
+        navigation.toPluginPanel(PANEL_PATH, {
           subPath: `skill/${localSkill.id}`,
         });
         return;
@@ -437,36 +438,42 @@ export function SkillsLibrary({ page }: { page: SkillsPage }) {
         skill,
       );
       if (!isRegistryBrowseRoute) setRegistryPage(0);
-      navigate.toPluginPanel(PANEL_PATH, { subPath: `registry/${skill.id}` });
+      navigation.toPluginPanel(PANEL_PATH, { subPath: `registry/${skill.id}` });
     },
-    [findLocalRegistrySkill, isRegistryBrowseRoute, navigate, queryClient, sdk],
+    [
+      findLocalRegistrySkill,
+      isRegistryBrowseRoute,
+      navigation,
+      queryClient,
+      sdk,
+    ],
   );
   const handleRegistryQueryChange = useCallback((nextQuery: string) => {
     setRegistrySearch(nextQuery);
     setRegistryPage(0);
   }, []);
   const closeSkillDetail = useCallback(() => {
-    navigate.toPluginPanel(PANEL_PATH, { subPath: MY_SKILLS });
-  }, [navigate]);
+    navigation.toPluginPanel(PANEL_PATH, { subPath: MY_SKILLS });
+  }, [navigation]);
   const handleCreateSkill = useCallback(
     (prompt?: string) => {
-      navigate.toCompose({
+      composer.open({
         focusPrompt: true,
         initialPrompt: prompt ?? CREATE_SKILL_PROMPT,
-        experimental_replacePrompt: true,
+        replacePrompt: true,
       });
     },
-    [navigate],
+    [composer],
   );
   const forkRegistrySkill = useCallback(
     (skill: RegistrySkill) => {
-      navigate.toCompose({
+      composer.open({
         focusPrompt: true,
         initialPrompt: buildRegistrySkillReferencePrompt(skill),
-        experimental_replacePrompt: true,
+        replacePrompt: true,
       });
     },
-    [navigate],
+    [composer],
   );
   const registryDetail = registryDetailQuery.data ?? null;
   const selectedLocalRegistrySkill = selectedRegistrySkill

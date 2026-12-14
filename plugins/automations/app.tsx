@@ -1,10 +1,9 @@
 import {
-  definePluginApp,
   experimental_lazy,
   experimental_THREAD_INFO_SECTION_GROUPS,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
-import { composerCustomization } from "./composer";
+import { composerCustomization as automationMenu } from "./composer";
 import { PANEL_PATH, parseSubPath, useAutomation } from "./automation-route.js";
 
 const loadPanel = () => import("./panel.js");
@@ -32,20 +31,30 @@ function useAutomationsPageTitle({ subPath }: PluginNavPanelProps) {
     : { title: subPath === "browse" ? "Browse" : "Installed" };
 }
 
-export default definePluginApp((app) => {
-  app.composer.customize(composerCustomization);
-  app.slots.navPanel({
-    id: "automations",
-    title: "Automations",
-    icon: "Repeat",
-    path: PANEL_PATH,
-    component: AutomationsPanel,
-    experimental_usePageTitle: useAutomationsPageTitle,
-  });
-  app.slots.experimental_threadInfoSection({
-    id: "automations",
-    group: experimental_THREAD_INFO_SECTION_GROUPS.related,
-    order: 0,
-    component: AutomationsThreadInfoSection,
-  });
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import {
+  composerCustomization,
+  navigation,
+  threadInfoSection,
+} from "@get-bb/plugin-sdk/next/app";
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots", "navigate", "composer"],
+  apply(ctx) {
+    ctx.slots.register(composerCustomization, automationMenu);
+    ctx.slots.register(navigation, {
+      id: "automations",
+      title: "Automations",
+      icon: "Repeat",
+      path: PANEL_PATH,
+      component: AutomationsPanel,
+      usePageTitle: useAutomationsPageTitle,
+    });
+    ctx.slots.register(threadInfoSection, {
+      id: "automations",
+      group: experimental_THREAD_INFO_SECTION_GROUPS.related,
+      order: 0,
+      component: AutomationsThreadInfoSection,
+    });
+  },
 });

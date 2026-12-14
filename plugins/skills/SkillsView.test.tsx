@@ -2,6 +2,7 @@
 
 import { type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render as renderDom,
@@ -26,6 +27,7 @@ import {
   type RegistrySkill,
 } from "./skills-registry";
 import { SkillsOverview } from "./SkillsCollection";
+import { SkillFile } from "./skill-file";
 import { SkillsLibrary } from "./SkillsLibrary";
 const sdk = createBrowserBbSdk({
   baseUrl: "http://localhost",
@@ -35,7 +37,7 @@ const navigate = { toCompose: vi.fn(), toPluginPanel: vi.fn() };
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   useSdk: () => sdk,
   useBbNavigate: () => navigate,
-  experimental_useProviders: () => ({ providers: [] }),
+
   experimental_ProviderIcon: ({ provider }: { provider: { id: string } }) => (
     <svg data-provider-logo={provider.id} />
   ),
@@ -58,6 +60,23 @@ function queryWrapper() {
   };
 }
 function renderLibrary(subPath: string) {
+  const empty = { status: "ready", data: [] };
+  const store = { subscribe: () => () => {}, getSnapshot: () => empty };
+  vi.stubGlobal("__bbPluginRuntime", {
+    useAppContext: () => ({
+      composer: {
+        open: ({ replacePrompt, ...args }: { replacePrompt?: boolean }) =>
+          navigate.toCompose({
+            ...args,
+            experimental_replacePrompt: replacePrompt,
+          }),
+      },
+      navigate,
+      system: { observe: () => store },
+      hosts: { observe: () => store },
+      providers: { observe: () => store },
+    }),
+  });
   return renderDom(<SkillsLibrary page={parseSkillsPage(subPath)} />, {
     wrapper: queryWrapper(),
   });
@@ -70,6 +89,49 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("reacts to primary host changes without opening a different host when the primary is offline", () => {
+  const hosts = {
+    status: "ready",
+    data: [
+      { id: "temp", status: "connected", type: "ephemeral" },
+      { id: "one", status: "connected" },
+      { id: "two", status: "offline" },
+    ],
+  };
+  let config = {
+    status: "ready",
+    data: { primaryHostId: null as string | null },
+  };
+  const listeners = new Set<() => void>();
+  const ctx = {
+    hosts: {
+      observe: () => ({ getSnapshot: () => hosts, subscribe: () => () => {} }),
+    },
+    system: {
+      observe: () => ({
+        getSnapshot: () => config,
+        subscribe(fn: () => void) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      }),
+    },
+  };
+  vi.stubGlobal("__bbPluginRuntime", { useAppContext: () => ctx });
+  const view = renderDom(
+    <SkillFile path="/SKILL.md">
+      {(file) => <span>{file.hostId ?? "unavailable"}</span>}
+    </SkillFile>,
+  );
+  expect(view.container.textContent).toBe("one");
+  act(() => {
+    config = { status: "ready", data: { primaryHostId: "two" } };
+    for (const notify of listeners) notify();
+  });
+  expect(view.container.textContent).toBe("unavailable");
+  view.unmount();
+  expect(listeners.size).toBe(0);
+});
 function makeSkill(overrides: Partial<SkillSummary> = {}): SkillSummary {
   return {
     id: `skill_${"a".repeat(64)}`,

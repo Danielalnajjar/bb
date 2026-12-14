@@ -14,7 +14,9 @@ import {
   canonicalizePath,
   changesIgnoreRules,
   collectWorkspaceStatusChanges,
+  findGitWorkTree,
   resolveMetadataWatchSpecs,
+  type GitWorkTree,
   type WatchSubscriptionSpec,
 } from "./watch-specs.js";
 import {
@@ -62,9 +64,10 @@ class WorkspaceStatusWatcher {
   private readonly changeKinds = new Set<WorkspaceStatusWatchChangeKind>();
   private readonly configuredCwd: string;
   private disposed = false;
-  private gitWorkspace = false;
+  private gitWorkTree: GitWorkTree | null = null;
   private hasEmittedReady = false;
   private ignoredPathFilter: IgnoredPathFilter | null = null;
+  private layoutGeneration = 0;
   private metadataRetryAttempt = 0;
   private metadataRetryWarned = false;
   private metadataStartRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -173,12 +176,19 @@ class WorkspaceStatusWatcher {
     this.workspaceRootMonitor = null;
   }
 
-  private startDotGitMonitor(): void {
+  private resolveDotGitMonitorPath(gitWorkTree: GitWorkTree | null): string {
+    if (gitWorkTree && gitWorkTree.prefix.length > 0) {
+      return path.join(gitWorkTree.workTreePath, ".git");
+    }
+    return path.join(this.configuredCwd, ".git");
+  }
+
+  private startDotGitMonitor(targetPath: string): void {
     if (this.disposed || this.dotGitMonitor !== null) {
       return;
     }
     const monitor = new DirectoryReplacementMonitor({
-      targetPath: path.join(this.configuredCwd, ".git"),
+      targetPath,
       probeIntervalMs: this.args.identityProbeIntervalMs,
       onReplaced: () => {
         this.requestRebind();
@@ -219,6 +229,7 @@ class WorkspaceStatusWatcher {
   }
 
   private async rebindOnceAsync(): Promise<void> {
+    this.layoutGeneration += 1;
     this.clearMetadataRetryTimer();
     this.metadataRetryAttempt = 0;
     this.metadataRetryWarned = false;
@@ -231,18 +242,31 @@ class WorkspaceStatusWatcher {
     if (this.disposed) {
       return;
     }
-    this.gitWorkspace = await pathExists(path.join(this.args.cwd, ".git"));
+    let gitDiscoveryFailed = false;
+    try {
+      this.gitWorkTree = await findGitWorkTree(this.args.cwd);
+    } catch (error) {
+      this.gitWorkTree = null;
+      gitDiscoveryFailed = true;
+      this.reportGitDiscoveryFailure(error);
+    }
     if (this.disposed) {
       return;
     }
-    if (this.gitWorkspace) {
-      this.startDotGitMonitor();
+    const hasDotGitEntry =
+      this.gitWorkTree !== null ||
+      (await pathExists(path.join(this.args.cwd, ".git")));
+    if (this.disposed) {
+      return;
+    }
+    if (hasDotGitEntry) {
+      this.startDotGitMonitor(this.resolveDotGitMonitorPath(this.gitWorkTree));
     }
     await this.startWorkspaceRootWatchSubscriptionAsync(rootPath);
     if (this.disposed) {
       return;
     }
-    if (this.gitWorkspace) {
+    if (hasDotGitEntry || gitDiscoveryFailed) {
       await this.startMetadataWatchSubscriptionsAsync();
     }
     if (this.disposed) {
@@ -259,20 +283,39 @@ class WorkspaceStatusWatcher {
     if (this.disposed) {
       return;
     }
-    this.gitWorkspace = await pathExists(path.join(this.args.cwd, ".git"));
+    let gitDiscoveryFailed = false;
+    try {
+      this.gitWorkTree = await findGitWorkTree(this.args.cwd);
+    } catch (error) {
+      gitDiscoveryFailed = true;
+      this.reportGitDiscoveryFailure(error);
+    }
     if (this.disposed) {
       return;
     }
-    if (this.gitWorkspace) {
-      this.startDotGitMonitor();
+    const hasDotGitEntry =
+      this.gitWorkTree !== null ||
+      (await pathExists(path.join(this.args.cwd, ".git")));
+    if (this.disposed) {
+      return;
+    }
+    if (hasDotGitEntry) {
+      this.startDotGitMonitor(this.resolveDotGitMonitorPath(this.gitWorkTree));
     }
     await this.startWorkspaceRootWatchSubscriptionAsync(rootPath);
     if (this.disposed) {
       return;
     }
-    if (this.gitWorkspace) {
+    if (hasDotGitEntry || gitDiscoveryFailed) {
       this.startMetadataWatchSubscriptions();
     }
+  }
+
+  private reportGitDiscoveryFailure(error: unknown): void {
+    this.args.onWatchError({
+      message: `Folder Git repository discovery failed: ${toWatchErrorMessage(error)}`,
+      rootPath: this.args.cwd,
+    });
   }
 
   private startWorkspaceRootWatchSubscription(rootPath: string): void {
@@ -285,13 +328,14 @@ class WorkspaceStatusWatcher {
     if (this.disposed || this.subscriptions.has(rootPath)) {
       return;
     }
+    const layoutGeneration = this.layoutGeneration;
     const { failures, ignore, ignoredPathFilter } =
       await resolveWorkspaceRootIgnores({
         cwd: this.args.cwd,
-        gitRoot: this.gitWorkspace,
+        gitWorkTreePrefix: this.gitWorkTree?.prefix ?? null,
         rootPath,
       });
-    if (this.disposed) {
+    if (this.disposed || layoutGeneration !== this.layoutGeneration) {
       return;
     }
     for (const failure of failures) {
@@ -391,7 +435,7 @@ class WorkspaceStatusWatcher {
   private promoteToGitWorkspace(rootPath: string): void {
     if (
       this.disposed ||
-      this.gitWorkspace ||
+      this.gitWorkTree?.prefix === "" ||
       this.gitWorkspacePromotion !== null
     ) {
       return;
@@ -405,19 +449,30 @@ class WorkspaceStatusWatcher {
   }
 
   private async promoteToGitWorkspaceAsync(rootPath: string): Promise<void> {
-    if (!(await pathExists(path.join(this.args.cwd, ".git")))) {
+    let gitWorkTree: GitWorkTree | null;
+    try {
+      gitWorkTree = await findGitWorkTree(this.args.cwd);
+    } catch (error) {
+      this.reportGitDiscoveryFailure(error);
       return;
     }
-    const initialRootSubscription = this.subscriptions.get(rootPath);
-    if (initialRootSubscription) {
-      this.subscriptions.delete(rootPath);
-      await initialRootSubscription.dispose();
+    if (
+      !gitWorkTree ||
+      gitWorkTree.workTreePath === this.gitWorkTree?.workTreePath
+    ) {
+      return;
     }
+    this.layoutGeneration += 1;
+    this.clearMetadataRetryTimer();
+    this.metadataRetryAttempt = 0;
+    this.metadataRetryWarned = false;
+    this.stopDotGitMonitor();
+    await this.disposeAllSubscriptions();
     if (this.disposed) {
       return;
     }
-    this.gitWorkspace = true;
-    this.startDotGitMonitor();
+    this.gitWorkTree = gitWorkTree;
+    this.startDotGitMonitor(this.resolveDotGitMonitorPath(gitWorkTree));
     this.startWorkspaceRootWatchSubscription(rootPath);
     this.startMetadataWatchSubscriptions();
   }
@@ -467,10 +522,11 @@ class WorkspaceStatusWatcher {
   private async startMetadataWatchSubscriptionsAsync(
     metadataSpecs?: WatchSubscriptionSpec[] | null,
   ): Promise<void> {
+    const layoutGeneration = this.layoutGeneration;
     try {
       const resolvedMetadataSpecs =
         metadataSpecs ?? (await resolveMetadataWatchSpecs(this.args.cwd));
-      if (this.disposed) {
+      if (this.disposed || layoutGeneration !== this.layoutGeneration) {
         return;
       }
       if (!resolvedMetadataSpecs) {
@@ -483,7 +539,7 @@ class WorkspaceStatusWatcher {
         this.startWatchSubscription(spec);
       }
     } catch {
-      if (this.disposed) {
+      if (this.disposed || layoutGeneration !== this.layoutGeneration) {
         return;
       }
       this.scheduleMetadataWatchRetry();

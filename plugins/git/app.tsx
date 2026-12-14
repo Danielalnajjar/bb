@@ -1,6 +1,17 @@
+import {
+  defineSlot,
+  command,
+  threadAction,
+  type AppSlots,
+  threadContextItem,
+  threadInfoRow,
+  threadInfoSection,
+  appOverlay,
+  tab,
+} from "@get-bb/plugin-sdk/next/app";
+import { definePlugin, type AppOutlet } from "@get-bb/plugin-sdk/next";
 import { useState } from "react";
 import {
-  definePluginApp,
   experimental_lazy,
   experimental_THREAD_INFO_ROW_GROUPS,
   experimental_THREAD_INFO_SECTION_GROUPS,
@@ -25,12 +36,6 @@ import {
 import { commitThreadAction } from "./ui/commit/commit-action.js";
 import { useCommitDialogTarget } from "./ui/commit/commit-store.js";
 
-const DiffTab = experimental_lazy(() =>
-  import("./ui/diff/DiffTab.js").then((module) => ({
-    default: module.DiffTab,
-  })),
-);
-
 const LazyCommitDialogOverlay = experimental_lazy(() =>
   import("./ui/commit/CommitDialog.js").then((module) => ({
     default: module.CommitDialogOverlay,
@@ -46,8 +51,28 @@ function CommitDialogOverlay() {
 
 const TOGGLE_DIFF_COMMAND_ID = "toggle-diff";
 
-export default definePluginApp((app) => {
-  app.commands.register({
+const diffActions = defineSlot<{ environmentId: string }>(
+  "bb--git:diff-actions",
+);
+
+export default definePlugin({
+  runtime: "app",
+  inject: ["navigate", "slots", "threads", "environments"],
+  apply(ctx) {
+    registerGit(ctx.slots, ctx.slots.declare(diffActions));
+  },
+});
+
+function registerGit(
+  ui: AppSlots,
+  Actions: AppOutlet<{ environmentId: string }>,
+) {
+  const DiffTab = experimental_lazy(() =>
+    import("./ui/diff/DiffTab.js").then((module) => ({
+      default: module.createDiffTab(Actions),
+    })),
+  );
+  ui.register(command, {
     id: TOGGLE_DIFF_COMMAND_ID,
     title: "Toggle diff",
     defaultShortcut: { key: "d", mod: true },
@@ -62,7 +87,7 @@ export default definePluginApp((app) => {
       });
     },
   });
-  app.slots.experimental_tab({
+  ui.register(tab, {
     context: { kind: "thread" },
     availability: "fixed",
     id: GIT_DIFF_TAB_ID,
@@ -71,52 +96,52 @@ export default definePluginApp((app) => {
     layout: "flush",
     component: DiffTab,
     useVisible: useDiffTabVisible,
-    experimental_target: gitDiffTabTarget,
+    target: gitDiffTabTarget,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "branch",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 10,
     component: BranchInfoRow,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "merge-base",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 20,
     component: MergeBaseInfoRow,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "git-status",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 30,
     component: GitStatusInfoRow,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "commits",
     group: experimental_THREAD_INFO_SECTION_GROUPS.changes,
     order: 10,
     component: CommitsInfoSection,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "uncommitted-changes",
     group: experimental_THREAD_INFO_SECTION_GROUPS.changes,
     order: 20,
     component: UncommittedChangesInfoSection,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "worktrees",
     group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 30,
     component: WorktreesInfoSection,
   });
-  app.slots.experimental_threadContextItem({
+  ui.register(threadContextItem, {
     id: "worktrees",
     title: "Worktrees",
     group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 20,
     card: { section: WorktreesContextCardSection },
   });
-  app.slots.experimental_threadContextItem({
+  ui.register(threadContextItem, {
     id: "changed-files",
     title: "Changed files",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
@@ -129,9 +154,9 @@ export default definePluginApp((app) => {
     },
     card: { row: GitChangesContextCardRow },
   });
-  app.slots.experimental_threadAction(commitThreadAction);
-  app.slots.experimental_appOverlay({
+  ui.register(threadAction, commitThreadAction);
+  ui.register(appOverlay, {
     id: "commit-dialog",
     component: CommitDialogOverlay,
   });
-});
+}
