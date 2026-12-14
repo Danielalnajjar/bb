@@ -51,6 +51,7 @@ const identityResolve = (input: unknown) => {
       outcome: "resolved" as const,
       path,
       real: path,
+      via: [],
     })),
   };
 };
@@ -2558,6 +2559,7 @@ function archivedStorageHost(
     resolve?: (paths: string[]) => Map<string, string | null>;
     realRoot?: string;
     omit?: string[];
+    via?: Map<string, string[]>;
     onMeasure?: () => void;
   } = { environments: [], listInEnvironment: () => {} },
 ) {
@@ -2599,7 +2601,12 @@ function archivedStorageHost(
               const target = real === undefined ? path : real.get(path);
               return target === null
                 ? { outcome: "unknown" as const, path }
-                : { outcome: "resolved" as const, path, real: target ?? path };
+                : {
+                    outcome: "resolved" as const,
+                    path,
+                    real: target ?? path,
+                    via: held.via?.get(path) ?? [],
+                  };
             }),
         };
       }
@@ -4189,6 +4196,15 @@ it.each([
     },
   },
   {
+    name: "an environment folder whose link passes through it on the way to another folder",
+    held: {
+      environments: [idleEnvironmentAt("env_chain", "/projects/chain")],
+      resolve: (): Map<string, string | null> =>
+        new Map([["/projects/chain", "/storage/thr_other/work"]]),
+      via: new Map([["/projects/chain", ["/storage/thr_busy/link"]]]),
+    },
+  },
+  {
     name: "an environment folder the host leaves out of its answer",
     held: {
       environments: [idleEnvironmentAt("env_omitted", "/projects/omitted")],
@@ -4462,6 +4478,7 @@ it("removes orphaned storage in bulk only where no environment, link or project 
             outcome: "resolved" as const,
             path,
             real: path === "/projects/alias" ? "/storage/thr_linked" : path,
+            via: [],
           })),
         };
       }
@@ -4649,3 +4666,167 @@ it("keeps archived storage and retries when a project is removed while its folde
     await host.harness.lifecycle.dispose();
   }
 });
+
+it.runIf(process.platform !== "win32")(
+  "keeps large files of archived storage that an environment reaches through a link or a name with a backslash, and still clears the rest",
+  async () => {
+    const root = await directory();
+    const outside = await directory();
+    const large = 11 * 1024 * 1024;
+    const names = ["thr_alias", "thr_back", "thr_free"];
+    for (const name of names) {
+      await fs.mkdir(path.join(root, name), { recursive: true });
+      await fs.writeFile(
+        path.join(root, name, "dump.db"),
+        Buffer.alloc(large, 1),
+      );
+    }
+    await fs.symlink(path.join(root, "thr_alias"), path.join(outside, "alias"));
+    await fs.symlink(path.join(root, "thr_back"), path.join(outside, "a\\b"));
+    const environments = ["alias", "a\\b"].map((name) =>
+      idleEnvironmentAt(`env_${name}`, path.join(outside, name)),
+    );
+    const { host, worker } = realStorageHost(root, environments, names);
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("scanAll", null);
+      await expect
+        .poll(
+          async () =>
+            hostStorageResponseSchema.parse(
+              await host.harness.callRpc("host", { hostId: "host_test" }),
+            ).scan.state,
+        )
+        .toBe("idle");
+      await host.harness.callRpc("clearLargeFiles", { hostId: "host_test" });
+      expect(await fs.readdir(path.join(root, "thr_free"))).toEqual([]);
+      for (const name of ["thr_alias", "thr_back"])
+        expect(
+          (await fs.stat(path.join(root, name, "dump.db"))).size,
+          name,
+        ).toBe(large);
+    } finally {
+      await host.harness.dispose();
+      await worker.experimental_dispose();
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "refuses to clear storage that an environment reaches through a link chain and clears unrelated storage",
+  async () => {
+    const root = await directory();
+    const outside = await directory();
+    const names = ["thr_chain_a", "thr_chain_b", "thr_free"];
+    for (const name of names) {
+      await fs.mkdir(path.join(root, name, "work"), { recursive: true });
+      await fs.writeFile(path.join(root, name, "work", "notes.md"), "keep");
+    }
+    await fs.symlink(
+      path.join(root, "thr_chain_b", "work"),
+      path.join(root, "thr_chain_a", "link"),
+    );
+    await fs.symlink(
+      path.join(root, "thr_chain_a", "link"),
+      path.join(outside, "chain"),
+    );
+    const { host, worker } = realStorageHost(
+      root,
+      [idleEnvironmentAt("env_chain", path.join(outside, "chain"))],
+      names,
+    );
+    try {
+      plugin(host.bb);
+      await host.harness.callRpc("scanAll", null);
+      await expect
+        .poll(
+          async () =>
+            hostStorageResponseSchema.parse(
+              await host.harness.callRpc("host", { hostId: "host_test" }),
+            ).scan.state,
+        )
+        .toBe("idle");
+      await expect(
+        host.harness.callRpc("clearThread", { threadId: "thr_chain_a" }),
+      ).rejects.toThrow("still uses");
+      await expect(
+        host.harness.callRpc("clearThread", { threadId: "thr_chain_b" }),
+      ).rejects.toThrow("still uses");
+      await host.harness.callRpc("clearThread", { threadId: "thr_free" });
+      expect(await fs.readdir(path.join(root, "thr_free"))).toEqual([]);
+      expect(
+        await fs.readFile(
+          path.join(root, "thr_chain_a", "link", "notes.md"),
+          "utf8",
+        ),
+      ).toBe("keep");
+      expect(
+        await fs.readFile(
+          path.join(root, "thr_chain_b", "work", "notes.md"),
+          "utf8",
+        ),
+      ).toBe("keep");
+    } finally {
+      await host.harness.dispose();
+      await worker.experimental_dispose();
+    }
+  },
+);
+
+function realStorageHost(
+  root: string,
+  environments: HeldEnvironment[],
+  names: string[],
+) {
+  const worker = experimental_createHostEntryHarness(hostEntry);
+  const threads = names.map((id) =>
+    makeThreadResponse({
+      id,
+      status: "idle",
+      archivedAt: 1,
+      environmentId: `env_of_${id}`,
+    }),
+  );
+  const host = createFakePluginHost({
+    pluginId: "storage-retention",
+    experimental_hostEntry: true,
+    experimental_callHostRpc: async (call) => {
+      if (call.method === "homeDirectory") return "/missing-home";
+      const method = call.method as keyof typeof hostStorageContract;
+      return worker.experimental_call(
+        method as never,
+        hostStorageContract[method].input.parse(call.input) as never,
+      );
+    },
+    sdk: {
+      projects: { list: async () => [] },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_test", status: "connected" }),
+        ],
+        get: async () => ({
+          ...makeHostResponse({ id: "host_test", status: "connected" }),
+          threadStorageRootPath: root,
+        }),
+      },
+      environments: {
+        list: async () => environments,
+        get: async ({ environmentId }) => ({
+          id: environmentId,
+          hostId: "host_test",
+          status: "ready" as const,
+        }),
+        delete: async () => {},
+      },
+      threads: {
+        list: async () => threads,
+        get: async ({ threadId }) => threads.find((t) => t.id === threadId)!,
+        storageLocation: async ({ threadId }) => ({
+          hostId: "host_test",
+          storageRootPath: path.join(root, threadId),
+        }),
+      },
+    },
+  });
+  return { host, worker };
+}

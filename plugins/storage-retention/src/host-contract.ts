@@ -228,6 +228,7 @@ export const hostStorageContract = defineRpcContract({
             outcome: z.literal("resolved"),
             path: z.string(),
             real: z.string(),
+            via: z.array(z.string()),
           }),
           z.object({ outcome: z.literal("unknown"), path: z.string() }),
         ]),

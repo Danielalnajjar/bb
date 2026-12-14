@@ -125,8 +125,9 @@ export default experimental_defineHostEntry({
       return { removed };
     },
     async resolvePaths({ rootPath, paths }, context) {
-      const root = await resolveRealPath(rootPath);
-      if (root === null) throw new Error("Cannot resolve the storage root");
+      const root = (await resolveRealPath(rootPath))?.real;
+      if (root === undefined)
+        throw new Error("Cannot resolve the storage root");
       const resolved = [];
       for (const target of paths) {
         context.signal.throwIfAborted();
@@ -134,7 +135,7 @@ export default experimental_defineHostEntry({
         resolved.push(
           real === null
             ? { outcome: "unknown" as const, path: target }
-            : { outcome: "resolved" as const, path: target, real },
+            : { outcome: "resolved" as const, path: target, ...real },
         );
       }
       return { root, paths: resolved };
