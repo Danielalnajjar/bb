@@ -19,6 +19,7 @@ import {
 } from "./git-worktrees.js";
 import { measureDiskUsage } from "./disk-usage.js";
 import { isFsErrorWithCode } from "./fs-errors.js";
+import { resolveRealPath } from "./real-paths.js";
 import { removeTree } from "bb-environment-provider-host/remove-tree";
 
 const STORAGE_ENTRY = /^(thr_[a-zA-Z0-9]+|\.bb-trash-[a-zA-Z0-9_-]+)$/;
@@ -122,6 +123,21 @@ export default experimental_defineHostEntry({
         removed.push({ name, sizeBytes, count });
       }
       return { removed };
+    },
+    async resolvePaths({ rootPath, paths }, context) {
+      const root = await resolveRealPath(rootPath);
+      if (root === null) throw new Error("Cannot resolve the storage root");
+      const resolved = [];
+      for (const target of paths) {
+        context.signal.throwIfAborted();
+        const real = await resolveRealPath(target);
+        resolved.push(
+          real === null
+            ? { outcome: "unknown" as const, path: target }
+            : { outcome: "resolved" as const, path: target, real },
+        );
+      }
+      return { root, paths: resolved };
     },
     async capacity({ path: target }) {
       if (!path.isAbsolute(target)) throw new Error("Invalid storage path");
