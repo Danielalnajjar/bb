@@ -16,7 +16,8 @@ Choose one of three execution update forms:
 
 - A partial agent update preserves every omitted execution field and edits the
   existing agent automation in place. Use any combination of `--prompt`,
-  `--provider`, `--model`, `--reasoning`, `--service-tier`, and
+  `--provider`, `--model`, `--reasoning`, `--service-tier`,
+  `--hidden` or `--clear-hidden`, and
   `--permission-mode accept-edits|auto|full`, then choose at most one execution
   target. When changing providers, pass the provider's coherent model,
   reasoning, tier, and permission selection together:
@@ -54,7 +55,9 @@ bb automation update <automationId> --project <id> \
   when needed. Script flags on an agent automation replace
   it with a script and require `--script` or `--script-file`. Include every
   desired mode-specific setting; omitted ones take their creation defaults.
-  Agent and script flags cannot be combined.
+  Agent and script flags cannot be combined. A complete replacement of an
+  automation that creates hidden threads is refused unless it repeats `--hidden`
+  or passes `--clear-hidden`, so the opt-in is never dropped silently.
 
 Every command supports `--json`. For `list` and `show`, the JSON result is a
 union discriminated by `problem`: canonical records omit it, while degraded

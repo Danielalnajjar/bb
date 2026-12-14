@@ -131,6 +131,11 @@ export async function executeAgentRun(
 ): Promise<void> {
   try {
     if (args.automation.targetThreadId !== null) {
+      if (args.execution.visibility !== undefined) {
+        throw new Error(
+          "Hidden roots apply only to automations that spawn a new thread, but this automation targets an existing thread",
+        );
+      }
       await reuseTargetThreadForRun(bb, db, {
         ...args,
         targetThreadId: args.automation.targetThreadId,
@@ -152,6 +157,9 @@ export async function executeAgentRun(
         ...(args.execution.serviceTier === undefined
           ? {}
           : { serviceTier: args.execution.serviceTier }),
+        ...(args.execution.visibility === undefined
+          ? {}
+          : { visibility: args.execution.visibility }),
         permissionMode: args.execution.permissionMode,
       }),
     );

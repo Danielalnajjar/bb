@@ -332,6 +332,7 @@ function PromptVariant({
             ...execution,
             ...update,
             serviceTier: update.serviceTier ?? undefined,
+            visibility: update.visibility ?? undefined,
           });
           setEditing(false);
         }}

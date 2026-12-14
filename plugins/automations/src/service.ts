@@ -490,6 +490,20 @@ function encodeRunCursor(startedAt: number, id: string): string {
   return Buffer.from(`${startedAt}:${id}`, "utf8").toString("base64url");
 }
 
+function assertHiddenRootsSpawnThreads(
+  execution: AutomationExecution | AutomationExecutionRequest,
+): void {
+  if (
+    execution.mode === "agent" &&
+    execution.visibility !== undefined &&
+    execution.targetThreadId !== undefined
+  ) {
+    throw new Error(
+      "Hidden roots apply only to automations that spawn a new thread; clear hidden (--clear-hidden) before targeting an existing thread, or drop the target.",
+    );
+  }
+}
+
 function applyAgentExecutionUpdate(
   execution: AutomationExecution,
   update: AgentExecutionUpdate,
@@ -518,6 +532,11 @@ function applyAgentExecutionUpdate(
     delete next.serviceTier;
   } else if (update.serviceTier !== undefined) {
     next.serviceTier = update.serviceTier;
+  }
+  if (update.visibility === null) {
+    delete next.visibility;
+  } else if (update.visibility !== undefined) {
+    next.visibility = update.visibility;
   }
   if (update.target === undefined) return next;
   if (update.target.type === "target-thread") {
@@ -670,6 +689,7 @@ export function createAutomationService(args: {
           providerRoutingForEnvironment(payload.execution.environment),
         );
       }
+      assertHiddenRootsSpawnThreads(payload.execution);
       const automationId = createAutomationId();
       const stored = await resolveStoredExecution({
         pluginDataDir,
@@ -799,6 +819,9 @@ export function createAutomationService(args: {
           );
         }
         patch.execution = updatedExecution;
+      }
+      if (patch.execution !== undefined) {
+        assertHiddenRootsSpawnThreads(patch.execution);
       }
       if (input.script !== undefined) {
         const stored = await applyScriptExecutionUpdate({
