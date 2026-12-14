@@ -418,9 +418,7 @@ describe("workflows plugin", () => {
         "bb_workflow_run",
       ]);
       expect(authorConfig.skills).toEqual(["workflows"]);
-      expect(authorConfig.instructions).toContain(
-        "copy its previewDirective into your response exactly once as a standalone line",
-      );
+      expect(authorConfig.instructions).toBeNull();
 
       await expect(
         harness.callAgentTool(

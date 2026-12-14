@@ -1006,6 +1006,7 @@ describe("server live preview", () => {
       expect(opened.previewDirective).toBe(
         `::browser-preview{session="${opened.id}"}`,
       );
+      expect(opened.previewInstruction).toMatch(/exactly once/);
       const desktop = await h.harness.behavior.runCli(
         [
           "open",
@@ -1021,11 +1022,14 @@ describe("server live preview", () => {
       );
       expect(desktop.exitCode).toBe(0);
       expect(JSON.parse(desktop.stdout)).not.toHaveProperty("previewDirective");
+      expect(JSON.parse(desktop.stdout)).not.toHaveProperty(
+        "previewInstruction",
+      );
       const agent = await h.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext(),
       );
       expect(agent.skills).toEqual(["browser-automation"]);
-      expect(agent.instructions).toMatch(/previewDirective.*exactly once/);
+      expect(agent.instructions).toBeNull();
     } finally {
       await h.harness.lifecycle.dispose();
     }
