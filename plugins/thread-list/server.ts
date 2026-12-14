@@ -1,4 +1,9 @@
 import {
+  definePlugin,
+  type Context,
+  type Preferences,
+} from "@get-bb/plugin-sdk/next";
+import {
   cliCommand,
   defineCli,
   defineRpcContract,
@@ -36,8 +41,11 @@ const preferenceValuesSchema = z.object(
   },
 );
 
+const PREFERENCES_TAG = "preferences";
+
 export const threadListRpcContract = defineRpcContract({
   listPreferences: {
+    tags: () => [PREFERENCES_TAG],
     input: z.null(),
     output: z.object({ preferences: preferenceValuesSchema }).strict(),
   },
@@ -100,6 +108,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
       value: parsed.value,
       origin,
     });
+    bb.rpc.experimental_invalidate([PREFERENCES_TAG]);
     return parsed.value;
   }
 
@@ -113,6 +122,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
       value,
       origin: null,
     });
+    bb.rpc.experimental_invalidate([PREFERENCES_TAG]);
     return value;
   }
 
@@ -131,13 +141,14 @@ export class PreferenceValidationError extends Error {
 
 export async function migrateFromUiPreferences(
   bb: BbPluginApi,
+  source: Pick<Preferences, "list">,
 ): Promise<{ migrated: PreferenceKey[] }> {
   const done = await bb.storage.kv.get<boolean>(MIGRATION_KV_KEY);
   if (done === true) return { migrated: [] };
   const migrated: PreferenceKey[] = [];
   let entries: Record<string, { value: unknown } | undefined>;
   try {
-    const response = await bb.sdk.system.uiPreferences.list();
+    const response = await source.list();
     entries = response.preferences as Record<
       string,
       { value: unknown } | undefined
@@ -168,6 +179,7 @@ export async function migrateFromUiPreferences(
     migrated.push(key);
   }
   await bb.storage.kv.set(MIGRATION_KV_KEY, true);
+  if (migrated.length > 0) bb.rpc.experimental_invalidate([PREFERENCES_TAG]);
   return { migrated };
 }
 
@@ -192,7 +204,14 @@ const JSON_OPTION = {
   description: "Emit machine-readable JSON",
 } as const;
 
-export default async function threadListPlugin(bb: BbPluginApi) {
+const inject = ["cli", "legacy", "preferences"] as const;
+export default definePlugin({ inject, apply: threadListPlugin });
+async function threadListPlugin({
+  legacy: bb,
+  cli,
+  pluginId,
+  preferences: source,
+}: Context<typeof inject>) {
   const store = createPreferenceStore(bb);
 
   bb.rpc.register(threadListRpcContract, {
@@ -207,9 +226,9 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     },
   });
 
-  bb.cli.register(
+  cli.register(
     defineCli({
-      name: bb.pluginId,
+      name: pluginId,
       summary:
         "Inspect and change the sidebar thread list's layout preferences",
       description:
@@ -307,7 +326,7 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     }),
   );
 
-  const { migrated } = await migrateFromUiPreferences(bb);
+  const { migrated } = await migrateFromUiPreferences(bb, source);
   if (migrated.length > 0) {
     bb.log.info(
       `migrated sidebar preferences from bb settings: ${migrated.join(", ")}`,

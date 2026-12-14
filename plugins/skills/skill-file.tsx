@@ -1,9 +1,10 @@
+import type entry from "./app";
+import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
+const useEntry = createContextHook<typeof entry>();
 import type { ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+
 import {
   experimental_useCanOpenFileExternally,
-  useBbNavigate,
-  useSdk,
   type ExperimentalLiveFileTarget,
 } from "@get-bb/plugin-sdk/app";
 
@@ -27,13 +28,12 @@ function ConnectedFile({
   target: HostFile;
   children: (file: SkillFileAccess) => ReactNode;
 }) {
-  const navigate = useBbNavigate();
+  const navigate = useEntry().navigate;
   const canOpen = experimental_useCanOpenFileExternally(target);
   return children({
     hostId: target.hostId,
     canOpen,
-    open: () =>
-      navigate.experimental_openFileExternally({ target, location: null }),
+    open: () => navigate.openFileExternally({ target, location: null }),
   });
 }
 
@@ -44,16 +44,9 @@ export function SkillFile({
   path: string;
   children: (file: SkillFileAccess) => ReactNode;
 }) {
-  const sdk = useSdk();
-  const hosts = useQuery({
-    queryKey: ["hosts"],
-    queryFn: ({ signal }) => sdk.hosts.list({ signal, includeCreating: false }),
-    staleTime: 60_000,
-  });
-  const config = useQuery({
-    queryKey: ["systemConfig"],
-    queryFn: ({ signal }) => sdk.system.config({ signal }),
-  });
+  const ctx = useEntry();
+  const hosts = useObserve(ctx.hosts.observe());
+  const config = useObserve(ctx.system.observe());
   if (!config.data) return children(unavailable);
   const persistent = hosts.data?.filter((host) => host.type !== "ephemeral");
   const preferred = config.data.primaryHostId;

@@ -1,6 +1,5 @@
-import { readLocalAccessTokenSync } from "@bb/config/local-access-token";
-import { flushBbCompileCache } from "@bb/process-utils/compile-cache";
 import { hostToolchain } from "@bb/process-utils";
+import { flushBbCompileCache } from "@bb/process-utils/compile-cache";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { loadHostDaemonStartConfig } from "@bb/config/host-daemon";
@@ -35,6 +34,7 @@ import {
   startMachineAuthProxy,
   type MachineAuthProxy,
 } from "./machine-auth-proxy.js";
+import { localAccessTokenSource } from "./local-access.js";
 import {
   ServerRouteResolver,
   persistServerRoutes,
@@ -148,7 +148,8 @@ export async function startHostDaemon(
       persist: persistServerRoutes(dataDir),
       logger,
     });
-    const sharesServerDataDir = readLocalAccessTokenSync(dataDir) !== null;
+    const localAccessToken = localAccessTokenSource(dataDir);
+    const sharesServerDataDir = localAccessToken !== undefined;
     const proxyTarget = () =>
       signedMachineProxyTarget({
         hostKey,
@@ -212,6 +213,7 @@ export async function startHostDaemon(
       releaseLock,
       localApiConfig,
       runtimeShellEnv,
+      ...(localAccessToken ? { localAccessToken } : {}),
       runtimeShellEnvResolvedAtMs,
       resolveRuntimeShellEnv,
       hostWatcher,

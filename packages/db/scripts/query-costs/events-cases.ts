@@ -71,6 +71,7 @@ import {
   listItemEventSpansByItems,
   listLatestBackgroundTaskStateRowsByItemIds,
   listLatestOpenBackgroundTaskStateRowsForThread,
+  listLatestThreadStateEventRowsByKinds,
   listLatestThreadStateEventRowsByThreadIds,
   listLatestTurnFinalAgentMessageEventRows,
   listOpenBackgroundTaskItemRowsForHost,
@@ -1178,10 +1179,6 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
   },
   {
     name: `${EVENTS}#getStoredConversationOutlineProjectionState`,
-    growsWith: {
-      history:
-        "No index singles out nested turn/started rows, so a thread without one checks every turn start and acceptance",
-    },
     run: (db, fixture) =>
       getStoredConversationOutlineProjectionState(db, {
         classificationSequenceStart: 0,
@@ -1603,6 +1600,14 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
         scope: threadScope(),
         type: "system/thread/interrupted",
         data: { reason: "manual-stop" },
+      }),
+  },
+  {
+    name: `${EVENTS}#listLatestThreadStateEventRowsByKinds`,
+    run: (db, fixture) =>
+      listLatestThreadStateEventRowsByKinds(db, {
+        threadId: fixture.threadId,
+        kinds: [THREAD_SESSION_OPTIONS_STATE_KIND, "provider-codex/goal"],
       }),
   },
   {

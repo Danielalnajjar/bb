@@ -77,6 +77,16 @@ async function control(req, res) {
 const server = createServer((req, res) => {
   control(req, res).catch((error) => res.writeHead(500).end(String(error)));
 });
+function expandEnv(value) {
+  let expanded = "";
+  let at = 0;
+  for (const match of value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu)) {
+    expanded +=
+      value.slice(at, match.index) + (process.env[match[1]] ?? match[0]);
+    at = match.index + match[0].length;
+  }
+  return expanded + value.slice(at);
+}
 async function connect(config) {
   const { bb } = z
     .object({
@@ -90,7 +100,14 @@ async function connect(config) {
   const listening = Promise.withResolvers();
   await client.connect(
     new StreamableHTTPClientTransport(new URL(bb.url), {
-      requestInit: { headers: bb.headers },
+      requestInit: {
+        headers: Object.fromEntries(
+          Object.entries(bb.headers).map(([name, value]) => [
+            name,
+            expandEnv(value),
+          ]),
+        ),
+      },
       fetch: async (input, init) => {
         const response = await fetch(input, init);
         if (init.method === "GET" && response.ok) listening.resolve();
@@ -109,22 +126,38 @@ for await (const line of createInterface({ input: process.stdin })) {
     .object({
       type: z.literal("control_request"),
       request_id: z.string(),
-      request: z.object({ subtype: z.string(), mcpServers: z.unknown() }),
+      request: z.union([
+        z.object({ subtype: z.literal("interrupt") }),
+        z.object({ subtype: z.string(), mcpServers: z.unknown() }),
+      ]),
     })
     .safeParse(JSON.parse(line));
   if (!parsed.success) continue;
   const message = parsed.data;
+  const interrupted = message.request.subtype === "interrupt";
   process.stdout.write(
     JSON.stringify({
       type: "control_response",
       response: {
         subtype: "success",
         request_id: message.request_id,
-        response: { commands: [], mcp_servers_applied: true, mcpServers: [] },
+        response: interrupted
+          ? {}
+          : { commands: [], mcp_servers_applied: true, mcpServers: [] },
       },
     }) + "\n",
   );
-  if (message.request.subtype === "initialize") {
+  if (interrupted) {
+    process.stdout.write(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        num_turns: 1,
+        result: "",
+      }) + "\n",
+    );
+  } else if (message.request.subtype === "initialize") {
     await connect(message.request.mcpServers);
   }
 }

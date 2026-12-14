@@ -1,3 +1,4 @@
+import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
 import {
   retryAvailabilityContract,
   retryAvailabilityMethod,
@@ -12,7 +13,6 @@ import {
 } from "./upstream-transport.js";
 import path from "node:path";
 import { z } from "zod";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerPoolCli } from "./cli.js";
 import {
   accountPoolConfigSchema,
@@ -104,10 +104,14 @@ export function helloResponse(): Response {
   return new Response(null, { status: 200 });
 }
 
+const inject = ["providers", "legacy"] as const;
+
 export function createAccountPoolPlugin(
   options: AccountPoolPluginOptions = {},
 ) {
-  return async function accountPoolPlugin(bb: BbPluginApi): Promise<void> {
+  return definePlugin({ inject, apply: accountPoolPlugin });
+  async function accountPoolPlugin(ctx: Context<typeof inject>): Promise<void> {
+    const { legacy: bb, providers: directory, pluginId } = ctx;
     const storedConfig = z
       .record(z.string(), z.unknown())
       .parse((await bb.storage.kv.get("config")) ?? {});
@@ -141,7 +145,7 @@ export function createAccountPoolPlugin(
       path.join(
         bb.server.experimental_dataDir,
         "plugins",
-        bb.pluginId,
+        pluginId,
         "secrets",
         "accounts",
       ),
@@ -399,8 +403,7 @@ export function createAccountPoolPlugin(
                 : "Credentials are proxied to the parent bb server's Account Pooler.",
           }
         : null;
-    bb.providers.experimental_contributeEnv(
-      "claude-code",
+    directory.byId("claude-code").contributeEnv(
       contributeFor("claude", async (token) => [
         {
           name: "ANTHROPIC_BASE_URL",
@@ -450,11 +453,10 @@ export function createAccountPoolPlugin(
         ...(await subscriptionCacheEntries()),
       ]),
     );
-    bb.providers.experimental_contributeEnvHealth("claude-code", () =>
-      proxiedHealth("claude"),
-    );
-    bb.providers.experimental_contributeEnv(
-      "codex",
+    directory
+      .byId("claude-code")
+      .contributeEnvHealth(() => proxiedHealth("claude"));
+    directory.byId("codex").contributeEnv(
       contributeFor("codex", async (token) => [
         {
           name: "CODEX_OPENAI_BASE_URL",
@@ -469,14 +471,12 @@ export function createAccountPoolPlugin(
         },
       ]),
     );
-    bb.providers.experimental_contributeEnvHealth("codex", () =>
-      proxiedHealth("codex"),
-    );
+    directory.byId("codex").contributeEnvHealth(() => proxiedHealth("codex"));
     bb.onDispose(async () => {
       codexLogin.dispose();
       let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        const inspection = inspectDisableState(bb, operations);
+        const inspection = inspectDisableState(ctx, operations);
         const timeout = new Promise<typeof DISPOSE_INSPECTION_TIMEOUT>(
           (resolve) => {
             timer = setTimeout(
@@ -573,16 +573,16 @@ export function createAccountPoolPlugin(
     bb.background.service("hub", {
       start: (signal) => hub.start(signal),
     });
-  };
+  }
 }
 
 async function inspectDisableState(
-  bb: BbPluginApi,
+  { legacy: bb, pluginId }: Context<["legacy"]>,
   operations: PoolOperations,
 ): Promise<string | null> {
   const installed = await bb.sdk.plugins.list();
   const disabled =
-    installed.plugins.find((plugin) => plugin.id === bb.pluginId)?.enabled ===
+    installed.plugins.find((plugin) => plugin.id === pluginId)?.enabled ===
     false;
   if (!disabled) return null;
   const warnings = await operations.routedThreadsWithoutLocalLogin();

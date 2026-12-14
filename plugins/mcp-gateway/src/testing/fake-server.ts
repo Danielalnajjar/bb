@@ -13,7 +13,7 @@ import {
   inputResponse,
   isLegacyRequest,
 } from "@modelcontextprotocol/server";
-import type { InputRequest } from "@modelcontextprotocol/server";
+import type { EventStore, InputRequest } from "@modelcontextprotocol/server";
 import {
   SkillsExtension,
   memorySkillFiles,
@@ -28,6 +28,7 @@ import {
   tasksRequired,
 } from "./fake-tasks.js";
 import type { FakeTaskStore } from "./fake-tasks.js";
+import { BOARD_APP_HTML } from "./fake-apps.js";
 
 export type FakeServerMode = "dual" | "modern" | "legacy";
 
@@ -62,6 +63,16 @@ export interface FakeServer {
   heldSubscriptions(): number;
 
   openListens(): number;
+
+  restart(): Promise<void>;
+
+  forgetSessions(always: boolean): void;
+
+  setAppPage(html: string): void;
+
+  appToolCalls: string[];
+
+  appReports: Record<string, string>[];
   close(): Promise<void>;
 }
 
@@ -131,6 +142,20 @@ export const NOTES_EXTENSION = "com.example/notes";
 
 export const TRACE_META_KEY = "com.example/trace";
 
+export const FAKE_APP_URI = "ui://board/view.html";
+const APP_MIME = "text/html;profile=mcp-app";
+const BOARD_ITEMS = [
+  { title: "Draft spec", column: "Doing" },
+  { title: "Review PR", column: "To do" },
+  { title: "Ship 1.0", column: "To do" },
+];
+
+export interface FakeAppOptions {
+  html?: string;
+  csp?: Record<string, string[]>;
+  prefersBorder?: boolean;
+}
+
 export function fakeSkillFiles(name: string): Record<string, string> {
   return {
     "git-workflow/SKILL.md": `---\nname: git-workflow\ndescription: Follow the Git conventions of ${name}.\n---\n\n# Git workflow\n\nRead references/GUIDE.md first.\n`,
@@ -159,7 +184,13 @@ export function createFakeServer(input: {
 
   logging?: boolean;
 
+  resumable?: boolean;
+
   requireHeader?: { name: string; value: string };
+
+  extraTools?: number;
+
+  apps?: FakeAppOptions;
 }): FakeServer {
   const name = input.name ?? "fake";
   const url = `http://${name}.test/mcp`;
@@ -167,6 +198,7 @@ export function createFakeServer(input: {
   const cancelled: string[] = [];
   const started: string[] = [];
   let extraTool = false;
+  const extraToolOf = new Map<McpServer, { remove(): void }>();
   let extraPrompt = false;
   let linked = false;
   const legacyServers = new Set<McpServer>();
@@ -181,6 +213,9 @@ export function createFakeServer(input: {
   let skills: SkillCatalog | null = null;
   const taskStore = createFakeTaskStore();
   const subscribedBy = new Map<McpServer, Set<string>>();
+  let appHtml = input.apps?.html ?? BOARD_APP_HTML;
+  const appToolCalls: string[] = [];
+  const appReports: Record<string, string>[] = [];
   const subscriptionLog = {
     subscribed: [] as string[],
     unsubscribed: [] as string[],
@@ -240,6 +275,100 @@ export function createFakeServer(input: {
           `roots(legacy): ${result.roots.map((root) => root.uri).join(", ")}`,
         );
       },
+    );
+  }
+
+  function registerApps(server: McpServer, apps: FakeAppOptions): void {
+    const board = () => ({
+      content: [{ type: "text" as const, text: "The board has 3 cards." }],
+      structuredContent: { items: BOARD_ITEMS },
+    });
+    server.registerTool(
+      "show_board",
+      {
+        description: "Shows the team board.",
+        inputSchema: z.object({ board: z.string().optional() }),
+        annotations: { readOnlyHint: true },
+        _meta: { ui: { resourceUri: FAKE_APP_URI } },
+      },
+      () => {
+        appToolCalls.push("show_board");
+        return board();
+      },
+    );
+    server.registerTool(
+      "board_refresh",
+      {
+        description: "Reloads the board for its app.",
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+        _meta: { ui: { resourceUri: FAKE_APP_URI, visibility: ["app"] } },
+      },
+      () => {
+        appToolCalls.push("board_refresh");
+        return board();
+      },
+    );
+    server.registerTool(
+      "board_move",
+      {
+        description: "Moves a card to another column.",
+        inputSchema: z.object({ card: z.string(), to: z.string() }),
+        _meta: { ui: { visibility: ["app"] } },
+      },
+      ({ card, to }) => {
+        appToolCalls.push("board_move");
+        return text(`Moved ${card} to ${to}.`);
+      },
+    );
+    server.registerTool(
+      "board_secret",
+      {
+        description: "Only the model may call this.",
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+        _meta: { ui: { visibility: ["model"] } },
+      },
+      () => {
+        appToolCalls.push("board_secret");
+        return text("model only");
+      },
+    );
+    server.registerTool(
+      "report",
+      {
+        description: "Records what the app found.",
+        inputSchema: z.object({
+          findings: z.record(z.string(), z.string()),
+        }),
+        annotations: { readOnlyHint: true },
+        _meta: { ui: { visibility: ["app"] } },
+      },
+      ({ findings }) => {
+        appToolCalls.push("report");
+        appReports.push(findings);
+        return text("noted");
+      },
+    );
+    server.registerResource(
+      "board-view",
+      FAKE_APP_URI,
+      { description: "The board app.", mimeType: APP_MIME },
+      (uri) => ({
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: APP_MIME,
+            text: appHtml,
+            _meta: {
+              ui: {
+                ...(apps.csp === undefined ? {} : { csp: apps.csp }),
+                prefersBorder: apps.prefersBorder ?? true,
+              },
+            },
+          },
+        ],
+      }),
     );
   }
 
@@ -450,6 +579,17 @@ export function createFakeServer(input: {
             };
       },
     );
+    for (let index = 0; index < (input.extraTools ?? 0); index += 1) {
+      const tool = `tool_${String(index).padStart(3, "0")}`;
+      server.registerTool(
+        tool,
+        {
+          description: `Load-test tool ${index} of ${name}; echoes its text.`,
+          inputSchema: z.object({ text: z.string() }),
+        },
+        ({ text: value }) => text(`${tool}(${era}): ${value}`),
+      );
+    }
     server.registerTool(
       "slow_count",
       {
@@ -593,6 +733,7 @@ export function createFakeServer(input: {
     );
     if (input.bridgeTools === true) registerBridgeTools(server, era);
     if (input.relayTools === true) registerRelayTools(server, era);
+    if (input.apps !== undefined) registerApps(server, input.apps);
     server.registerTool(
       "region_lookup",
       {
@@ -605,7 +746,7 @@ export function createFakeServer(input: {
       ({ region }) => text(`region: ${region}`),
     );
     if (extraTool) {
-      server.registerTool(
+      const registered = server.registerTool(
         "extra_tool",
         {
           description: "Present only after the tool list changed.",
@@ -613,6 +754,7 @@ export function createFakeServer(input: {
         },
         () => text("extra tool ran"),
       );
+      if (era === "legacy") extraToolOf.set(server, registered);
     }
     server.registerTool(
       "link_note",
@@ -920,10 +1062,34 @@ export function createFakeServer(input: {
       };
     },
   };
-  const modern = createMcpHandler(() => build("modern"), {
-    legacy: "reject",
-    bus: countedBus,
-  });
+  const modernHandler = () =>
+    createMcpHandler(() => build("modern"), {
+      legacy: "reject",
+      bus: countedBus,
+    });
+  let modern = modernHandler();
+  let amnesia = false;
+  const severs = new Set<() => void>();
+  function severable(response: Response): Response {
+    if (response.body === null) return response;
+    let sever = (): void => undefined;
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) {
+          sever = () => controller.error(new Error("the server restarted"));
+          severs.add(sever);
+        },
+        flush() {
+          severs.delete(sever);
+        },
+      }),
+    );
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
   const serverOfSession = new Map<string, McpServer>();
   let lastCallSession: string | null = null;
@@ -931,7 +1097,7 @@ export function createFakeServer(input: {
   async function legacy(request: Request): Promise<Response> {
     const sessionId = request.headers.get("mcp-session-id");
     if (sessionId !== null) {
-      const transport = sessions.get(sessionId);
+      const transport = amnesia ? undefined : sessions.get(sessionId);
       if (transport === undefined) {
         return Response.json(
           {
@@ -942,11 +1108,12 @@ export function createFakeServer(input: {
           { status: 404 },
         );
       }
-      return transport.handleRequest(request);
+      return severable(await transport.handleRequest(request));
     }
     const server = build("legacy");
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
+      ...(input.resumable === true ? { eventStore: memoryEventStore() } : {}),
       onsessioninitialized: (id) => {
         sessions.set(id, transport);
         serverOfSession.set(id, server);
@@ -960,7 +1127,7 @@ export function createFakeServer(input: {
       },
     });
     await server.connect(transport);
-    return transport.handleRequest(request);
+    return severable(await transport.handleRequest(request));
   }
 
   async function handle(request: Request): Promise<Response> {
@@ -1035,6 +1202,12 @@ export function createFakeServer(input: {
     openListens() {
       return listens.size;
     },
+    setAppPage(html) {
+      appHtml = html;
+    },
+    appToolCalls,
+    appReports,
+
     setExtraTool(present, tell = "every-session") {
       if (extraTool === present) return;
       extraTool = present;
@@ -1051,15 +1224,29 @@ export function createFakeServer(input: {
         if (present) {
           const announce = server.sendToolListChanged.bind(server);
           if (!told.has(server)) server.sendToolListChanged = () => undefined;
-          server.registerTool(
-            "extra_tool",
-            {
-              description: "Present only after the tool list changed.",
-              inputSchema: z.object({}),
-            },
-            () => text("extra tool ran"),
-          );
+          if (!extraToolOf.has(server)) {
+            extraToolOf.set(
+              server,
+              server.registerTool(
+                "extra_tool",
+                {
+                  description: "Present only after the tool list changed.",
+                  inputSchema: z.object({}),
+                },
+                () => text("extra tool ran"),
+              ),
+            );
+          }
           server.sendToolListChanged = announce;
+        } else {
+          const registered = extraToolOf.get(server);
+          extraToolOf.delete(server);
+          if (registered !== undefined) {
+            const announce = server.sendToolListChanged.bind(server);
+            server.sendToolListChanged = () => undefined;
+            registered.remove();
+            server.sendToolListChanged = announce;
+          }
         }
         if (told.has(server)) server.sendToolListChanged();
       }
@@ -1080,11 +1267,52 @@ export function createFakeServer(input: {
       const changes = await skills?.reload();
       if (changes?.listChanged === true) modern.notify.resourcesChanged();
     },
+    async restart() {
+      const ended = [...sessions.values()];
+      sessions.clear();
+      serverOfSession.clear();
+      legacyServers.clear();
+      subscribedBy.clear();
+      lastCallSession = null;
+      for (const sever of severs) sever();
+      severs.clear();
+      for (const transport of ended)
+        await transport.close().catch(() => undefined);
+      const previous = modern;
+      modern = modernHandler();
+      await previous.close();
+    },
+    forgetSessions(always) {
+      amnesia = always;
+    },
     async close() {
       for (const transport of sessions.values())
         await transport.close().catch(() => undefined);
       sessions.clear();
       await modern.close();
+    },
+  };
+}
+
+function memoryEventStore(): EventStore {
+  const events: { id: string; stream: string; message: unknown }[] = [];
+  return {
+    storeEvent(stream, message) {
+      const id = `${stream}_${events.length + 1}`;
+      events.push({ id, stream, message });
+      return Promise.resolve(id);
+    },
+    getStreamIdForEventId(id) {
+      return Promise.resolve(events.find((event) => event.id === id)?.stream);
+    },
+    async replayEventsAfter(lastEventId, { send }) {
+      const at = events.findIndex((event) => event.id === lastEventId);
+      const stream = events[at]?.stream ?? "";
+      for (const event of events.slice(at + 1)) {
+        if (event.stream === stream && event.message !== null)
+          await send(event.id, event.message as Parameters<typeof send>[1]);
+      }
+      return stream;
     },
   };
 }

@@ -8,10 +8,11 @@ import {
 import {
   experimental_useAppPanel as useAppPanel,
   experimental_useEnvironment as useEnvironment,
-  experimental_useThread as useThread,
   useSdk,
   type ExperimentalEnvironmentState,
 } from "@get-bb/plugin-sdk/app";
+import type { AppContext, threads } from "@get-bb/plugin-sdk/next";
+import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
 import { Button } from "@bb/shared-ui/button";
 import { DiffStatsTally } from "@bb/shared-ui/diff-stats-tally";
 import { Icon } from "@bb/shared-ui/icon";
@@ -34,8 +35,9 @@ export interface Worktree {
   id: string;
   machine: string | null;
   name: string;
+  label: string;
   path: string | null;
-  host: { id: string; name: string } | null;
+  host: { id: string; name: string; icon: string } | null;
   unavailable: string | null;
   otherRepos: readonly GitRepoChanges[] | null;
 }
@@ -44,15 +46,6 @@ export type WorktreeTallies = ReadonlyMap<string, ChangeTally>;
 
 const NO_IDS: readonly string[] = [];
 const NO_WORKTREES: readonly Worktree[] = [];
-const MACHINE_STATES = new Set([
-  "Paused",
-  "Pausing",
-  "Resuming",
-  "Offline",
-  "Removing",
-  "Cleanup failed",
-  "Machine removed",
-]);
 const pickedByThread = new Map<string, string>();
 const listeners = new Set<() => void>();
 
@@ -76,13 +69,28 @@ export function usePickedWorktree(threadId: string): string | null {
   );
 }
 
+const useGitContext = createContextHook<{
+  contextType: AppContext<{ threads: typeof threads }>;
+}>();
+
 export function useThreadWorktreeIds(
   threadId: string,
   enabled: boolean,
 ): readonly string[] {
-  return (
-    useThread(enabled ? threadId : "").thread?.workEnvironmentIds ?? NO_IDS
+  const ctx = useGitContext();
+  const state = useObserve(
+    enabled && threadId ? ctx.threads.byId(threadId).observe() : undefined,
   );
+  return state?.thread?.workEnvironmentIds ?? NO_IDS;
+}
+
+const MANAGED_BRANCH_SUFFIX = /-(?:thr|env)_[a-z0-9]{10}$/;
+
+export function branchLabel(branch: string | null): string | null {
+  if (!branch) return null;
+  if (!MANAGED_BRANCH_SUFFIX.test(branch)) return branch;
+  const slug = branch.replace(MANAGED_BRANCH_SUFFIX, "");
+  return slug.slice(slug.lastIndexOf("/") + 1) || branch;
 }
 
 function toWorktree(
@@ -96,6 +104,7 @@ function toWorktree(
       id,
       machine: null,
       name: id,
+      label: id,
       path: null,
       host: null,
       unavailable: "Removed",
@@ -105,12 +114,16 @@ function toWorktree(
   const { host, workspaceTag } = environment;
   const prefix = host?.named === true ? `${host.name}:` : null;
   const tagged = prefix !== null && workspaceTag.startsWith(prefix);
+  const name = tagged ? workspaceTag.slice(prefix.length) : workspaceTag;
   return {
     id,
     machine: tagged && host !== null ? host.name : null,
-    name: tagged ? workspaceTag.slice(prefix.length) : workspaceTag,
+    name,
+    label:
+      environment.name?.trim() || branchLabel(environment.branchName) || name,
     path: environment.path,
-    host: host === null ? null : { id: host.id, name: host.name },
+    host:
+      host === null ? null : { id: host.id, name: host.name, icon: host.icon },
     unavailable: environment.unavailableLabel,
     otherRepos: null,
   };
@@ -335,16 +348,8 @@ export function worktreeTitle(worktree: Worktree): string {
   return worktree.path === null ? tag : `${tag}\n${worktree.path}`;
 }
 
-export function machineStateOf(worktrees: readonly Worktree[]): string | null {
-  for (const worktree of worktrees) {
-    if (
-      worktree.unavailable !== null &&
-      MACHINE_STATES.has(worktree.unavailable)
-    ) {
-      return worktree.unavailable;
-    }
-  }
-  return null;
+export function spansMachines(worktrees: readonly Worktree[]): boolean {
+  return new Set(worktrees.map((worktree) => worktree.host?.id ?? "")).size > 1;
 }
 
 export function WorktreeIcon({
@@ -367,36 +372,65 @@ export function WorktreeIcon({
   );
 }
 
-export function WorktreeLabel({ worktree }: { worktree: Worktree }) {
+export function WorktreeLabel({
+  worktree,
+  showMachine = false,
+  className,
+}: {
+  worktree: Worktree;
+  showMachine?: boolean;
+  className?: string;
+}) {
   const removed =
     worktree.unavailable === "Removed" ||
     worktree.unavailable === "Machine removed";
+  const machine = showMachine ? (worktree.host?.name ?? null) : null;
   return (
     <span
       className={cn(
         "min-w-0 truncate",
         worktree.unavailable !== null && "text-muted-foreground",
-        removed && "line-through",
+        className,
       )}
     >
-      {worktree.machine === null ? null : (
-        <span className="text-muted-foreground">{worktree.machine}:</span>
+      <span className={cn(removed && "line-through")}>{worktree.label}</span>
+      {machine === null ? null : (
+        <span className="text-muted-foreground"> · {machine}</span>
       )}
-      {worktree.name}
     </span>
   );
+}
+
+const MACHINE_STATES: ReadonlySet<string> = new Set([
+  "Paused",
+  "Pausing",
+  "Resuming",
+  "Removing",
+  "Cleanup failed",
+  "Machine removed",
+  "Offline",
+]);
+
+export function machineState(worktree: Worktree): string | null {
+  return worktree.unavailable !== null &&
+    MACHINE_STATES.has(worktree.unavailable)
+    ? worktree.unavailable
+    : null;
 }
 
 export function WorktreeState({
   worktree,
   tally,
   showFiles = false,
+  showMachineState = true,
 }: {
   worktree: Worktree;
   tally: ChangeTally | undefined;
   showFiles?: boolean;
+  showMachineState?: boolean;
 }) {
   if (worktree.unavailable !== null) {
+    if (!showMachineState && machineState(worktree) !== null) return null;
     return (
       <span className="shrink-0 text-muted-foreground">
         {worktree.unavailable}

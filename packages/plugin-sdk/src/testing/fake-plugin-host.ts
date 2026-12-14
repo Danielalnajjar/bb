@@ -1,10 +1,20 @@
+import { createContextRuntime } from "../internal/context-runtime.js";
+import { readTags } from "../internal/read-tags.js";
+import { createWatch } from "../internal/stream-owner.js";
+import type { definePlugin } from "../next.js";
+import { testApply, testProducts } from "../injection.js";
+import { createProducts } from "../internal/thread-service.js";
 import { experimental_PluginRpcCallError } from "../rpc-contract.js";
 import {
   rpcInvalidationTags,
   rpcResponseTags,
   type ContractTagDeclarations,
 } from "../internal/rpc-tags.js";
-import { deepFreezePluginMetadata, validatePluginMetadata } from "@bb/domain";
+import {
+  canonicalPluginReadInput,
+  deepFreezePluginMetadata,
+  validatePluginMetadata,
+} from "@bb/domain";
 import {
   environmentCompositionSchema,
   validateServerAccessProviderDeclaration,
@@ -30,7 +40,12 @@ import {
   normalizeMentionProviderRegistration,
   normalizePluginAgentConfiguration,
   normalizePluginMcpServers,
+  normalizePluginSourceTools,
+  normalizePluginToolSourceRegistration,
   type NormalizedPluginMcpServer,
+  type NormalizedPluginSourceTool,
+  type NormalizedPluginSourceToolNamespace,
+  type NormalizedPluginToolSource,
   normalizeRealtimePayload,
   normalizeRpcJsonResult,
   readPluginRpcRefusal,
@@ -45,13 +60,12 @@ import {
   registerSettingDescriptors,
   runPluginStorageMigrations,
   undeclaredIconProblem,
-  validateBackgroundServiceRegistration,
+  createBackgroundRegistrar,
   validatePluginAiServiceDeclaration,
   validatePluginProviderDeclaration,
   validatePluginProviderEnvEntries,
   validateProviderEnvContribution,
   validateRpcValue,
-  validateScheduleRegistration,
   validateSettingsUpdate,
   type NormalizedPluginProviderDeclaration,
 } from "../internal/host-policy.js";
@@ -70,7 +84,6 @@ import type {
   PluginRowPresentation,
   PluginAgentToolResult,
   PluginAgents,
-  PluginBackground,
   PluginCli,
   PluginCliCommandInfo,
   PluginCliContext,
@@ -438,7 +451,7 @@ export interface FakePluginBehaviorDrivers {
   /**
    * Start a client watch of one read, as the first client of a watched read
    * does: runs the method's `experimental_whileWatched` producer. The returned
-   * function ends the watch and aborts the producer's signal; disposing the
+   * function releases one viewer; the last release aborts the producer. Disposing the
    * plugin aborts every watch still running.
    */
   experimental_watchRpc(
@@ -503,7 +516,9 @@ export interface FakePluginBehaviorDrivers {
    * Call a registered agent tool the way a provider tool-call would:
    * arguments go through the tool's parse step (zod-validated for zod
    * registrations; a parse failure throws), then execute. `ctx` fields
-   * default to "thread-test"/"project-test" and a fresh signal.
+   * default to "thread-test"/"project-test"/"call-test" and a fresh signal.
+   * A name that is no registered tool goes to the tool source when the last
+   * `experimental_resolveToolSource` listed it, as bb routes it.
    */
   callAgentTool(
     name: string,
@@ -529,6 +544,16 @@ export interface FakePluginBehaviorDrivers {
   experimental_resolveMcpServers(
     context: PluginAgentConfigurationContext,
   ): Promise<NormalizedPluginMcpServer[]>;
+  /** Evaluate `bb.agents.experimental_registerToolSource`'s `list` with
+   * production validation and order: entries that break a rule are left out
+   * and logged; with no source, a throw or a malformed result the answer is
+   * empty. The listed names become callable with `callAgentTool`. */
+  experimental_resolveToolSource(
+    context: PluginAgentConfigurationContext,
+  ): Promise<{
+    tools: NormalizedPluginSourceTool[];
+    namespaces: NormalizedPluginSourceToolNamespace[];
+  }>;
   resolveProviderEnv(
     providerId: string,
     context: ExperimentalPluginProviderEnvContext,
@@ -959,12 +984,17 @@ function createFakePluginHostInternal(
     string,
     Parameters<PluginRpc["experimental_whileWatched"]>[1]
   >();
-  const activeWatches = new Set<AbortController>();
+  const activeWatches = new Map<
+    string,
+    { controller: AbortController; count: number }
+  >();
   const rpc: PluginRpc = {
     experimental_whileWatched(method, handler) {
       assertLive();
       if (!rpcHandlers.has(method))
         throw new Error(`Unknown RPC method: ${method}`);
+      if (watchProducers.has(method))
+        throw new Error("RPC producer already registered: " + method);
       watchProducers.set(method, handler);
     },
     experimental_invalidate(tags) {
@@ -1005,28 +1035,14 @@ function createFakePluginHostInternal(
   // --- background ---
   const services: FakeServiceRecord[] = [];
   const schedules: FakeScheduleRecord[] = [];
-  const background: PluginBackground = {
-    service(name, service) {
-      assertLive();
-      services.push(
-        validateBackgroundServiceRegistration(name, service, services),
-      );
+  const background = createBackgroundRegistrar(
+    assertLive,
+    services,
+    schedules,
+    (expression) => {
+      CronExpressionParser.parse(expression);
     },
-    schedule(name, cron, fn) {
-      assertLive();
-      schedules.push(
-        validateScheduleRegistration(
-          name,
-          cron,
-          fn,
-          schedules,
-          (expression) => {
-            CronExpressionParser.parse(expression);
-          },
-        ),
-      );
-    },
-  };
+  );
 
   // --- cli ---
   const cliRecord: { registration: FakeCliRecord | null } = {
@@ -1076,6 +1092,8 @@ function createFakePluginHostInternal(
         context: PluginAgentConfigurationContext,
       ) => readonly ExperimentalPluginMcpServer[] | null)
     | null = null;
+  let toolSource: NormalizedPluginToolSource | null = null;
+  let sourceToolNames = new Set<string>();
   function registerProviderDeclaration(
     declaration: PluginProviderDeclaration,
   ): { dispose(): void } {
@@ -1184,6 +1202,17 @@ function createFakePluginHostInternal(
         );
       }
       mcpServersProvider = provider;
+    },
+    experimental_registerToolSource(source) {
+      assertLive();
+      if (toolSource !== null) {
+        throw new Error("agent tool source is already registered");
+      }
+      toolSource = normalizePluginToolSourceRegistration({
+        pluginId,
+        declaredIconNames,
+        source,
+      });
     },
     registerTool(tool: {
       name: string;
@@ -1405,7 +1434,10 @@ function createFakePluginHostInternal(
         if (!pending) return;
         clearTimeout(pending.timer);
         pendingInteractions.delete(id);
-        resolve({ outcome: "cancelled", reason: "request-aborted" });
+        resolve({
+          outcome: "cancelled",
+          reason: disposed ? "plugin-disposed" : "request-aborted",
+        });
       };
       requestOptions?.signal?.addEventListener("abort", settleAborted, {
         once: true,
@@ -1767,6 +1799,90 @@ function createFakePluginHostInternal(
   };
 
   const hostLifetime = new AbortController();
+  const products = createProducts(
+    () => sdk,
+    threadEventHandlers["experimental_thread.events"],
+    { agents, providers, ui, realtime },
+  ).bind(hostLifetime.signal);
+  Object.defineProperty(bb, testProducts, { value: products });
+  Object.defineProperty(bb, testApply, {
+    value: async (
+      entry: ReturnType<typeof definePlugin>,
+      services: Readonly<Record<string, object | undefined>>,
+    ) => {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      bb.onDispose(abort);
+      let initializing = true;
+      const optional = new Set<() => void>();
+      const provided = new Map<string, object>();
+      function check(key: string) {
+        if (provided.has(key)) throw new Error("Duplicate service: " + key);
+      }
+      await entry.apply(bb, {
+        runtime: createContextRuntime(
+          bb,
+          controller.signal,
+          products,
+          entry.inject,
+        ),
+        products,
+        readTags,
+        watch: createWatch(bb.rpc, controller.signal),
+        signal: controller.signal,
+        observe(keys, run) {
+          const scope = new AbortController();
+          const lifetime = AbortSignal.any([controller.signal, scope.signal]);
+          const start = () => {
+            if (!lifetime.aborted && keys.every((key) => services[key])) {
+              try {
+                run(
+                  lifetime,
+                  (key) => services[key],
+                  () => {
+                    throw Error("Missing service event source");
+                  },
+                );
+              } catch (error) {
+                scope.abort();
+                throw error;
+              }
+            }
+          };
+          if (initializing) optional.add(start);
+          else start();
+          return () => {
+            optional.delete(start);
+            scope.abort();
+          };
+        },
+        get: (key) => provided.get(key) ?? services[key],
+        publish(key, methods, { contract, handlers, options }) {
+          if (key.split(":")[0] !== bb.pluginId)
+            throw new Error("Service of another plugin: " + key);
+          check(key);
+          const local = Object.fromEntries(
+            Object.entries(methods).map(([name, fn]) => [
+              name,
+              fn.bind(undefined, controller.signal),
+            ]),
+          );
+          if (Object.keys(contract).length)
+            bb.rpc.register(contract, handlers, options);
+          provided.set(key, Object.freeze(local));
+        },
+        provide: (key, value) => {
+          check(key);
+          provided.set(key, value);
+        },
+      });
+      initializing = false;
+      for (const start of optional) start();
+      optional.clear();
+      if (!controller.signal.aborted) bb.onDispose(abort);
+    },
+  });
+
   async function disposeHost(cleanupStorage: boolean): Promise<void> {
     if (disposed) return;
     disposed = true;
@@ -1782,7 +1898,7 @@ function createFakePluginHostInternal(
     // Host order: services first, then hooks LIFO (isolated), then
     // vended database handles, then handle invalidation.
     for (const controller of serviceControllers) controller.abort();
-    for (const controller of activeWatches) controller.abort();
+    for (const { controller } of activeWatches.values()) controller.abort();
     activeWatches.clear();
     for (const hook of [...disposeHooks].reverse()) {
       try {
@@ -1946,6 +2062,28 @@ function createFakePluginHostInternal(
         return [];
       }
     },
+    async experimental_resolveToolSource(context) {
+      assertLive();
+      sourceToolNames = new Set();
+      if (toolSource === null) return { tools: [], namespaces: [] };
+      const pluginMetadata = deepFreezePluginMetadata(
+        validatePluginMetadata(context.pluginMetadata ?? {}),
+      );
+      try {
+        const { tools, namespaces, problems } = normalizePluginSourceTools(
+          toolSource.list({ ...context, pluginMetadata }),
+        );
+        for (const problem of problems) emitLog("warn", problem);
+        const listed = tools.filter(
+          (tool) => !agentTools.some((record) => record.name === tool.name),
+        );
+        sourceToolNames = new Set(listed.map((tool) => tool.name));
+        return { tools: listed, namespaces };
+      } catch (error) {
+        emitLog("warn", `agent tool source failed: ${errorMessage(error)}`);
+        return { tools: [], namespaces: [] };
+      }
+    },
     async resolveProviderEnv(providerId, context) {
       assertLive();
       const resolve = providerEnvResolvers.get(providerId);
@@ -2034,12 +2172,33 @@ function createFakePluginHostInternal(
       if (producer === undefined) {
         throw new Error(`rpc method "${method}" has no watch producer`);
       }
-      const controller = new AbortController();
-      activeWatches.add(controller);
-      void producer(read, controller.signal);
+      assertLive();
+      const key = canonicalPluginReadInput({ method, read });
+      let active = activeWatches.get(key);
+      if (!active) {
+        const controller = new AbortController();
+        active = { controller, count: 1 };
+        activeWatches.set(key, active);
+        try {
+          const failed = (error: unknown) => {
+            if (!controller.signal.aborted)
+              emitLog("warn", "watched RPC failed: " + errorMessage(error));
+          };
+          void Promise.resolve(producer(read, controller.signal)).catch(failed);
+        } catch (error) {
+          activeWatches.delete(key);
+          controller.abort();
+          throw error;
+        }
+      } else active.count++;
+      const current = active;
+      let released = false;
       return () => {
-        activeWatches.delete(controller);
-        controller.abort();
+        if (released) return;
+        released = true;
+        if (--current.count !== 0) return;
+        activeWatches.delete(key);
+        current.controller.abort();
       };
     },
 
@@ -2358,6 +2517,14 @@ function createFakePluginHostInternal(
 
     async callAgentTool(name, input, ctx) {
       const record = agentTools.find((tool) => tool.name === name);
+      if (!record && toolSource !== null && sourceToolNames.has(name)) {
+        return toolSource.execute(name, input, {
+          threadId: ctx?.threadId ?? "thread-test",
+          projectId: ctx?.projectId ?? "project-test",
+          callId: ctx?.callId ?? "call-test",
+          signal: ctx?.signal ?? new AbortController().signal,
+        });
+      }
       if (!record) {
         throw new Error(`no agent tool "${name}" is registered`);
       }
@@ -2370,6 +2537,7 @@ function createFakePluginHostInternal(
       return record.execute(parsed.value, {
         threadId: ctx?.threadId ?? "thread-test",
         projectId: ctx?.projectId ?? "project-test",
+        callId: ctx?.callId ?? "call-test",
         signal: ctx?.signal ?? new AbortController().signal,
       });
     },
