@@ -13,6 +13,7 @@ import {
   type PromptDraftAttachment,
   type PromptDraftState,
 } from "@bb/client-core";
+import { attachesOriginalRecording } from "@bb/domain";
 import { isNonImeKey } from "@bb/shared-ui/lib/ime-keyboard";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { transcribeVoiceInput } from "@/lib/api";
@@ -90,9 +91,10 @@ export function usePromptVoice(
   );
 
   const model = chat?.execution.model;
-  const native =
-    chat?.execution.provider.selectedId === "codex" &&
-    (model?.active?.model ?? model?.selected) === "gpt-6.3-astra";
+  const native = attachesOriginalRecording({
+    provider: chat?.execution.provider.selectedId,
+    model: model?.active?.model ?? model?.selected,
+  });
   const handoff = chat?.execution.handoff?.active;
   const target = useMemo(
     () =>

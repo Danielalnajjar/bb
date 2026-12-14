@@ -18,6 +18,55 @@ async function* chunks(text: string): AsyncGenerator<Uint8Array> {
 }
 
 describe("stagePromptAttachments", () => {
+  it("stages desktop WebM Opus and Safari MP4 AAC recordings with audio names and unchanged bytes", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bb-stage-voice-"));
+    roots.push(root);
+    const bytes: Record<string, Buffer> = {
+      "webm-ref": Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03]),
+      "mp4-ref": Buffer.from([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d]),
+    };
+    const staged = await stagePromptAttachments({
+      fetchProjectAttachment: async ({ path }) => ({
+        content: (async function* () {
+          yield bytes[path]!;
+        })(),
+        sizeBytes: bytes[path]!.length,
+      }),
+      input: [
+        {
+          type: "localFile",
+          path: "webm-ref",
+          name: "recording.webm",
+          mimeType: "audio/webm;codecs=opus",
+        },
+        {
+          type: "localFile",
+          path: "mp4-ref",
+          name: "recording.mp4",
+          mimeType: "audio/mp4;codecs=mp4a.40.2",
+        },
+      ],
+      projectId: "project-1",
+      requestId: "creq_23456789ab",
+      threadId: "thread-1",
+      threadStorageRootPath: root,
+    });
+    const files = staged.input.flatMap((item) =>
+      item.type === "localFile" ? [item] : [],
+    );
+    expect(files.map((item) => path.basename(item.path))).toEqual([
+      "recording.webm",
+      "recording.m4a",
+    ]);
+    expect(files.map((item) => item.mimeType)).toEqual([
+      "audio/webm;codecs=opus",
+      "audio/mp4;codecs=mp4a.40.2",
+    ]);
+    expect(await readFile(files[0]!.path)).toEqual(bytes["webm-ref"]);
+    expect(await readFile(files[1]!.path)).toEqual(bytes["mp4-ref"]);
+    await staged.cleanup();
+  });
+
   it("stages MP4 audio under an M4A suffix without renaming video or replacing files", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bb-stage-audio-"));
     roots.push(root);

@@ -191,6 +191,7 @@ import {
   type AcpNativeModelSupport,
   type AgentModelCatalog,
 } from "./model-catalog.js";
+import { audioAttachmentBlocks } from "./audio-input.js";
 import { bridgeProxyTools, planBridgeToolListing } from "./deferred-tools.js";
 import {
   ACP_BRIDGE_MCP_SERVER_NAME,
@@ -249,6 +250,7 @@ interface AcpThreadSession {
   publishedThreadState: Map<string, string>;
   capabilities: AcpAgentCapabilities | undefined;
   supportsImageInput: boolean;
+  supportsAudioInput: boolean;
   supportsLoadSession: boolean;
   policy: AcpSessionPolicy;
   pendingInstructions: string | undefined;
@@ -2082,17 +2084,35 @@ function buildInputContentBlocks(
         }
         break;
       }
-      case "localFile":
+      case "localFile": {
+        const audio = audioAttachmentBlocks(item, {
+          dialectId: session.dialect.id,
+          modelId: currentAcpModelId(session),
+          supportsAudioInput: session.supportsAudioInput,
+        });
+        if (audio !== undefined) {
+          blocks.push(...audio);
+          break;
+        }
         blocks.push({
           type: "resource_link",
           uri: `file://${item.path}`,
           name: item.name ?? basename(item.path),
         });
         break;
+      }
     }
   }
 
   return blocks;
+}
+
+function currentAcpModelId(session: AcpThreadSession): string | undefined {
+  const selection = session.construction.modelSelection;
+  if (selection !== undefined) {
+    return "modelId" in selection ? selection.modelId : selection.model;
+  }
+  return session.nativeConfig.models?.currentModelId;
 }
 
 function findOptionIdByKinds(
@@ -2783,6 +2803,7 @@ async function startAgentSession(
     publishedThreadState: new Map(),
     capabilities: undefined,
     supportsImageInput: false,
+    supportsAudioInput: false,
     supportsLoadSession: false,
     policy: {
       permissionMode: params.permissionMode,
@@ -2836,6 +2857,7 @@ async function startAgentSession(
       capabilities,
     });
     session.supportsImageInput = capabilities.prompt.image;
+    session.supportsAudioInput = capabilities.prompt.audio;
     const supportsLoadSession = capabilities.session.load;
     const supportsFork = capabilities.session.fork;
     if (request.kind === "fork" && !supportsFork) {

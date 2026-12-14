@@ -3,7 +3,7 @@
 import { MOBILE_BRIDGE_VERSION } from "@bb/mobile-bridge";
 import { createDeferredPromise } from "@bb/test-helpers";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appToast } from "@/components/ui/app-toast";
 import { useAudioInputDevicePreferenceValue } from "@/lib/audio-input-device-preference";
 import { saveFile } from "@/lib/save-file";
@@ -1094,6 +1094,12 @@ it.each(["change chat", "change model", "blur", "stop", "cancel"])(
 it.each([
   ["codex", "gpt-6-astra"],
   ["other", "gpt-6.3-astra"],
+  ["acp-antigravity", "gemini-3.8-flash"],
+  ["acp-antigravity", "claude-opus-5-5"],
+  ["acp-antigravity", "default"],
+  ["acp-antigravity", "gpt-6.3-astra"],
+  ["acp-gemini", "gemini-4-neon"],
+  ["claude-code", "gemini-4-neon"],
 ])("keeps transcription in %s %s", async (provider, model) => {
   const { result, attach, getCurrent } = chatVoice(
     "thread/transcribe",
@@ -1108,6 +1114,64 @@ it.each([
   expect(transcribeVoiceInput).toHaveBeenCalledOnce();
   expect(getCurrent().text).toBe("Listen words");
   expect(attach).not.toHaveBeenCalled();
+});
+
+describe.each([
+  "gemini-4-neon",
+  "gemini-4-carbon-high",
+  "gemini-pro-orchestrator",
+])("Gemini 4 chats (%s)", (model) => {
+  it("stages the original recording on Stop and never transcribes", async () => {
+    const { result, attach, submit, getCurrent } = chatVoice(
+      "thread/gemini-stop",
+      model,
+      "acp-antigravity",
+    );
+    await act(async () => result.current.start());
+    vi.advanceTimersByTime(1500);
+    await act(async () => result.current.stop());
+    expect(attach).toHaveBeenCalledOnce();
+    expect(await attach.mock.calls[0]![0][0]!.text()).toBe("recorded audio");
+    expect(getCurrent().attachments).toHaveLength(2);
+    expect(getCurrent().text).toBe("Listen");
+    expect(submit).not.toHaveBeenCalled();
+    expect(transcribeVoiceInput).not.toHaveBeenCalled();
+  });
+
+  it("sends the original recording once with a right Command tap", async () => {
+    const { result, attach, submit, getCurrent } = chatVoice(
+      "thread/gemini-tap",
+      model,
+      "acp-antigravity",
+    );
+    await tap();
+    expect(result.current.state).toBe("recording");
+    vi.advanceTimersByTime(1500);
+    await tap();
+    keyEvent("keyup", "MetaRight");
+    expect(attach).toHaveBeenCalledOnce();
+    expect(getCurrent()).toMatchObject({
+      text: "Listen",
+      attachments: [{ path: "notes" }, { mimeType: "audio/webm" }],
+    });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(transcribeVoiceInput).not.toHaveBeenCalled();
+  });
+
+  it("falls back to transcription once the model is no longer Gemini 4", async () => {
+    const { result, rerender, attach, getCurrent } = chatVoice(
+      "thread/gemini-switch",
+      model,
+      "acp-antigravity",
+    );
+    rerender({ id: "thread/gemini-switch", selected: "claude-opus-5-5" });
+    await act(async () => result.current.start());
+    vi.advanceTimersByTime(1500);
+    await act(async () => result.current.stop());
+    expect(attach).not.toHaveBeenCalled();
+    expect(transcribeVoiceInput).toHaveBeenCalledOnce();
+    expect(getCurrent().text).toBe("Listen words");
+  });
 });
 
 it("stages instead of submitting a draft edited while the recording finalizes", async () => {
