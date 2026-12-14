@@ -8,6 +8,21 @@ import {
   type AudioInputSession,
 } from "./audio-input.js";
 
+const SIGNATURES: Record<string, Buffer> = {
+  ".wav": Buffer.concat([
+    Buffer.from("RIFF"),
+    Buffer.alloc(4),
+    Buffer.from("WAVE"),
+  ]),
+  ".mp3": Buffer.from("ID3\u0004"),
+  ".m4a": Buffer.concat([Buffer.alloc(4), Buffer.from("ftypM4A ")]),
+  ".mp4": Buffer.concat([Buffer.alloc(4), Buffer.from("ftypisom")]),
+  ".webm": Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+  ".ogg": Buffer.from("OggS"),
+  ".aac": Buffer.from([0xff, 0xf1, 0x50, 0x80]),
+  ".flac": Buffer.from("fLaC"),
+};
+
 function textOf(block: AcpContentBlock | undefined): string {
   return typeof block?.text === "string" ? block.text : "";
 }
@@ -27,9 +42,19 @@ const gemini = (
   ...overrides,
 });
 
-function recording(name: string, bytes = "audio-bytes"): string {
+function recording(name: string, content?: Buffer): string {
   const path = join(dir, name);
-  writeFileSync(path, bytes);
+  const extension = name.includes(".")
+    ? name.slice(name.lastIndexOf(".")).toLowerCase()
+    : "";
+  writeFileSync(
+    path,
+    content ??
+      Buffer.concat([
+        SIGNATURES[extension] ?? Buffer.alloc(0),
+        Buffer.from("audio-bytes"),
+      ]),
+  );
   return path;
 }
 
@@ -43,7 +68,7 @@ function file(path: string, mimeType?: string) {
 
 describe("audioAttachmentBlocks", () => {
   it("sends inline audio from the staged bytes when audio is advertised", () => {
-    const path = recording("recording.webm", "opus-bytes");
+    const path = recording("recording.webm");
     expect(
       audioAttachmentBlocks(
         file(path, "audio/webm;codecs=opus"),
@@ -52,7 +77,10 @@ describe("audioAttachmentBlocks", () => {
     ).toEqual([
       {
         type: "audio",
-        data: Buffer.from("opus-bytes").toString("base64"),
+        data: Buffer.concat([
+          SIGNATURES[".webm"]!,
+          Buffer.from("audio-bytes"),
+        ]).toString("base64"),
         mimeType: "audio/webm",
       },
     ]);
@@ -66,7 +94,7 @@ describe("audioAttachmentBlocks", () => {
     ["recording.aac", undefined, "audio/aac"],
     ["recording.flac", "audio/flac", "audio/flac"],
     ["recording.mp4", "audio/mp4;codecs=mp4a.40.2", "audio/mp4"],
-    ["recording", "audio/webm", "audio/webm"],
+    ["RECORDING.M4A", "audio/mp4", "audio/mp4"],
   ])("labels %s (%s) as %s", (name, mimeType, expected) => {
     expect(
       audioAttachmentBlocks(
@@ -76,32 +104,27 @@ describe("audioAttachmentBlocks", () => {
     ).toEqual([expect.objectContaining({ type: "audio", mimeType: expected })]);
   });
 
-  it.each([
-    ["false", false],
-    ["absent", false],
-  ])(
-    "names the staged path and read_file when audio is %s",
-    (_label, supportsAudioInput) => {
-      const path = recording("recording.m4a");
-      const blocks = audioAttachmentBlocks(
-        file(path, "audio/mp4"),
-        gemini({ supportsAudioInput }),
-      );
-      expect(blocks).toHaveLength(1);
-      expect(blocks![0]).toMatchObject({ type: "text" });
-      const text = textOf(blocks![0]);
-      expect(text).toContain(JSON.stringify(path));
-      expect(text).toContain("read_file");
-      expect(text).not.toContain("transcri");
-    },
-  );
+  it("names the staged path and read_file when audio is not advertised", () => {
+    const path = recording("recording.m4a");
+    const blocks = audioAttachmentBlocks(
+      file(path, "audio/mp4"),
+      gemini({ supportsAudioInput: false }),
+    );
+    expect(blocks).toHaveLength(1);
+    const text = textOf(blocks![0]);
+    expect(blocks![0]).toMatchObject({ type: "text" });
+    expect(text).toContain(JSON.stringify(path));
+    expect(text).toContain("read_file");
+    expect(text).not.toContain("transcri");
+  });
 
-  it("escapes quotes, brackets and newlines in the path", () => {
-    const path = recording('we"ird] name\n[x].m4a');
+  it("escapes quotes, brackets, newlines and line separators in the path", () => {
+    const path = recording('we"ird] name\n\u2028[x].m4a');
     const [block] = audioAttachmentBlocks(file(path, "audio/mp4"), gemini())!;
     const text = textOf(block);
-    expect(text).toContain(JSON.stringify(path));
+    expect(text).toContain('we\\"ird] name\\n\\u2028[x].m4a');
     expect(text.split("\n")).toHaveLength(1);
+    expect(text).not.toContain("\u2028");
   });
 
   it("names the path instead of inlining a file over the inline limit", () => {
@@ -115,8 +138,26 @@ describe("audioAttachmentBlocks", () => {
     expect(textOf(block)).toContain(JSON.stringify(path));
   });
 
+  it("never reads a file into the prompt unless its bytes are the claimed audio", () => {
+    for (const [name, mimeType, content] of [
+      ["secret.wav", "audio/wav", Buffer.from("-----BEGIN PRIVATE KEY-----")],
+      ["spoof.m4a", "audio/mp4", SIGNATURES[".webm"]!],
+      ["recording", "audio/webm", SIGNATURES[".webm"]!],
+    ] as const) {
+      const path = recording(name, content);
+      const blocks = audioAttachmentBlocks(
+        file(path, mimeType),
+        gemini({ supportsAudioInput: true }),
+      );
+      expect(blocks).toHaveLength(1);
+      expect(blocks![0]).toMatchObject({ type: "text" });
+      expect(textOf(blocks![0])).toContain("read_file");
+      expect(JSON.stringify(blocks)).not.toContain("PRIVATE KEY");
+    }
+  });
+
   it("notes an empty file instead of sending it", () => {
-    const path = recording("recording.m4a", "");
+    const path = recording("recording.m4a", Buffer.alloc(0));
     const [block] = audioAttachmentBlocks(
       file(path, "audio/mp4"),
       gemini({ supportsAudioInput: true }),
@@ -136,7 +177,7 @@ describe("audioAttachmentBlocks", () => {
 
   it("names an unsupported audio format without reading the file", () => {
     const [block] = audioAttachmentBlocks(
-      file(recording("recording.aiff"), "audio/aiff"),
+      file(recording("recording.aiff", Buffer.from("FORM")), "audio/aiff"),
       gemini({ supportsAudioInput: true }),
     )!;
     expect(textOf(block)).toContain("cannot pass");
@@ -186,12 +227,13 @@ describe("audioAttachmentBlocks", () => {
         "gemini-pro-orchestrator-neon",
         "gemini-4-carbon-low",
       ]) {
-        expect(
-          audioAttachmentBlocks(
-            file(recording("recording.m4a"), "audio/mp4"),
-            gemini({ dialectId, modelId }),
-          ),
-        ).toBeDefined();
+        const blocks = audioAttachmentBlocks(
+          file(recording("recording.m4a"), "audio/mp4"),
+          gemini({ dialectId, modelId, supportsAudioInput: true }),
+        );
+        expect(blocks).toEqual([
+          expect.objectContaining({ type: "audio", mimeType: "audio/mp4" }),
+        ]);
       }
     },
   );

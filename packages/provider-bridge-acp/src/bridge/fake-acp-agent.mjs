@@ -48,6 +48,8 @@
  *                              reasoning ladder in session/new `models._meta`
  * - FAKE_ACP_PROMPT_AUDIO=true|false
  *                            → advertise promptCapabilities.audio (absent when unset)
+ * - FAKE_ACP_EXTRA_MODELS=<id,id>
+ *                            → add these model ids to the advertised catalog
  * - FAKE_ACP_PROMPT_BLOCKS_LOG
  *                            → append each prompt's content blocks as JSON
  * - FAKE_ACP_REQUEST_LOG     → append each client request as JSON
@@ -337,6 +339,12 @@ let currentMcpServers = [];
 const effortsByModel = new Map([
   ["fake/strong", ["none", "low", "medium", "high", "xhigh"]],
 ]);
+
+for (const value of (process.env.FAKE_ACP_EXTRA_MODELS ?? "")
+  .split(",")
+  .filter(Boolean)) {
+  fakeModels.push({ value, name: value });
+}
 
 const modelCount = Number(process.env.FAKE_ACP_MODEL_COUNT ?? "0");
 for (let i = fakeModels.length; i < modelCount; i += 1) {
