@@ -3423,10 +3423,25 @@ export function normalizeCliRegistration(
         `cli command "${name}" commands[${index}] must be { name: [a-z0-9-]+, summary, usage }`,
       );
     }
+    const expectedExitCodes = command.expectedExitCodes;
+    if (
+      expectedExitCodes !== undefined &&
+      (!Array.isArray(expectedExitCodes) ||
+        !expectedExitCodes.every(
+          (code) => Number.isInteger(code) && code !== 0,
+        ))
+    ) {
+      throw new Error(
+        `cli command "${name}" commands[${index}].expectedExitCodes must be non-zero integers`,
+      );
+    }
     return {
       name: command.name,
       summary: command.summary,
       usage: command.usage,
+      ...(expectedExitCodes === undefined
+        ? {}
+        : { expectedExitCodes: [...expectedExitCodes] }),
     };
   });
   if (typeof registration.run !== "function") {

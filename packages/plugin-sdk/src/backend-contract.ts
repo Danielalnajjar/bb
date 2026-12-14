@@ -1119,6 +1119,12 @@ export interface PluginCliCommandInfo {
   name: string;
   summary: string;
   usage: string;
+  /**
+   * Non-zero exit codes this command returns for an expected state, such as
+   * 75 for "still pending". The `bb` CLI keeps the exit code and output and
+   * leaves these out of its error log.
+   */
+  expectedExitCodes?: number[];
 }
 
 /** Context forwarded from the invoking CLI when known; all fields optional. */

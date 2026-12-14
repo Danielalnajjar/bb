@@ -95,7 +95,10 @@ async function tryPluginCommandProxy(
     match.pluginId,
     argv,
   );
-  if (exitCode !== 0) {
+  if (
+    exitCode !== 0 &&
+    command?.expectedExitCodes?.includes(exitCode) !== true
+  ) {
     await logCliError({
       code: "plugin_command_failed",
       command: proxy.pluginCommandLabel(match, argv),

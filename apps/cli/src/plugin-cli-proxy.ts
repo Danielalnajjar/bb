@@ -10,7 +10,12 @@ export interface PluginCliContributionEntry {
   pluginId: string;
   name: string;
   summary: string;
-  commands: Array<{ name: string; summary: string; usage: string }>;
+  commands: Array<{
+    name: string;
+    summary: string;
+    usage: string;
+    expectedExitCodes?: number[];
+  }>;
   rendersHelp?: boolean;
 }
 

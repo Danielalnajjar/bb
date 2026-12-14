@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,19 +27,39 @@ describe.skipIf(process.platform === "win32")("bb entrypoint errors", () => {
       if (request.url === "/api/v1/plugins/contributions") {
         response.end(
           JSON.stringify({
-            cliCommands: ["legacy", "spec", "failing"].map((name) => ({
-              pluginId: `fixture-${name}`,
-              name,
-              summary: `${name} fixture`,
-              commands: [
-                {
-                  name: "add",
-                  summary: "Add",
-                  usage: `bb ${name} add --name NAME`,
-                },
-              ],
-              rendersHelp: name === "spec",
-            })),
+            cliCommands: [
+              ...["legacy", "spec", "failing"].map((name) => ({
+                pluginId: `fixture-${name}`,
+                name,
+                summary: `${name} fixture`,
+                commands: [
+                  {
+                    name: "add",
+                    summary: "Add",
+                    usage: `bb ${name} add --name NAME`,
+                  },
+                ],
+                rendersHelp: name === "spec",
+              })),
+              {
+                pluginId: "fixture-pending",
+                name: "pending",
+                summary: "pending fixture",
+                commands: [
+                  {
+                    name: "wait",
+                    summary: "Wait",
+                    usage: "bb pending wait CODE",
+                    expectedExitCodes: [75],
+                  },
+                  {
+                    name: "start",
+                    summary: "Start",
+                    usage: "bb pending start CODE",
+                  },
+                ],
+              },
+            ],
           }),
         );
         return;
@@ -62,6 +82,23 @@ describe.skipIf(process.platform === "win32")("bb entrypoint errors", () => {
         response.end(
           JSON.stringify({ exitCode: 3, stdout: "", stderr: "nope\n" }),
         );
+        return;
+      }
+      if (request.url === "/api/v1/plugins/fixture-pending/cli") {
+        let body = "";
+        request.on("data", (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        request.on("end", () => {
+          const { argv } = JSON.parse(body) as { argv: string[] };
+          response.end(
+            JSON.stringify({
+              exitCode: Number(argv[1]),
+              stdout: "still running\n",
+              stderr: "pending\n",
+            }),
+          );
+        });
         return;
       }
       if (request.url === "/api/v1/plugins/fixture-legacy/cli") {
@@ -251,6 +288,39 @@ describe.skipIf(process.platform === "win32")("bb entrypoint errors", () => {
       exitCode: 3,
     });
   }, 30_000);
+
+  it("skips the error log only for an exit code the command declares", async () => {
+    const env = { BB_CLI_ERROR_LOG: "1" };
+    const logPath = join(dataDir, "logs", "cli-errors.jsonl");
+    const loggedLines = (): string[] =>
+      existsSync(logPath)
+        ? readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean)
+        : [];
+    const before = loggedLines().length;
+
+    const expected = await runCli(["pending", "wait", "75"], env);
+    expect(expected).toEqual({
+      exitCode: 75,
+      stdout: "still running\n",
+      stderr: "pending\n",
+    });
+    expect(loggedLines()).toHaveLength(before);
+
+    const undeclaredCode = await runCli(["pending", "wait", "1"], env);
+    const otherCommand = await runCli(["pending", "start", "75"], env);
+    expect(undeclaredCode.exitCode).toBe(1);
+    expect(otherCommand.exitCode).toBe(75);
+    expect(
+      loggedLines()
+        .slice(before)
+        .map(
+          (line) => JSON.parse(line) as { command: string; exitCode: number },
+        ),
+    ).toMatchObject([
+      { command: "pending wait", exitCode: 1 },
+      { command: "pending start", exitCode: 75 },
+    ]);
+  }, 60_000);
 
   it("still answers help for a soft alias when the server is down", async () => {
     const result = await runCli(["hosts", "--help"], {
