@@ -56,6 +56,7 @@ import {
   type ProviderRecoveryHint,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
+import { splitAgentMail } from "./agent-mail.js";
 import { resumeWithProviderMigration } from "./provider-migration.js";
 import {
   pruneIdleAutoCompactLimits,
@@ -2307,6 +2308,35 @@ async function resolveCodexInput(
   );
 }
 
+const filedAgentMail = new Set<string>();
+
+async function fileAgentMail(
+  connection: CodexAppServerConnection,
+  codexThreadId: string,
+  input: PromptInput[],
+  clientRequestId: string,
+): Promise<PromptInput[]> {
+  const mail = input.some(
+    (chunk) => chunk.type === "text" && selectedSkillMentions(chunk).length > 0,
+  )
+    ? null
+    : splitAgentMail(input);
+  if (mail === null) return input;
+  const key = `${codexThreadId}:${clientRequestId}`;
+  if (!filedAgentMail.has(key)) {
+    await connection.request({
+      method: "thread/inject_items",
+      params: { threadId: codexThreadId, items: [mail.item] },
+      resultSchema: ignoredChildResultSchema,
+    });
+    filedAgentMail.add(key);
+    if (filedAgentMail.size > 256) {
+      filedAgentMail.delete(filedAgentMail.values().next().value as string);
+    }
+  }
+  return mail.turnInput;
+}
+
 async function handleTurnStart(
   id: string | number,
   params: TurnStartParamsShape,
@@ -2393,7 +2423,16 @@ async function handleTurnStart(
       );
       const previousModel = session.turnModel;
       const model = decoded.sessionOptions.model ?? previousModel;
-      const turnInput = await resolveCodexInput(session, input, model);
+      const turnInput = await resolveCodexInput(
+        session,
+        await fileAgentMail(
+          connection,
+          codexThreadId,
+          input,
+          params.clientRequestId,
+        ),
+        model,
+      );
       const previousPermissions = session.turnPermissionSettings;
       session.turnModel = model;
       session.turnPermissionSettings = permissionSettings;
@@ -2519,7 +2558,12 @@ async function handleTurnSteer(
         expectedTurnId: params.expectedTurnId,
         input: await resolveCodexInput(
           session,
-          params.input,
+          await fileAgentMail(
+            session.connection,
+            session.codexThreadId,
+            params.input,
+            params.clientRequestId,
+          ),
           session.turnModel,
         ),
       },

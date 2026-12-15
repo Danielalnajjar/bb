@@ -771,6 +771,13 @@ async function handleRequest(message) {
       respond(id, {});
       return;
     }
+    case "thread/inject_items":
+      if (script?.injectError) {
+        respondError(id, script.injectError.code, script.injectError.message);
+        return;
+      }
+      respond(id, {});
+      return;
     case "turn/steer":
       if (script?.steerError) {
         respondError(id, script.steerError.code, script.steerError.message);
