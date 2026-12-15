@@ -1007,6 +1007,7 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
   model?: string | null;
   parentNotifications?: "auto" | "off" | "stuck";
   parentThreadId?: string | null;
+  providerId?: string;
   reasoningLevel?: string | null;
   sectionId?: string | null;
   sessionOptions?: { [key: string]: unknown };

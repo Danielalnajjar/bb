@@ -5033,13 +5033,31 @@ export function getLatestProviderSwitchSequence(
   threadId: string,
   afterSequence = 0,
 ): number {
-  return (
-    db.get<{ sequence: number }>(sql`
-    SELECT boundary.sequence FROM events AS boundary INDEXED BY events_thread_type_sequence_idx
-    WHERE boundary.thread_id = ${threadId} AND boundary.sequence > ${afterSequence} AND ${providerSwitchPredicate}
-    ORDER BY boundary.sequence DESC LIMIT 1
-  `)?.sequence ?? 0
-  );
+  const row = prepareCachedQueryVariant(
+    db,
+    "events.latestProviderSwitch",
+    (connection) =>
+      connection
+        .select({ sequence: sql<number>`${events.sequence}` })
+        .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
+        .where(
+          and(
+            eq(events.threadId, placeholder("threadId")),
+            gt(events.sequence, placeholder("afterSequence")),
+            eq(events.type, "system/operation"),
+            sql`json_extract(${events.data}, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}`,
+            sql`json_extract(${events.data}, '$.status') = 'completed'`,
+            sql`json_extract(${events.data}, '$.metadata.previousProviderId') IS NOT NULL`,
+          ),
+        )
+        .orderBy(desc(events.sequence))
+        .limit(1)
+        .prepare(),
+  ).get({
+    afterSequence,
+    threadId,
+  });
+  return row?.sequence ?? 0;
 }
 
 function identityProviderId(identity: SQL, currentProvider: SQL): SQL {

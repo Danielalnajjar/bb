@@ -109,6 +109,9 @@ const OPTIONAL_SERVER_FIELD_GROUPS: readonly OptionalServerFieldGroup[] = [
       "sendQueuedMessageResponseSchema.queuedMessage.content.mimeType",
       "sendQueuedMessageResponseSchema.queuedMessage.content.name",
       "sendQueuedMessageResponseSchema.queuedMessage.content.sizeBytes",
+      "threadTimelineResponseSchema.pendingSteers.attachments.localFileDetails.mimeType",
+      "threadTimelineResponseSchema.rows.attachments.localFileDetails.mimeType",
+      "threadTimelineResponseSchema.timelinePage.olderRowUpdates.attachments.localFileDetails.mimeType",
     ],
   },
   {

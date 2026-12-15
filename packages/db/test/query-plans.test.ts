@@ -2331,6 +2331,7 @@ describe("slow query index plans", () => {
     }
 
     expect(cold.params).toEqual([
+      "context_clear",
       "provider-codex/goal",
       thread.id,
       -1,
@@ -2338,6 +2339,7 @@ describe("slow query index plans", () => {
       -1,
     ]);
     expect(warm.params).toEqual([
+      "context_clear",
       "provider-codex/goal",
       thread.id,
       64,
@@ -2354,9 +2356,11 @@ describe("slow query index plans", () => {
         /USING (?:COVERING )?INDEX events_thread_state_thread_sequence_idx \(thread_id=\? AND sequence>\?\)/gu,
       ),
     ).toHaveLength(1);
-    expect(details).not.toMatch(
-      /USING (?:COVERING )?INDEX events_thread_sequence_idx/u,
-    );
+    expect(
+      details.match(
+        /USING COVERING INDEX events_thread_sequence_idx \(thread_id=\?\)/gu,
+      ),
+    ).toHaveLength(1);
     expect(details).not.toContain("USE TEMP B-TREE");
 
     db.$client.close();

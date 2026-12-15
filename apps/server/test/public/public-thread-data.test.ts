@@ -1150,6 +1150,7 @@ describe("public thread data routes", () => {
             path: uploaded.path,
             name: uploaded.name,
             sizeBytes: uploaded.sizeBytes,
+            mimeType: uploaded.mimeType,
           },
         ],
       });

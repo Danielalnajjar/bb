@@ -626,6 +626,7 @@ it("keeps bootstrap cleanup live after plugin invalidation but rejects new prepa
     registerAiService: unused,
     isProviderIdTaken: unused,
     assertProviderRegistrable: unused,
+    tunnelMarker: null,
   });
   const run = (launchKey: string, exec: MachineExecutor["exec"]) =>
     handle.api.experimental_machines.bootstrap({
