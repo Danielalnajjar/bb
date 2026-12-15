@@ -19,7 +19,10 @@ async function createRecordingFile(
     type === "audio/ogg" ? "ogg" : type === "audio/mp4" ? "m4a" : "webm";
   const finalized =
     extension === "webm"
-      ? finalizeLiveWebm(new Uint8Array(await audioBlob.arrayBuffer()))
+      ? await audioBlob
+          .arrayBuffer()
+          .then((buffer) => finalizeLiveWebm(new Uint8Array(buffer)))
+          .catch(() => null)
       : null;
   return new File([finalized ?? audioBlob], `recording.${extension}`, {
     type: mimeType,
@@ -44,22 +47,18 @@ export function startMediaRecorderCapture({
     if (event.data.size > 0) chunks.push(event.data);
   };
   recorder.onerror = onError;
-  const stopped = new Promise<File | null>((resolve) => {
-    recorder.onstop = () => {
-      const mimeType = recorder.mimeType || fallbackMimeType;
-      resolve(
-        chunks.length
-          ? createRecordingFile(new Blob(chunks, { type: mimeType }), mimeType)
-          : null,
-      );
-    };
+  const stopped = new Promise<string>((resolve) => {
+    recorder.onstop = () => resolve(recorder.mimeType || fallbackMimeType);
   });
   recorder.start(timesliceMs);
   return {
     levels,
     async stop() {
       recorder.stop();
-      return stopped;
+      const mimeType = await stopped;
+      return chunks.length
+        ? createRecordingFile(new Blob(chunks, { type: mimeType }), mimeType)
+        : null;
     },
     async discard() {
       recorder.stop();

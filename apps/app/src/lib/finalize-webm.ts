@@ -3,7 +3,7 @@ const DOC_TYPE = 0x4282;
 const SEGMENT = 0x18538067;
 const CLUSTER = 0x1f43b675;
 const VOID = 0xec;
-const CRC32 = 0xbf;
+const WEBM = [0x77, 0x65, 0x62, 0x6d];
 
 const SEEK_HEAD = 0x114d9b74;
 const INFO = 0x1549a966;
@@ -30,7 +30,6 @@ const SEGMENT_CHILDREN = new Set([
   CHAPTERS,
   TAGS,
   VOID,
-  CRC32,
 ]);
 
 const CLUSTER_CHILDREN = new Set([
@@ -42,7 +41,6 @@ const CLUSTER_CHILDREN = new Set([
   BLOCK_GROUP,
   ENCRYPTED_BLOCK,
   VOID,
-  CRC32,
 ]);
 
 interface ElementHeader {
@@ -84,21 +82,26 @@ function readHeader(bytes: Uint8Array, offset: number): ElementHeader | null {
   };
 }
 
-function readDocType(bytes: Uint8Array, header: ElementHeader): string | null {
+function isWebmDocType(bytes: Uint8Array, header: ElementHeader): boolean {
   const end = header.dataOffset + header.size!;
   let offset = header.dataOffset;
   while (offset < end) {
     const child = readHeader(bytes, offset);
     if (!child || child.size === null || child.dataOffset + child.size > end)
-      return null;
+      return false;
     if (child.id === DOC_TYPE) {
-      return String.fromCharCode(
-        ...bytes.subarray(child.dataOffset, child.dataOffset + child.size),
+      const docType = bytes.subarray(
+        child.dataOffset,
+        child.dataOffset + child.size,
+      );
+      return (
+        docType.length === WEBM.length &&
+        docType.every((byte, i) => byte === WEBM[i])
       );
     }
     offset = child.dataOffset + child.size;
   }
-  return null;
+  return false;
 }
 
 function findClusterEnd(
@@ -128,7 +131,7 @@ export function finalizeLiveWebm(
     !ebml ||
     ebml.id !== EBML_HEADER ||
     ebml.size === null ||
-    readDocType(bytes, ebml) !== "webm"
+    !isWebmDocType(bytes, ebml)
   )
     return null;
 

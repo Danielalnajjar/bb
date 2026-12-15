@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { finalizeLiveWebm } from "@/lib/finalize-webm";
 import { startMediaRecorderCapture } from "@/lib/voice-capture";
 
@@ -180,6 +180,39 @@ describe("finalizeLiveWebm", () => {
         ]),
     ],
     [
+      "a Segment-level CRC-32",
+      () =>
+        liveWebm([
+          element([0xbf], [1, 2, 3, 4]),
+          cluster(0, [payloads[0]!], UNKNOWN),
+        ]),
+    ],
+    [
+      "a DocType too long to compare",
+      () => {
+        const fourByteSize = (n: number) => [
+          0x10 | (n >>> 24),
+          (n >>> 16) & 0xff,
+          (n >>> 8) & 0xff,
+          n & 0xff,
+        ];
+        const docType = [
+          0x42,
+          0x82,
+          ...fourByteSize(200_000),
+          ...new Array<number>(200_000).fill(0x77),
+        ];
+        return new Uint8Array([
+          0x1a,
+          0x45,
+          0xdf,
+          0xa3,
+          ...fourByteSize(docType.length),
+          ...docType,
+        ]);
+      },
+    ],
+    [
       "MP4 bytes",
       () =>
         new Uint8Array([
@@ -228,5 +261,35 @@ describe("startMediaRecorderCapture", () => {
     expect(file.type).toBe("audio/webm;codecs=opus");
     const bytes = new Uint8Array(await file.arrayBuffer());
     expect(readFinite(bytes).blocks).toEqual([payloads[0], payloads[2]]);
+  });
+
+  it("keeps the original recording when it cannot be read for finalizing", async () => {
+    const live = liveWebm([cluster(0, [payloads[0]!], UNKNOWN)]);
+    const recorder = {
+      mimeType: "audio/webm",
+      start() {},
+      stop() {
+        recorder.ondataavailable?.({ data: new Blob([live]) });
+        recorder.onstop?.();
+      },
+      ondataavailable: null as null | ((event: { data: Blob }) => void),
+      onstop: null as null | (() => void),
+      onerror: null,
+    };
+    const capture = startMediaRecorderCapture({
+      recorder: recorder as unknown as MediaRecorder,
+      levels: null,
+      fallbackMimeType: "audio/webm",
+      timesliceMs: 250,
+      onError: () => {},
+    });
+    const read = vi
+      .spyOn(Blob.prototype, "arrayBuffer")
+      .mockRejectedValueOnce(new Error("read failed"));
+
+    const file = (await capture.stop())!;
+    read.mockRestore();
+
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(live);
   });
 });
