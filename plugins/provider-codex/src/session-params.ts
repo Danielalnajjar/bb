@@ -738,13 +738,35 @@ interface CodexDynamicToolInput {
   inputSchema: unknown;
 }
 
+/**
+ * Codex app-server 0.177 accepts deferred dynamic tools only inside a
+ * namespace. Deferred tools stay out of every request's tool descriptions; the
+ * model finds them through tool search, or through `ALL_TOOLS` in code mode,
+ * where they are called as `tools.bb__<name>`. Tool calls still arrive with
+ * the bare tool name, so BB's tool routing is unchanged.
+ */
+export const BB_DYNAMIC_TOOL_NAMESPACE = "bb";
+
+const BB_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION =
+  "Tools from BB, the app running this thread. They load on demand.";
+
 export function toCodexDynamicTools(
   dynamicTools: readonly CodexDynamicToolInput[] | undefined,
 ): DynamicToolSpec[] | undefined {
-  return dynamicTools?.map((tool) => ({
-    type: "function",
-    name: tool.name,
-    description: tool.description,
-    inputSchema: jsonValueSchema.parse(tool.inputSchema),
-  }));
+  if (dynamicTools === undefined) return undefined;
+  if (dynamicTools.length === 0) return [];
+  return [
+    {
+      type: "namespace",
+      name: BB_DYNAMIC_TOOL_NAMESPACE,
+      description: BB_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION,
+      tools: dynamicTools.map((tool) => ({
+        type: "function",
+        name: tool.name,
+        description: tool.description,
+        inputSchema: jsonValueSchema.parse(tool.inputSchema),
+        deferLoading: true,
+      })),
+    },
+  ];
 }

@@ -19,6 +19,7 @@ import {
   buildCodexMcpServersConfig,
   gitWritableRootsForWorkspace,
   resolveCodexInstructionOverrides,
+  BB_DYNAMIC_TOOL_NAMESPACE,
   toCodexDynamicTools,
   toCodexPermissionSettings,
   toCodexServiceTier,
@@ -808,7 +809,7 @@ describe("toCodexServiceTier", () => {
 });
 
 describe("toCodexDynamicTools", () => {
-  it("passes dynamic tool specs through with their input schema intact", () => {
+  it("registers every BB tool as a deferred function in the bb namespace", () => {
     expect(
       toCodexDynamicTools([
         {
@@ -822,21 +823,45 @@ describe("toCodexDynamicTools", () => {
             required: ["ping"],
           },
         },
+        {
+          name: "crew_context",
+          description: "Read crew context",
+          inputSchema: { type: "object", properties: {} },
+        },
       ]),
     ).toEqual([
       {
-        type: "function",
-        name: "bb_test_ping",
-        description: "Ping the host",
-        inputSchema: {
-          type: "object",
-          properties: {
-            ping: { type: "boolean" },
+        type: "namespace",
+        name: BB_DYNAMIC_TOOL_NAMESPACE,
+        description: expect.any(String),
+        tools: [
+          {
+            type: "function",
+            name: "bb_test_ping",
+            description: "Ping the host",
+            inputSchema: {
+              type: "object",
+              properties: {
+                ping: { type: "boolean" },
+              },
+              required: ["ping"],
+            },
+            deferLoading: true,
           },
-          required: ["ping"],
-        },
+          {
+            type: "function",
+            name: "crew_context",
+            description: "Read crew context",
+            inputSchema: { type: "object", properties: {} },
+            deferLoading: true,
+          },
+        ],
       },
     ]);
+  });
+
+  it("sends no namespace when BB registers no tools", () => {
+    expect(toCodexDynamicTools([])).toEqual([]);
     expect(toCodexDynamicTools(undefined)).toBeUndefined();
   });
 });
