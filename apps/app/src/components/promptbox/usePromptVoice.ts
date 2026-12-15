@@ -149,6 +149,7 @@ export function usePromptVoice(
   const stop = useCallback(() => stopVoiceInput("insert"), [stopVoiceInput]);
   const finish = useCallback(
     (queue: boolean) => {
+      if (sendIntent.current) return;
       if (native && draft)
         sendIntent.current = { id: Symbol(), draft: draft.getCurrent(), queue };
       stopVoiceInput("send");

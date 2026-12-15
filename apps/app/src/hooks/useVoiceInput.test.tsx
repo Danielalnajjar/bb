@@ -1088,6 +1088,34 @@ it.each([
   },
 );
 
+it("keeps the queue choice when a lone Right Command tap lands before the recording finalizes", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const { submit, queue } = chatVoice("thread/queue-race");
+  await tap();
+  vi.advanceTimersByTime(1500);
+  await act(async () => {
+    keyEvent("keydown", "MetaLeft");
+    keyEvent("keydown", "MetaRight");
+    keyEvent("keyup", "MetaRight", true);
+    keyEvent("keyup", "MetaLeft", false);
+  });
+  await tap();
+  await act(async () => DeferredRecorder.current.finish());
+  expect(queue).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("treats a Right Command tap released without Command held as a lone tap after a missed Left Command keyup", async () => {
+  const { result, submit, queue } = chatVoice("thread/stale-left");
+  await act(async () => keyEvent("keydown", "MetaLeft"));
+  await tap();
+  expect(result.current.state).toBe("recording");
+  vi.advanceTimersByTime(1500);
+  await tap();
+  expect(submit).toHaveBeenCalledOnce();
+  expect(queue).not.toHaveBeenCalled();
+});
+
 it("keeps failed recordings for an explicit stage-only retry, not a later transcription", async () => {
   const { result, rerender, attach, submit } = chatVoice("thread/recover");
   attach.mockResolvedValueOnce([]);

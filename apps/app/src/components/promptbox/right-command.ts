@@ -3,7 +3,7 @@ export function listenForRightCommand(
   active: () => boolean,
 ) {
   let leftHeld = false;
-  let armed: "alone" | "withLeft" | null = null;
+  let armed: "alone" | "withLeft" | "leftReleased" | null = null;
   const reset = () => {
     leftHeld = false;
     armed = null;
@@ -30,15 +30,18 @@ export function listenForRightCommand(
   const up = (event: KeyboardEvent) => {
     if (event.code === "MetaLeft") {
       leftHeld = false;
-      if (armed === "withLeft") return;
+      if (armed === "withLeft") {
+        armed = "leftReleased";
+        return;
+      }
     }
+    const withLeft =
+      armed === "leftReleased" || (armed === "withLeft" && event.metaKey);
     const tap =
       event.code === "MetaRight" &&
-      (armed === "withLeft" || (armed === "alone" && !event.metaKey))
-        ? armed
-        : null;
+      (withLeft || (armed !== null && !event.metaKey));
     disarm();
-    if (tap && active()) onTap(tap === "withLeft");
+    if (tap && active()) onTap(withLeft);
   };
   window.addEventListener("keydown", down, true);
   window.addEventListener("keyup", up, true);
