@@ -16,6 +16,11 @@ import { createThread } from "../../src/data/threads.js";
 import { noopNotifier } from "../../src/notifier.js";
 import { createMigratedConnection } from "../../src/testing.js";
 
+import {
+  APPENDED_EVENT_ROWS_MAX_TOTAL_DATA_CHARS,
+  readAppendedEventRowsCacheSize,
+  rememberAppendedEventRow,
+} from "../../src/data/appended-event-rows.js";
 import { getOwnerUserId } from "../../src/data/users.js";
 let db: DbConnection;
 
@@ -189,5 +194,39 @@ describe("selectAppendedTimelineWindowRows", () => {
         { excludeDiagnosticEvents: true, excludedTypes: [] },
       ),
     ).toBeNull();
+  });
+
+  it("evicts oldest threads once total cached data chars exceed the budget", () => {
+    setup();
+    const payload = "x".repeat(50_000);
+    const rowsPerThread = 10;
+    const threadCount =
+      Math.ceil(
+        APPENDED_EVENT_ROWS_MAX_TOTAL_DATA_CHARS / (payload.length * rowsPerThread),
+      ) + 6;
+    for (let t = 0; t < threadCount; t += 1) {
+      for (let r = 0; r < rowsPerThread; r += 1) {
+        rememberAppendedEventRow(db, {
+          createdAt: 1_000 + r,
+          data: payload,
+          id: `ev-${t}-${r}`,
+          itemId: null,
+          itemKind: null,
+          parentToolCallId: null,
+          providerThreadId: null,
+          scopeKind: "turn",
+          sequence: r + 1,
+          threadId: `thr-budget-${t}`,
+          turnId: `turn-${t}`,
+          type: "item/completed",
+        });
+      }
+    }
+
+    const size = readAppendedEventRowsCacheSize(db);
+    expect(size.dataChars).toBeLessThanOrEqual(
+      APPENDED_EVENT_ROWS_MAX_TOTAL_DATA_CHARS,
+    );
+    expect(size.threadCount).toBeLessThan(threadCount);
   });
 });

@@ -1,6 +1,12 @@
-import { createConnection, ensurePersonalProject, migrate } from "@bb/db";
+import {
+  createConnection,
+  ensurePersonalProject,
+  initializeLocalArchivedThreadsIndex,
+  migrate,
+} from "@bb/db";
 import type {
   DbConnection,
+  LocalArchivedThreadsIndexLogger,
   MigrationWarningLogger,
   QueryPlanExecutionObserver,
   SlowDbQueryLogger,
@@ -15,7 +21,8 @@ import {
   hasLegacyAutomationsToExport,
 } from "./legacy-automations-export.js";
 
-type InitDbLogger = MigrationWarningLogger &
+type InitDbLogger = LocalArchivedThreadsIndexLogger &
+  MigrationWarningLogger &
   SlowDbQueryLogger &
   Pick<Logger, "error" | "info">;
 
@@ -54,6 +61,7 @@ export function initDb(
       );
     }
     migrate(db, { logger: options.logger });
+    initializeLocalArchivedThreadsIndex(db, options.logger);
     ensurePersonalProject(db);
   } catch (error) {
     db.$client.close();

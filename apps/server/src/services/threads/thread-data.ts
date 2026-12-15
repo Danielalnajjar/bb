@@ -1,13 +1,12 @@
 import {
-  canHydrateRetainedEventOutputRowsWithinDataByteLimit,
   findLastRootStoredTurnStarted,
   findStoredEventRow as findStoredEventRowRecord,
   getTurnFinalAgentMessageEventRow,
   getLastStoredTurnRequestEvent,
   getLatestThreadErrorEventRow,
-  hydrateRetainedEventOutputRows,
   listLatestTurnFinalAgentMessageEventRows,
   listStoredEventRows as listStoredEventRowRecords,
+  tryHydrateRetainedEventOutputRowsWithinDataByteLimit,
 } from "@bb/db";
 import type { DbConnection, DbQueryConnection, StoredEventRow } from "@bb/db";
 import { toRecord } from "@bb/core-ui";
@@ -116,20 +115,19 @@ function hydrateRawThreadEventRows(
   db: DbConnection,
   rows: readonly StoredEventRow[],
 ): StoredEventRow[] {
-  if (
-    !canHydrateRetainedEventOutputRowsWithinDataByteLimit(
-      db,
-      rows,
-      THREAD_EVENT_RESPONSE_DATA_BYTE_LIMIT,
-    )
-  ) {
+  const result = tryHydrateRetainedEventOutputRowsWithinDataByteLimit(
+    db,
+    rows,
+    THREAD_EVENT_RESPONSE_DATA_BYTE_LIMIT,
+  );
+  if (!result.ok) {
     throw new ApiError(
       413,
       "event_data_too_large",
       "Event response exceeds the 8 MiB limit",
     );
   }
-  return hydrateRetainedEventOutputRows(db, rows);
+  return result.rows;
 }
 
 export function listThreadEventRows(

@@ -158,7 +158,14 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
   const timelineWindows = createThreadTimelineWindows(deps);
   const conversationOutlineCache = createThreadDerivedCache<
     ThreadConversationOutlineResponse["items"]
-  >({ maxEntries: 128, bytes: null });
+  >({
+    maxEntries: 128,
+    bytes: {
+      maxBytes: 8 * 1024 * 1024,
+      maxEntryBytes: 2 * 1024 * 1024,
+      measure: (items) => JSON.stringify(items).length,
+    },
+  });
   const resolveConversationRowsOptions = (thread: Thread) => {
     const providerDisplayName = resolveThreadProviderDisplayName(
       deps,

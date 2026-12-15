@@ -442,6 +442,10 @@ function removeOutputTruncation(
   }
 }
 
+function isRetainedOutputCandidateRow(row: HydratableStoredEventRow): boolean {
+  return row.type === "item/completed" || row.type === "provider/unhandled";
+}
+
 export function hydrateRetainedEventOutputRows<
   TRow extends HydratableStoredEventRow,
 >(
@@ -452,11 +456,17 @@ export function hydrateRetainedEventOutputRows<
   if (rows.length === 0) {
     return [];
   }
+  const candidateEventIds = rows
+    .filter(isRetainedOutputCandidateRow)
+    .map((row) => row.id);
+  if (candidateEventIds.length === 0) {
+    return [...rows];
+  }
   const outputs = queryInSqliteVariableBatches({
     dedupeKey: (eventId) => eventId,
     fixedVariableCount: 1,
     variableCountPerValue: 1,
-    values: rows.map((row) => row.id),
+    values: candidateEventIds,
     queryBatch: (batch) =>
       db
         .select({
@@ -554,6 +564,48 @@ function projectedHydratedDataBytes<TRow extends HydratableStoredEventRow>(
   }, 0);
 }
 
+function checkRetainedEventOutputDataByteLimit<
+  TRow extends HydratableStoredEventRow,
+>(
+  db: DbQueryConnection,
+  rows: readonly TRow[],
+  maxDataBytes: number,
+  now: number,
+): { ok: false } | { ok: true; hasRetainedOutputs: boolean } {
+  if (rows.length === 0) {
+    return { ok: true, hasRetainedOutputs: false };
+  }
+  const storedDataBytes = rows.reduce(
+    (total, row) => total + Buffer.byteLength(row.data),
+    0,
+  );
+  if (storedDataBytes > maxDataBytes) {
+    return { ok: false };
+  }
+  const rowCountsByEventId = new Map<string, number>();
+  for (const row of rows) {
+    if (!isRetainedOutputCandidateRow(row)) {
+      continue;
+    }
+    rowCountsByEventId.set(row.id, (rowCountsByEventId.get(row.id) ?? 0) + 1);
+  }
+  if (rowCountsByEventId.size === 0) {
+    return { ok: true, hasRetainedOutputs: false };
+  }
+  const eventIds = [...rowCountsByEventId.keys()];
+  const sizes = listRetainedEventOutputSizes(db, eventIds, now);
+  if (sizes.length === 0) {
+    return { ok: true, hasRetainedOutputs: false };
+  }
+  if (retainedOutputSizeTotal(sizes, rowCountsByEventId) > maxDataBytes) {
+    return { ok: false };
+  }
+  if (projectedHydratedDataBytes(rows, sizes) > maxDataBytes) {
+    return { ok: false };
+  }
+  return { ok: true, hasRetainedOutputs: true };
+}
+
 export function canHydrateRetainedEventOutputRowsWithinDataByteLimit<
   TRow extends HydratableStoredEventRow,
 >(
@@ -562,29 +614,30 @@ export function canHydrateRetainedEventOutputRowsWithinDataByteLimit<
   maxDataBytes: number,
   now: number = Date.now(),
 ): boolean {
-  if (rows.length === 0) {
-    return true;
-  }
-  const storedDataBytes = rows.reduce(
-    (total, row) => total + Buffer.byteLength(row.data),
-    0,
+  return checkRetainedEventOutputDataByteLimit(db, rows, maxDataBytes, now).ok;
+}
+
+export function tryHydrateRetainedEventOutputRowsWithinDataByteLimit<
+  TRow extends HydratableStoredEventRow,
+>(
+  db: DbQueryConnection,
+  rows: readonly TRow[],
+  maxDataBytes: number,
+  now: number = Date.now(),
+): { ok: false } | { ok: true; rows: TRow[] } {
+  const check = checkRetainedEventOutputDataByteLimit(
+    db,
+    rows,
+    maxDataBytes,
+    now,
   );
-  if (storedDataBytes > maxDataBytes) {
-    return false;
+  if (!check.ok) {
+    return { ok: false };
   }
-  const rowCountsByEventId = new Map<string, number>();
-  for (const row of rows) {
-    rowCountsByEventId.set(row.id, (rowCountsByEventId.get(row.id) ?? 0) + 1);
+  if (!check.hasRetainedOutputs) {
+    return { ok: true, rows: [...rows] };
   }
-  const eventIds = [...rowCountsByEventId.keys()];
-  const sizes = listRetainedEventOutputSizes(db, eventIds, now);
-  if (sizes.length === 0) {
-    return true;
-  }
-  if (retainedOutputSizeTotal(sizes, rowCountsByEventId) > maxDataBytes) {
-    return false;
-  }
-  return projectedHydratedDataBytes(rows, sizes) <= maxDataBytes;
+  return { ok: true, rows: hydrateRetainedEventOutputRows(db, rows, now) };
 }
 
 export function hydrateRetainedEventOutputRowsWithinDataByteLimit<
@@ -595,17 +648,13 @@ export function hydrateRetainedEventOutputRowsWithinDataByteLimit<
   maxDataBytes: number,
   now: number = Date.now(),
 ): TRow[] {
-  if (
-    !canHydrateRetainedEventOutputRowsWithinDataByteLimit(
-      db,
-      rows,
-      maxDataBytes,
-      now,
-    )
-  ) {
-    return [...rows];
-  }
-  return hydrateRetainedEventOutputRows(db, rows, now);
+  const result = tryHydrateRetainedEventOutputRowsWithinDataByteLimit(
+    db,
+    rows,
+    maxDataBytes,
+    now,
+  );
+  return result.ok ? result.rows : [...rows];
 }
 
 export function deleteExpiredRetainedEventOutputs(

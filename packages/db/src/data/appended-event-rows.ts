@@ -4,36 +4,79 @@ import type { StoredEventRow } from "./events.js";
 const MAX_THREADS = 64;
 const MAX_ROWS_PER_THREAD = 128;
 const MAX_ROW_DATA_CHARS = 64_000;
+export const APPENDED_EVENT_ROWS_MAX_TOTAL_DATA_CHARS = 8_000_000;
 
-const appendedRows = new WeakMap<
-  DbConnection,
-  Map<string, Map<string, StoredEventRow>>
->();
+interface ThreadAppendedRows {
+  dataChars: number;
+  rows: Map<string, StoredEventRow>;
+}
+
+interface AppendedRowsCache {
+  dataChars: number;
+  threads: Map<string, ThreadAppendedRows>;
+}
+
+const appendedRows = new WeakMap<DbConnection, AppendedRowsCache>();
+
+function deleteThreadRows(cache: AppendedRowsCache, threadId: string): void {
+  const bucket = cache.threads.get(threadId);
+  if (bucket === undefined) return;
+  cache.threads.delete(threadId);
+  cache.dataChars -= bucket.dataChars;
+}
+
+export function readAppendedEventRowsCacheSize(db: DbConnection): {
+  dataChars: number;
+  threadCount: number;
+} {
+  const cache = appendedRows.get(db);
+  if (cache === undefined) {
+    return { dataChars: 0, threadCount: 0 };
+  }
+  return { dataChars: cache.dataChars, threadCount: cache.threads.size };
+}
 
 export function rememberAppendedEventRow(
   db: DbConnection,
   row: StoredEventRow,
 ): void {
-  let threads = appendedRows.get(db);
-  if (threads === undefined) {
-    threads = new Map();
-    appendedRows.set(db, threads);
+  let cache = appendedRows.get(db);
+  if (cache === undefined) {
+    cache = { dataChars: 0, threads: new Map() };
+    appendedRows.set(db, cache);
   }
-  let rows = threads.get(row.threadId);
-  if (rows === undefined) {
-    rows = new Map();
+  let bucket = cache.threads.get(row.threadId);
+  if (bucket === undefined) {
+    bucket = { dataChars: 0, rows: new Map() };
   } else {
-    threads.delete(row.threadId);
+    cache.threads.delete(row.threadId);
   }
-  threads.set(row.threadId, rows);
+  cache.threads.set(row.threadId, bucket);
   if (row.data.length <= MAX_ROW_DATA_CHARS) {
-    rows.set(row.id, row);
+    const previous = bucket.rows.get(row.id);
+    if (previous !== undefined) {
+      bucket.dataChars -= previous.data.length;
+      cache.dataChars -= previous.data.length;
+      bucket.rows.delete(row.id);
+    }
+    bucket.rows.set(row.id, row);
+    bucket.dataChars += row.data.length;
+    cache.dataChars += row.data.length;
   }
-  while (rows.size > MAX_ROWS_PER_THREAD) {
-    rows.delete(rows.keys().next().value!);
+  while (bucket.rows.size > MAX_ROWS_PER_THREAD) {
+    const oldestId = bucket.rows.keys().next().value!;
+    const oldest = bucket.rows.get(oldestId)!;
+    bucket.rows.delete(oldestId);
+    bucket.dataChars -= oldest.data.length;
+    cache.dataChars -= oldest.data.length;
   }
-  while (threads.size > MAX_THREADS) {
-    threads.delete(threads.keys().next().value!);
+  while (
+    cache.threads.size > MAX_THREADS ||
+    cache.dataChars > APPENDED_EVENT_ROWS_MAX_TOTAL_DATA_CHARS
+  ) {
+    const oldestThreadId = cache.threads.keys().next().value;
+    if (oldestThreadId === undefined) break;
+    deleteThreadRows(cache, oldestThreadId);
   }
 }
 
@@ -42,7 +85,7 @@ export function findAppendedEventRows(
   threadId: string,
   ids: readonly string[],
 ): StoredEventRow[] | null {
-  const rows = appendedRows.get(db)?.get(threadId);
+  const rows = appendedRows.get(db)?.threads.get(threadId)?.rows;
   if (rows === undefined) return null;
   const found: StoredEventRow[] = [];
   for (const id of ids) {

@@ -32,6 +32,10 @@ export {
 
 export { countAppliedMigrations, migrate } from "./migrate.js";
 export {
+  initializeLocalArchivedThreadsIndex,
+  type LocalArchivedThreadsIndexLogger,
+} from "./local-archived-threads-index.js";
+export {
   isSqliteBusyError,
   isSqliteForeignKeyConstraint,
   isSqliteUniqueConstraintOnColumns,

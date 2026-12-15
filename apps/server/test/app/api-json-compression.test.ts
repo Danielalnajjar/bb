@@ -4,7 +4,8 @@ import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { describe, expect, it } from "vitest";
 import { apiJsonCompression } from "../../src/api-response-compression.js";
-import { withTestHarness } from "../helpers/test-app.js";
+import { PLUGIN_RPC_CALLER_HEADER } from "../../src/services/plugins/plugin-rpc-caller.js";
+import { startTestServer, withTestHarness } from "../helpers/test-app.js";
 
 const LARGE_PAYLOAD = {
   rows: Array.from({ length: 200 }, (_, index) => ({
@@ -133,5 +134,47 @@ describe("API JSON compression", () => {
         JSON.parse(brotliDecompressSync(bytes).toString("utf8")),
       ).not.toThrow();
     });
+  });
+
+  it("skips compression for direct loopback sockets and plugin-caller requests while keeping tunneled requests compressed", async () => {
+    const server = await startTestServer();
+    try {
+      const loopback = await fetch(`${server.baseUrl}/api/v1/system/config`, {
+        headers: {
+          authorization: server.localAuthorization,
+          "accept-encoding": "br, gzip",
+        },
+      });
+      expect(loopback.status).toBe(200);
+      expect(loopback.headers.get("content-encoding")).toBeNull();
+      await loopback.json();
+
+      const pluginCaller = await fetch(
+        `${server.baseUrl}/api/v1/system/config`,
+        {
+          headers: {
+            authorization: server.localAuthorization,
+            "accept-encoding": "br, gzip",
+            [PLUGIN_RPC_CALLER_HEADER]: "test-plugin-token",
+          },
+        },
+      );
+      expect(pluginCaller.status).toBe(200);
+      expect(pluginCaller.headers.get("content-encoding")).toBeNull();
+      await pluginCaller.json();
+
+      const forwarded = await fetch(`${server.baseUrl}/api/v1/system/config`, {
+        headers: {
+          authorization: server.localAuthorization,
+          "accept-encoding": "br, gzip",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      expect(forwarded.status).toBe(200);
+      expect(forwarded.headers.get("content-encoding")).toBe("br");
+      await forwarded.json();
+    } finally {
+      await server.close();
+    }
   });
 });

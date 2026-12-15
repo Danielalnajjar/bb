@@ -776,4 +776,38 @@ describe("retained completed-event outputs", () => {
     expect(queries).toBe(0);
     db.$client.close();
   });
+
+  it("skips retained_event_outputs queries when no rows are item/completed", () => {
+    let queries = 0;
+    const { db, source } = setup({
+      slowQueryLogger: {
+        info(fields) {
+          if (fields.sql.includes("retained_event_outputs")) {
+            queries += 1;
+          }
+        },
+      },
+      slowQueryThresholdMs: 0,
+    });
+    const now = 1_700_000_000_000;
+    insertTurnStartedEvents(db, {
+      count: 5,
+      createdAt: now,
+      threadId: source.id,
+    });
+    const rows = listStoredEventRows(db, { threadId: source.id });
+    queries = 0;
+
+    expect(
+      canHydrateRetainedEventOutputRowsWithinDataByteLimit(
+        db,
+        rows,
+        1_000_000,
+        now,
+      ),
+    ).toBe(true);
+    expect(hydrateRetainedEventOutputRows(db, rows, now)).toEqual(rows);
+    expect(queries).toBe(0);
+    db.$client.close();
+  });
 });

@@ -5,8 +5,12 @@ import {
   constants as zlibConstants,
   gzip as gzipCompress,
 } from "node:zlib";
+import { isLoopbackAddress } from "@bb/config/loopback";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { rankAcceptedAssetEncodings } from "./asset-content-encoding.js";
+import { TUNNEL_MARKER_HEADER_NAME } from "./request-access.js";
+import { getTrustedRemoteAddress } from "./request-context.js";
+import { PLUGIN_RPC_CALLER_HEADER } from "./services/plugins/plugin-rpc-caller.js";
 
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipCompressAsync = promisify(gzipCompress);
@@ -106,9 +110,31 @@ async function compressBufferedApiJsonResponse(
   }
 }
 
+export function shouldSkipSameMachineHttpCompression(
+  context: Context,
+): boolean {
+  if (context.req.header(PLUGIN_RPC_CALLER_HEADER) !== undefined) {
+    return true;
+  }
+  const forwarded =
+    context.req.header("x-forwarded-for") !== undefined ||
+    context.req.header("forwarded") !== undefined ||
+    context.req.header("x-forwarded-host") !== undefined ||
+    context.req.header("x-forwarded-proto") !== undefined ||
+    context.req.header(TUNNEL_MARKER_HEADER_NAME) !== undefined;
+  if (forwarded) {
+    return false;
+  }
+  const remoteAddress = getTrustedRemoteAddress(context);
+  return remoteAddress !== undefined && isLoopbackAddress(remoteAddress);
+}
+
 export function apiJsonCompression(): MiddlewareHandler {
   return async (context: Context, next: Next) => {
     await next();
+    if (shouldSkipSameMachineHttpCompression(context)) {
+      return;
+    }
     if (!isBufferedApiJsonResponse(context)) {
       return;
     }
