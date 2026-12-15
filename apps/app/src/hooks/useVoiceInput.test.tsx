@@ -937,7 +937,7 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
     return [item];
   });
   const hook = renderHook(
-    ({ id, selected }) =>
+    ({ id, selected, attaching = false }) =>
       usePromptVoice(
         { current: null },
         {
@@ -970,11 +970,17 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
           isSubmitting: false,
           canSubmit: true,
           canQueue: true,
-          attachments: { onAttachFiles: attach },
+          attachments: { onAttachFiles: attach, isAttaching: attaching },
           destination: id,
         },
       ),
-    { initialProps: { id: key, selected: model } },
+    {
+      initialProps: { id: key, selected: model } as {
+        id: string;
+        selected: string;
+        attaching?: boolean;
+      },
+    },
   );
   return {
     ...hook,
@@ -1104,6 +1110,34 @@ it("keeps the queue choice when a lone Right Command tap lands before the record
   expect(queue).toHaveBeenCalledOnce();
   expect(submit).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["queues once", "thread/late-upload", 1],
+  ["drops the intent after a composer change", "thread/late-upload-moved", 0],
+])(
+  "%s when another upload finishes after the recording lands",
+  async (_, next, sends) => {
+    vi.stubGlobal("MediaRecorder", DeferredRecorder);
+    const model = "gpt-6.3-astra";
+    const { rerender, queue, submit } = chatVoice("thread/late-upload");
+    await tap();
+    vi.advanceTimersByTime(1500);
+    await act(async () => {
+      keyEvent("keydown", "MetaLeft");
+      keyEvent("keydown", "MetaRight");
+      keyEvent("keyup", "MetaRight", true);
+      keyEvent("keyup", "MetaLeft", false);
+    });
+    rerender({ id: "thread/late-upload", selected: model, attaching: true });
+    await act(async () => DeferredRecorder.current.finish());
+    expect(queue).not.toHaveBeenCalled();
+    rerender({ id: next, selected: model, attaching: true });
+    rerender({ id: next, selected: model, attaching: false });
+    rerender({ id: next, selected: model, attaching: false });
+    expect(queue).toHaveBeenCalledTimes(sends);
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
 
 it("treats a Right Command tap released without Command held as a lone tap after a missed Left Command keyup", async () => {
   const { result, submit, queue } = chatVoice("thread/stale-left");

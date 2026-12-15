@@ -162,6 +162,7 @@ export function usePromptVoice(
     if (!uploaded) return;
     const intent = sendIntent.current;
     if (intent?.id !== uploaded.intent) return;
+    if (chat?.isSubmitting || chat?.attachments.isAttaching) return;
     sendIntent.current = null;
     const submit = intent.queue ? draft?.queue : draft?.submit;
     if (
@@ -170,8 +171,6 @@ export function usePromptVoice(
       !submit ||
       !chat ||
       !(intent.queue ? chat.canQueue : chat.canSubmit) ||
-      chat.isSubmitting ||
-      chat.attachments.isAttaching ||
       !draft ||
       !arePromptDraftStatesEqual(draft.getCurrent(), {
         ...intent.draft,
