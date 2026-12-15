@@ -188,7 +188,11 @@ export const NewThreadPromptBoxUI = memo(function NewThreadPromptBoxUI({
   const voice = usePromptVoice(
     promptBoxRef,
     pluginComposerHost
-      ? { ...pluginComposerHost, submit: () => onSubmit() }
+      ? {
+          ...pluginComposerHost,
+          submit: () => onSubmit(),
+          queue: () => onSubmit(),
+        }
       : undefined,
     pluginComposerHost ? composerScopeIdentity(pluginComposerHost.scope) : null,
     {
@@ -196,6 +200,7 @@ export const NewThreadPromptBoxUI = memo(function NewThreadPromptBoxUI({
       attachments,
       isSubmitting,
       canSubmit: !disabled,
+      canQueue: !disabled,
       destination: modeConfig.environment.value,
     },
   );

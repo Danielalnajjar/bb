@@ -6,6 +6,7 @@ export interface PromptVoiceDraftTarget {
   getCurrent: () => PromptDraftState;
   setDraft: (draft: PromptDraftState) => void;
   submit?: () => void | Promise<void>;
+  queue?: () => void | Promise<void>;
 }
 
 interface PromptVoiceTranscriptTarget {

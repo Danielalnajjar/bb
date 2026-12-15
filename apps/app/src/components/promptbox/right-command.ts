@@ -1,12 +1,19 @@
 export function listenForRightCommand(
-  onTap: () => void,
+  onTap: (withLeftCommand: boolean) => void,
   active: () => boolean,
 ) {
-  let armed = false;
+  let leftHeld = false;
+  let armed: "alone" | "withLeft" | null = null;
+  const reset = () => {
+    leftHeld = false;
+    armed = null;
+  };
   const disarm = () => {
-    armed = false;
+    armed = null;
   };
   const down = (event: KeyboardEvent) => {
+    if (event.code === "MetaLeft") leftHeld = true;
+    else if (!event.metaKey) leftHeld = false;
     armed =
       event.code === "MetaRight" &&
       !event.repeat &&
@@ -14,23 +21,35 @@ export function listenForRightCommand(
       !event.altKey &&
       !event.ctrlKey &&
       !event.shiftKey &&
-      active();
+      active()
+        ? leftHeld
+          ? "withLeft"
+          : "alone"
+        : null;
   };
   const up = (event: KeyboardEvent) => {
-    const tap = armed && event.code === "MetaRight" && !event.metaKey;
+    if (event.code === "MetaLeft") {
+      leftHeld = false;
+      if (armed === "withLeft") return;
+    }
+    const tap =
+      event.code === "MetaRight" &&
+      (armed === "withLeft" || (armed === "alone" && !event.metaKey))
+        ? armed
+        : null;
     disarm();
-    if (tap && active()) onTap();
+    if (tap && active()) onTap(tap === "withLeft");
   };
   window.addEventListener("keydown", down, true);
   window.addEventListener("keyup", up, true);
   window.addEventListener("pointerdown", disarm, true);
   window.addEventListener("wheel", disarm, true);
-  window.addEventListener("blur", disarm);
+  window.addEventListener("blur", reset);
   return () => {
     window.removeEventListener("keydown", down, true);
     window.removeEventListener("keyup", up, true);
     window.removeEventListener("pointerdown", disarm, true);
     window.removeEventListener("wheel", disarm, true);
-    window.removeEventListener("blur", disarm);
+    window.removeEventListener("blur", reset);
   };
 }

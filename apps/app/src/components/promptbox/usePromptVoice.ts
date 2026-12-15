@@ -54,6 +54,7 @@ interface ChatVoiceTarget {
   destination: string | undefined;
   isSubmitting: boolean;
   canSubmit: boolean;
+  canQueue: boolean;
 }
 
 export function usePromptVoice(
@@ -102,9 +103,11 @@ export function usePromptVoice(
     [native, recordingKey, chat?.destination, handoff],
   );
   const currentTarget = useRef(target);
-  const sendIntent = useRef<{ id: symbol; draft: PromptDraftState } | null>(
-    null,
-  );
+  const sendIntent = useRef<{
+    id: symbol;
+    draft: PromptDraftState;
+    queue: boolean;
+  } | null>(null);
   const [uploaded, setUploaded] = useState<{
     attachment: PromptDraftAttachment;
     intent: symbol;
@@ -144,21 +147,28 @@ export function usePromptVoice(
     return startVoiceInput();
   }, [startVoiceInput]);
   const stop = useCallback(() => stopVoiceInput("insert"), [stopVoiceInput]);
-  const send = useCallback(() => {
-    if (native && draft)
-      sendIntent.current = { id: Symbol(), draft: draft.getCurrent() };
-    stopVoiceInput("send");
-  }, [native, draft, stopVoiceInput]);
+  const finish = useCallback(
+    (queue: boolean) => {
+      if (native && draft)
+        sendIntent.current = { id: Symbol(), draft: draft.getCurrent(), queue };
+      stopVoiceInput("send");
+    },
+    [native, draft, stopVoiceInput],
+  );
+  const send = useCallback(() => finish(false), [finish]);
 
   useLayoutEffect(() => {
     if (!uploaded) return;
     const intent = sendIntent.current;
     if (intent?.id !== uploaded.intent) return;
     sendIntent.current = null;
+    const submit = intent.queue ? draft?.queue : draft?.submit;
     if (
       !native ||
       !active() ||
-      !chat?.canSubmit ||
+      !submit ||
+      !chat ||
+      !(intent.queue ? chat.canQueue : chat.canSubmit) ||
       chat.isSubmitting ||
       chat.attachments.isAttaching ||
       !draft ||
@@ -168,7 +178,7 @@ export function usePromptVoice(
       })
     )
       return;
-    void Promise.resolve(draft.submit?.()).catch((error: unknown) => {
+    void Promise.resolve(submit()).catch((error: unknown) => {
       appToast.error("Could not send recording", {
         description:
           error instanceof Error ? error.message : "Retry from the draft.",
@@ -189,10 +199,10 @@ export function usePromptVoice(
     };
   }, [target]);
 
-  const onTap = useEffectEvent(() => {
+  const onTap = useEffectEvent((queue: boolean) => {
     if (chat?.isSubmitting || chat?.attachments.isAttaching) return;
-    if (voiceInput.isRecording) send();
-    else void start();
+    if (voiceInput.isRecording) finish(queue);
+    else if (!queue) void start();
   });
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
     if (!isNonImeKey(event, "Escape") || !active()) return;
@@ -210,7 +220,7 @@ export function usePromptVoice(
     });
     const removeTap = /^Mac/.test(navigator.platform)
       ? listenForRightCommand(
-          () => onTap(),
+          (queue) => onTap(queue),
           () =>
             active() &&
             !document.querySelector(

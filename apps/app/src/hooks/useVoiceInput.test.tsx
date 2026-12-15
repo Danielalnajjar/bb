@@ -921,6 +921,7 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
     attachments: [{ path: "notes", name: "notes", type: "localFile" }],
   };
   const submit = vi.fn(async () => {});
+  const queue = vi.fn(async () => {});
   const getCurrent = () => draft;
   active.getCurrent = getCurrent;
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -945,6 +946,7 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
             draft = next;
           },
           submit,
+          queue,
         },
         id,
         {
@@ -967,6 +969,7 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
           },
           isSubmitting: false,
           canSubmit: true,
+          canQueue: true,
           attachments: { onAttachFiles: attach },
           destination: id,
         },
@@ -977,6 +980,7 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
     ...hook,
     getCurrent,
     submit,
+    queue,
     attach,
     edit: (text: string) => {
       draft = { ...draft, text };
@@ -984,12 +988,12 @@ function chatVoice(key: string, model = "gpt-6.3-astra", provider = "codex") {
   };
 }
 
-function keyEvent(type: string, code: string) {
+function keyEvent(type: string, code: string, metaKey = type === "keydown") {
   window.dispatchEvent(
     new KeyboardEvent(type, {
       code,
       key: code.startsWith("Meta") ? "Meta" : code,
-      metaKey: type === "keydown",
+      metaKey,
       cancelable: true,
     }),
   );
@@ -1045,6 +1049,44 @@ it("sends original audio once with the existing draft on a second isolated right
   expect(submit).toHaveBeenCalledOnce();
   expect(transcribeVoiceInput).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["Right", "MetaRight", "MetaLeft"],
+  ["Left", "MetaLeft", "MetaRight"],
+])(
+  "queues original audio once, never steering, when Left Command is held for the Right Command tap and %s Command is released first",
+  async (_, first, second) => {
+    const { result, attach, submit, queue } = chatVoice(
+      `thread/queue-${first}`,
+    );
+    const chord = () =>
+      act(async () => {
+        keyEvent("keydown", "MetaLeft");
+        keyEvent("keydown", "MetaRight");
+        keyEvent("keyup", first, true);
+        keyEvent("keyup", second, false);
+      });
+    await chord();
+    await act(async () => {
+      keyEvent("keydown", "MetaRight");
+      keyEvent("keydown", "MetaLeft");
+      keyEvent("keyup", "MetaLeft", true);
+      keyEvent("keyup", "MetaRight", false);
+    });
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    await tap();
+    expect(result.current.state).toBe("recording");
+    vi.advanceTimersByTime(1500);
+    await chord();
+    await chord();
+    await tap();
+    expect(attach).toHaveBeenCalledOnce();
+    expect(queue).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(transcribeVoiceInput).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps failed recordings for an explicit stage-only retry, not a later transcription", async () => {
   const { result, rerender, attach, submit } = chatVoice("thread/recover");

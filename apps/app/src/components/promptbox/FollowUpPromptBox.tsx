@@ -308,6 +308,7 @@ function FollowUpPromptBoxWithComposer({
             steerOnPrimarySubmit && onModifierSubmit
               ? onModifierSubmit
               : composer.onSubmit,
+          queue: composer.onSubmit,
         }
       : (pluginComposerHost ?? undefined),
     composerScope ? composerScopeIdentity(composerScope) : null,
@@ -318,6 +319,7 @@ function FollowUpPromptBoxWithComposer({
           isSubmitting: composer.isFollowUpSubmitting,
           canSubmit:
             canSubmit && (!steerOnPrimarySubmit || composer.canModifierSubmit),
+          canQueue: canSubmit,
           destination: pluginComposerHost?.textEffectKey,
         }
       : undefined,

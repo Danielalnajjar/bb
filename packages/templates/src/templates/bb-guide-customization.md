@@ -478,7 +478,9 @@ In Codex GPT-6.3 Astra chats and Antigravity Gemini 4 chats (Neon, Carbon,
 Hydrogen, Argon and the Orchestrator aliases), the microphone attaches the
 original recording. Stop stages it for playback or editing the message; Send
 submits the draft. Neither transcribes it. On Mac, tap Right Command alone in
-focused bb to start, tap again to send, or press Escape to cancel. Use
+focused bb to start, tap again to send, hold Left Command while tapping Right
+Command to queue it after the current turn instead of steering, or press
+Escape to cancel. Use
 Transcribe in message history for an optional transcript. Attach audio and
 video with the composer, `bb thread tell <id> --file <path>`, or SDK
 `localFile` input. Astra receives audio directly and can inspect attached
