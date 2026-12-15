@@ -1,6 +1,7 @@
 import { attachmentMimeType } from "@bb/domain";
 import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import type { NativeShell } from "@/lib/native-shell/native-shell";
+import { finalizeLiveWebm } from "@/lib/finalize-webm";
 import type { VoiceLevels } from "@/lib/voice-levels";
 
 export interface VoiceCapture {
@@ -9,11 +10,18 @@ export interface VoiceCapture {
   discard(): Promise<void>;
 }
 
-function createRecordingFile(audioBlob: Blob, mimeType: string): File {
+async function createRecordingFile(
+  audioBlob: Blob,
+  mimeType: string,
+): Promise<File> {
   const type = attachmentMimeType(mimeType);
   const extension =
     type === "audio/ogg" ? "ogg" : type === "audio/mp4" ? "m4a" : "webm";
-  return new File([audioBlob], `recording.${extension}`, {
+  const finalized =
+    extension === "webm"
+      ? finalizeLiveWebm(new Uint8Array(await audioBlob.arrayBuffer()))
+      : null;
+  return new File([finalized ?? audioBlob], `recording.${extension}`, {
     type: mimeType,
   });
 }
