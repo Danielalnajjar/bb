@@ -4938,6 +4938,53 @@ describe("timeline read-boundary output truncation", () => {
     });
   });
 
+  it("shortens a multi-MB command output delta and leaves other deltas whole", () => {
+    const { db, thread } = setup();
+    const outputDelta = (sequence: number, type: string, delta: string) => ({
+      threadId: thread.id,
+      sequence,
+      type: type as "item/commandExecution/outputDelta",
+      ...threadEventFields,
+      itemId: "cmd-delta",
+      itemKind: "commandExecution" as const,
+      parentToolCallId: null,
+      data: JSON.stringify({
+        providerThreadId: "provider-root",
+        itemId: "cmd-delta",
+        delta,
+      }),
+    });
+    const hugeDelta = "z".repeat(4 * 1024 * 1024);
+    const fileDelta = "f".repeat(maxInlineOutputChars + 50);
+    insertEvents(db, noopNotifier, [
+      outputDelta(1, "item/commandExecution/outputDelta", hugeDelta),
+      outputDelta(2, "item/fileChange/outputDelta", fileDelta),
+    ]);
+
+    const capped = listStoredTimelineWindowEventRows(db, {
+      maxInlineOutputChars,
+      sequenceStart: 0,
+      threadId: thread.id,
+    });
+    const stored = listStoredTimelineWindowEventRows(db, {
+      maxInlineOutputChars: null,
+      sequenceStart: 0,
+      threadId: thread.id,
+    });
+    const cappedDelta = JSON.parse(capped[0]!.data) as Record<string, unknown>;
+
+    expect(Buffer.byteLength(stored[0]!.data)).toBeGreaterThan(4 * 1024 * 1024);
+    expect(Buffer.byteLength(capped[0]!.data)).toBeLessThan(
+      maxInlineOutputChars + 200,
+    );
+    expect(cappedDelta).toEqual({
+      providerThreadId: "provider-root",
+      itemId: "cmd-delta",
+      delta: `${"z".repeat(maxInlineOutputChars)}\n\u2026[4,193,304 more characters truncated]`,
+    });
+    expect(capped[1]!.data).toBe(stored[1]!.data);
+  });
+
   it("counts characters, not UTF-8 bytes, against the cap", () => {
     const { db, thread } = setup();
     const commandItem = (id: string, aggregatedOutput: string) => ({

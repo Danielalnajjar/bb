@@ -11,6 +11,9 @@ const INLINE_OUTPUT_JSON_PATHS = Array.from(
   ),
 );
 
+const COMMAND_OUTPUT_DELTA_TYPE = "item/commandExecution/outputDelta";
+const COMMAND_OUTPUT_DELTA_JSON_PATH = "$.delta";
+
 const NOOP_JSON_PATH = "$.__bb_timeline_truncation_noop__";
 
 function truncationMarkerSql(originalLength: SQL, max: number): SQL {
@@ -29,6 +32,12 @@ export function truncatedEventDataColumn(
       sql`substr(${value}, 1, ${maxInlineOutputChars}) || ${truncationMarkerSql(sql`length(${value})`, maxInlineOutputChars)}`,
     );
   }
+  const delta = sql`json_extract(${events.data}, ${COMMAND_OUTPUT_DELTA_JSON_PATH})`;
+  const deltaOverflows = sql`${events.type} = ${COMMAND_OUTPUT_DELTA_TYPE} AND json_type(${events.data}, ${COMMAND_OUTPUT_DELTA_JSON_PATH}) = 'text' AND length(${delta}) > ${maxInlineOutputChars}`;
+  pairs.push(
+    sql`CASE WHEN ${deltaOverflows} THEN ${COMMAND_OUTPUT_DELTA_JSON_PATH} ELSE ${NOOP_JSON_PATH} END`,
+    sql`substr(${delta}, 1, ${maxInlineOutputChars}) || ${truncationMarkerSql(sql`length(${delta})`, maxInlineOutputChars)}`,
+  );
 
   return sql<string>`CASE
     WHEN octet_length(${events.data}) <= ${maxInlineOutputChars} THEN ${events.data}
