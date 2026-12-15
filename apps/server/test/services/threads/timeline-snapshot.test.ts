@@ -105,9 +105,7 @@ describe("timeline snapshots", () => {
       });
       expect(() =>
         resolveTimelineSnapshot(db, thread, olderPage, "surface"),
-      ).toThrow(
-        "Timeline pagination cursor is no longer available; reload the latest page",
-      );
+      ).toThrow("Timeline pagination cursor is not valid or no longer available");
       const refreshed = resolveTimelineSnapshot(
         db,
         thread,

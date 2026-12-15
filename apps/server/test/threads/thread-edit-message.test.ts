@@ -325,6 +325,7 @@ describe("editThreadMessage", () => {
 
       const edit = editThreadMessage(harness.deps, {
         environment,
+        senderUserId: null,
         thread,
         payload: {
           operationId: "edit-with-older-cursor",
