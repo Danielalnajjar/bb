@@ -1111,15 +1111,13 @@ it("keeps the queue choice when a lone Right Command tap lands before the record
   expect(submit).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["queues once", "thread/late-upload", 1],
-  ["drops the intent after a composer change", "thread/late-upload-moved", 0],
-])(
-  "%s when another upload finishes after the recording lands",
-  async (_, next, sends) => {
+it.each(["thread/late-upload", "thread/late-upload-moved"])(
+  "keeps a recording that lands during another upload in the draft and never sends it later (%s)",
+  async (next) => {
     vi.stubGlobal("MediaRecorder", DeferredRecorder);
     const model = "gpt-6.3-astra";
-    const { rerender, queue, submit } = chatVoice("thread/late-upload");
+    const { rerender, queue, submit, getCurrent } =
+      chatVoice("thread/late-upload");
     await tap();
     vi.advanceTimersByTime(1500);
     await act(async () => {
@@ -1130,11 +1128,13 @@ it.each([
     });
     rerender({ id: "thread/late-upload", selected: model, attaching: true });
     await act(async () => DeferredRecorder.current.finish());
+    rerender({ id: next, selected: model, attaching: false });
+    rerender({ id: next, selected: model, attaching: false });
+    expect(getCurrent().attachments).toMatchObject([
+      { path: "notes" },
+      { mimeType: "audio/webm" },
+    ]);
     expect(queue).not.toHaveBeenCalled();
-    rerender({ id: next, selected: model, attaching: true });
-    rerender({ id: next, selected: model, attaching: false });
-    rerender({ id: next, selected: model, attaching: false });
-    expect(queue).toHaveBeenCalledTimes(sends);
     expect(submit).not.toHaveBeenCalled();
   },
 );
