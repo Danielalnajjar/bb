@@ -267,6 +267,10 @@ export type HostDaemonEventEnvelope = z.infer<
   typeof hostDaemonEventEnvelopeSchema
 >;
 
+export interface HostDaemonEventDelivery extends HostDaemonEventEnvelope {
+  seq: number;
+}
+
 const hostDaemonWireEventSchema = z
   .unknown()
   .superRefine((value, context) => {
@@ -284,14 +288,20 @@ const hostDaemonWireEventSchema = z
 const hostDaemonEventGroupSchema = z
   .object({
     threadId: z.string().min(1),
+    seqs: z.array(z.number().int().positive()).min(1),
     events: z.array(hostDaemonWireEventSchema).min(1),
   })
-  .strict();
+  .strict()
+  .refine((group) => group.seqs.length === group.events.length, {
+    message: "Each daemon event needs exactly one delivery seq",
+    path: ["seqs"],
+  });
 type HostDaemonEventGroup = z.infer<typeof hostDaemonEventGroupSchema>;
 
 export const hostDaemonEventBatchRequestSchema = z
   .object({
     sessionId: z.string().min(1),
+    senderId: z.string().min(1),
     eventGroups: z.array(hostDaemonEventGroupSchema),
   })
   .strict();
@@ -300,15 +310,20 @@ export type HostDaemonEventBatchRequest = z.infer<
 >;
 
 export function groupHostDaemonEvents(
-  envelopes: readonly HostDaemonEventEnvelope[],
+  envelopes: readonly HostDaemonEventDelivery[],
 ): HostDaemonEventGroup[] {
   const groups: HostDaemonEventGroup[] = [];
   for (const envelope of envelopes) {
     const last = groups.at(-1);
     if (last?.threadId === envelope.threadId) {
+      last.seqs.push(envelope.seq);
       last.events.push(envelope.event);
     } else {
-      groups.push({ threadId: envelope.threadId, events: [envelope.event] });
+      groups.push({
+        threadId: envelope.threadId,
+        seqs: [envelope.seq],
+        events: [envelope.event],
+      });
     }
   }
   return groups;
@@ -316,9 +331,15 @@ export function groupHostDaemonEvents(
 
 export function ungroupHostDaemonEvents(
   groups: readonly HostDaemonEventGroup[],
-): HostDaemonEventEnvelope[] {
+): HostDaemonEventDelivery[] {
   return groups.flatMap((group) =>
-    group.events.map((event) => ({ threadId: group.threadId, event })),
+    group.events.map((event, index) => {
+      const seq = group.seqs[index];
+      if (seq === undefined) {
+        throw new Error("Daemon event group has fewer seqs than events");
+      }
+      return { threadId: group.threadId, seq, event };
+    }),
   );
 }
 

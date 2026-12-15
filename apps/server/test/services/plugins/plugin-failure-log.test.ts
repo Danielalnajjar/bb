@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../src/errors.js";
 import { getProviderStates } from "../../../src/services/system/provider-states.js";
 import { threadScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
-import { internalAuthHeaders } from "../../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../../helpers/commands.js";
 import { registerHostRpcResponder } from "../../helpers/host-rpc.js";
 import {
   seedEnvironment,
@@ -352,7 +354,7 @@ const FAILURES: FailureCase[] = [
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {

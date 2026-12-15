@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEventSink,
   type CreateEventSinkOptions,
+  type EventPost,
   type EventPostResult,
   type EventSink,
   type EventSinkInput,
@@ -31,7 +32,7 @@ function createLogger(): CreateEventSinkOptions["logger"] {
 }
 
 function acceptingPostEvents() {
-  return vi.fn<CreateEventSinkOptions["postEvents"]>(async (events) => ({
+  return vi.fn<CreateEventSinkOptions["postEvents"]>(async ({ events }) => ({
     acceptedEvents: events.map((event, eventIndex) => ({
       eventIndex,
       sequence: eventIndex + 1,
@@ -39,6 +40,18 @@ function acceptingPostEvents() {
     })),
     rejectedEvents: [],
   }));
+}
+
+function posted(envelopes: readonly EventSinkInput[]): EventPost {
+  const lastSeqByThreadId = new Map<string, number>();
+  return {
+    senderId: expect.any(String),
+    events: envelopes.map((envelope) => {
+      const seq = (lastSeqByThreadId.get(envelope.threadId) ?? 0) + 1;
+      lastSeqByThreadId.set(envelope.threadId, seq);
+      return { ...envelope, seq };
+    }),
+  };
 }
 
 function systemErrorEvent(threadId: string) {
@@ -79,9 +92,10 @@ describe("event sink", () => {
     sink.emit({ threadId: "thr_1", event: systemErrorEvent("thr_1") });
     await sink.flush();
     expect(postEvents).toHaveBeenCalledTimes(2);
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith({
+      senderId: expect.any(String),
+      events: [{ threadId: "thr_1", seq: 2, event: systemErrorEvent("thr_1") }],
+    });
   });
 
   it("holds events while the session is closed, reports their threads, and delivers them once it reopens", async () => {
@@ -104,11 +118,13 @@ describe("event sink", () => {
     await sink.flush();
 
     expect(postEvents).toHaveBeenCalledTimes(1);
-    expect(postEvents).toHaveBeenCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-      { threadId: "thr_2", event: systemErrorEvent("thr_2") },
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-    ]);
+    expect(postEvents).toHaveBeenCalledWith(
+      posted([
+        { threadId: "thr_1", event: systemErrorEvent("thr_1") },
+        { threadId: "thr_2", event: systemErrorEvent("thr_2") },
+        { threadId: "thr_1", event: systemErrorEvent("thr_1") },
+      ]),
+    );
     expect(sink.listUndeliveredThreadIds()).toEqual([]);
   });
 
@@ -116,7 +132,7 @@ describe("event sink", () => {
     const postEvents = vi
       .fn<CreateEventSinkOptions["postEvents"]>()
       .mockRejectedValueOnce(new Error("response lost"))
-      .mockImplementation(async (events) => ({
+      .mockImplementation(async ({ events }) => ({
         acceptedEvents: events.map((event, eventIndex) => ({
           eventIndex,
           sequence: eventIndex + 1,
@@ -136,9 +152,9 @@ describe("event sink", () => {
     await sink.flush();
 
     expect(postEvents).toHaveBeenCalledTimes(2);
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith(
+      posted([{ threadId: "thr_1", event: systemErrorEvent("thr_1") }]),
+    );
   });
 
   it("drops rejected events with a warning without throwing", async () => {
@@ -173,7 +189,7 @@ describe("event sink", () => {
   it("drops a permanently rejected event instead of retrying it forever", async () => {
     const logger = createLogger();
     const postEvents = vi.fn<CreateEventSinkOptions["postEvents"]>(
-      async (events) => {
+      async ({ events }) => {
         if (events.some((event) => event.threadId === "thr_poison")) {
           throw permanentRejection(
             "Cannot append provider/unhandled for turn auto-compact-1 before turn/started is stored",
@@ -210,7 +226,7 @@ describe("event sink", () => {
   it("delivers events queued behind a permanently rejected event", async () => {
     const delivered: string[] = [];
     const postEvents = vi.fn<CreateEventSinkOptions["postEvents"]>(
-      async (events) => {
+      async ({ events }) => {
         if (events.some((event) => event.threadId === "thr_poison")) {
           throw permanentRejection(
             "Cannot append provider/unhandled for turn auto-compact-1 before turn/started is stored",
@@ -267,7 +283,7 @@ describe("event sink", () => {
       const logger = createLogger();
       const delivered: EventSinkInput[] = [];
       const postEvents = vi.fn<CreateEventSinkOptions["postEvents"]>(
-        async (events) => {
+        async ({ events }) => {
           if (Buffer.byteLength(JSON.stringify(events)) > 1_024) {
             throw new ServerResponseError({
               action: "post events",
@@ -278,7 +294,9 @@ describe("event sink", () => {
               statusText: status === 413 ? "Content Too Large" : "Bad Request",
             });
           }
-          delivered.push(...events);
+          delivered.push(
+            ...events.map(({ threadId, event }) => ({ threadId, event })),
+          );
           return { acceptedEvents: [], rejectedEvents: [] };
         },
       );
@@ -321,6 +339,42 @@ describe("event sink", () => {
     },
   );
 
+  it("resends only unacknowledged events, under the same sender and seqs, after a lost response", async () => {
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: systemErrorEvent("thr_1") });
+    await sink.flush();
+    postEvents.mockRejectedValueOnce(new Error("response lost"));
+    sink.emit({ threadId: "thr_1", event: systemErrorEvent("thr_1") });
+    sink.emit({ threadId: "thr_2", event: systemErrorEvent("thr_2") });
+    await sink.flush();
+    await sink.flush();
+
+    const posts = postEvents.mock.calls.map(([post]) => post);
+    expect(
+      posts.map((post) =>
+        post.events.map((event) => [event.threadId, event.seq]),
+      ),
+    ).toEqual([
+      [["thr_1", 1]],
+      [
+        ["thr_1", 2],
+        ["thr_2", 1],
+      ],
+      [
+        ["thr_1", 2],
+        ["thr_2", 1],
+      ],
+    ]);
+    expect(new Set(posts.map((post) => post.senderId)).size).toBe(1);
+    expect(sink.listUndeliveredThreadIds()).toEqual([]);
+  });
+
   it("keeps retrying a batch that fails for a retryable reason", async () => {
     const postEvents = vi
       .fn<CreateEventSinkOptions["postEvents"]>()
@@ -334,7 +388,7 @@ describe("event sink", () => {
           statusText: "Internal Server Error",
         }),
       )
-      .mockImplementation(async (events) => ({
+      .mockImplementation(async ({ events }) => ({
         acceptedEvents: events.map((event, eventIndex) => ({
           eventIndex,
           sequence: eventIndex + 1,
@@ -353,9 +407,9 @@ describe("event sink", () => {
     await sink.flush();
 
     expect(postEvents).toHaveBeenCalledTimes(2);
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith(
+      posted([{ threadId: "thr_1", event: systemErrorEvent("thr_1") }]),
+    );
   });
 
   it("keeps events queued when the session, not the batch, is rejected", async () => {
@@ -371,7 +425,7 @@ describe("event sink", () => {
           statusText: "Unauthorized",
         }),
       )
-      .mockImplementation(async (events) => ({
+      .mockImplementation(async ({ events }) => ({
         acceptedEvents: events.map((event, eventIndex) => ({
           eventIndex,
           sequence: eventIndex + 1,
@@ -392,10 +446,12 @@ describe("event sink", () => {
     expect(postEvents).toHaveBeenCalledTimes(1);
 
     await sink.flush();
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-      { threadId: "thr_2", event: systemErrorEvent("thr_2") },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith(
+      posted([
+        { threadId: "thr_1", event: systemErrorEvent("thr_1") },
+        { threadId: "thr_2", event: systemErrorEvent("thr_2") },
+      ]),
+    );
   });
 
   it("drains a reconnect backlog in bounded posts and keeps it after a failed post", async () => {
@@ -432,7 +488,7 @@ describe("event sink", () => {
     await expect(sink.flush()).resolves.toBeUndefined();
     await sink.flush();
 
-    const posts = postEvents.mock.calls.map(([events]) => events);
+    const posts = postEvents.mock.calls.map(([post]) => post.events);
     expect(
       posts.filter((events) => events.length > MAX_EVENTS_PER_POST),
     ).toEqual([]);
@@ -492,10 +548,12 @@ describe("event sink automatic retries", () => {
     await flush;
 
     await vi.advanceTimersByTimeAsync(1000);
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_1", event: systemErrorEvent("thr_1") },
-      { threadId: "thr_1", event: completion },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith(
+      posted([
+        { threadId: "thr_1", event: systemErrorEvent("thr_1") },
+        { threadId: "thr_1", event: completion },
+      ]),
+    );
     expect(postEvents).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -561,9 +619,9 @@ describe("event sink automatic retries", () => {
     const flush = sink.flush();
     await vi.advanceTimersByTimeAsync(60000);
     expect(postEvents).toHaveBeenCalledTimes(3);
-    expect(postEvents).toHaveBeenLastCalledWith([
-      { threadId: "thr_2", event: systemErrorEvent("thr_2") },
-    ]);
+    expect(postEvents).toHaveBeenLastCalledWith(
+      posted([{ threadId: "thr_2", event: systemErrorEvent("thr_2") }]),
+    );
     request.resolve({ acceptedEvents: [], rejectedEvents: [] });
     await flush;
     expect(postEvents).toHaveBeenCalledTimes(3);
@@ -591,7 +649,7 @@ describe("event sink stream tick", () => {
   function postedDeltas(
     postEvents: ReturnType<typeof acceptingPostEvents>,
   ): string[][] {
-    return postEvents.mock.calls.map(([events]) =>
+    return postEvents.mock.calls.map(([{ events }]) =>
       events.map((envelope) =>
         envelope.event.type === "item/agentMessage/delta"
           ? `${envelope.threadId}:${envelope.event.delta}`

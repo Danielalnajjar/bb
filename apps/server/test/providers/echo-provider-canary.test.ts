@@ -17,13 +17,15 @@ import {
   type ToolCallRequest,
   type ToolCallResponse,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { resolveBuiltinPluginRootPath } from "../../src/services/plugins/builtin-registry.js";
 import {
   buildExecutionOptions,
   buildThreadStartCommand,
 } from "../../src/services/threads/thread-commands.js";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
   seedEnvironment,
@@ -268,9 +270,7 @@ describe("echo-provider canary: plugin install → server command → runtime �
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents([
-              { threadId: event.threadId, event },
-            ]),
+            ...testDaemonEventBatch([{ threadId: event.threadId, event }]),
           }),
         });
         expect(response.status, `ingest ${event.type}`).toBe(200);
@@ -521,7 +521,7 @@ describe("echo-provider canary: plugin install → server command → runtime �
       headers: internalAuthHeaders(harness),
       body: JSON.stringify({
         sessionId: session.id,
-        eventGroups: groupHostDaemonEvents([
+        ...testDaemonEventBatch([
           {
             threadId: thread.id,
             event: {

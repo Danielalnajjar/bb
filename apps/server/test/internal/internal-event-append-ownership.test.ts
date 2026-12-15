@@ -8,7 +8,6 @@ import {
 } from "@bb/db";
 import { threadScope, turnScope } from "@bb/domain";
 import {
-  groupHostDaemonEvents,
   hostDaemonEventBatchResponseSchema,
   type HostDaemonEventEnvelope,
 } from "@bb/host-daemon-contract";
@@ -17,6 +16,7 @@ import { buildThreadTimelineWithProfile } from "../../src/services/threads/timel
 import {
   internalAuthHeaders,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import {
@@ -49,7 +49,7 @@ async function postEventBatch(args: PostEventBatchArgs): Promise<Response> {
     headers: internalAuthHeaders(args.harness),
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents(args.events),
+      ...testDaemonEventBatch(args.events),
     }),
   });
 }

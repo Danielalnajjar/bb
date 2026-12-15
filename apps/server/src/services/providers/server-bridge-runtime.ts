@@ -290,6 +290,7 @@ export function createServerBridgeRuntime(
           })),
           logFields: { providerId },
           receivedAt,
+          delivery: null,
           sourceHostId: null,
         });
       } catch (error) {

@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hosts } from "@bb/db";
 import { turnScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import {
   seedEnvironment,
   seedHostSession,
@@ -413,7 +415,7 @@ describe("bb harness: a thread of a host provider under it", () => {
       headers: internalAuthHeaders(harness),
       body: JSON.stringify({
         sessionId: session.id,
-        eventGroups: groupHostDaemonEvents([
+        ...testDaemonEventBatch([
           {
             threadId: child.id,
             event: {

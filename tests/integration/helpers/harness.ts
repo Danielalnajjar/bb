@@ -82,6 +82,10 @@ import {
 import { waitForHostConnected } from "./assertions.js";
 import { createIntegrationFetch } from "./fetch.js";
 import { isNodeError, removePathWithRetry } from "./remove-path.js";
+import {
+  startEventResponseFaultProxy,
+  type EventResponseFaultProxy,
+} from "./event-response-fault-proxy.js";
 import { createTestGitRepo } from "./seed.js";
 import {
   copyBuiltinHostBuildRecords,
@@ -130,6 +134,7 @@ export interface IntegrationHarness {
   daemonApp: HostDaemonApp;
   dropDaemonConnections(): number;
   db: DbConnection;
+  eventResponseFaults: EventResponseFaultProxy | null;
   hostId: string;
   hub: NotificationHub;
   repoDir: string;
@@ -143,6 +148,7 @@ export interface IntegrationHarness {
 interface CreateHarnessOptions {
   experiments?: ExperimentUpdates;
   proxyDaemonConnection?: boolean;
+  eventResponseFaults?: boolean;
   serverPort?: number;
   bindHost?: "127.0.0.1" | "0.0.0.0";
   staticDir?: string;
@@ -579,6 +585,7 @@ export async function createIntegrationHarness(
 
   let server: RunningTestServer | null = null;
   let daemonProxy: DaemonConnectionProxy | null = null;
+  let eventResponseFaults: EventResponseFaultProxy | null = null;
   let daemonResources: HarnessDaemonResources | null = null;
   let cleanedUp = false;
   let harness: IntegrationHarness | null = null;
@@ -597,7 +604,7 @@ export async function createIntegrationHarness(
     daemonResources = await startHarnessDaemon(
       daemonDataDir,
       server,
-      daemonProxy?.url ?? server.baseUrl,
+      daemonProxy?.url ?? eventResponseFaults?.url ?? server.baseUrl,
     );
     if (daemonResources.hostId !== harness.hostId) {
       const mismatchedResources = daemonResources;
@@ -650,6 +657,7 @@ export async function createIntegrationHarness(
 
     await shutdownDaemon("integration-cleanup").catch(() => undefined);
     await daemonProxy?.close().catch(() => undefined);
+    await eventResponseFaults?.close().catch(() => undefined);
     await server?.close().catch(() => undefined);
     await killProcessesReferencingPath(tmpRoot);
     await removePathWithRetry(tmpRoot);
@@ -663,10 +671,13 @@ export async function createIntegrationHarness(
     if (options.proxyDaemonConnection === true) {
       daemonProxy = await startDaemonConnectionProxy(server.baseUrl);
     }
+    if (options.eventResponseFaults === true) {
+      eventResponseFaults = await startEventResponseFaultProxy(server.baseUrl);
+    }
     daemonResources = await startHarnessDaemon(
       daemonDataDir,
       server,
-      daemonProxy?.url ?? server.baseUrl,
+      daemonProxy?.url ?? eventResponseFaults?.url ?? server.baseUrl,
     );
     await waitForHostConnected(api);
     await persistHostId({
@@ -680,6 +691,7 @@ export async function createIntegrationHarness(
       crashDaemon,
       daemonApp: daemonResources.daemonApp,
       db: server.db,
+      eventResponseFaults,
       dropDaemonConnections() {
         if (daemonProxy === null) {
           throw new Error("Pass proxyDaemonConnection to drop connections");

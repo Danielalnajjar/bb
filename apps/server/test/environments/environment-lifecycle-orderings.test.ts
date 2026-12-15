@@ -18,7 +18,6 @@ import { listEvents } from "@bb/db/testing";
 import { jsonValueSchema, turnScope, type ThreadEvent } from "@bb/domain";
 import {
   HOST_DAEMON_PROTOCOL_VERSION,
-  groupHostDaemonEvents,
   hostDaemonOnlineRpcResponseMessageSchema,
   hostDaemonRpcCommandSchema,
   hostDaemonServerWsMessageSchema,
@@ -53,6 +52,7 @@ import { onDaemonSocketOpen } from "../../src/ws/daemon-protocol.js";
 import {
   internalAuthHeaders,
   registerTestHostRpcCapture,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import { seedHostSession, seedProjectWithSource } from "../helpers/seed.js";
@@ -672,7 +672,7 @@ class Machine {
       headers: internalAuthHeaders(harness, { hostId: this.hostId }),
       body: JSON.stringify({
         sessionId,
-        eventGroups: groupHostDaemonEvents(
+        ...testDaemonEventBatch(
           events.map((event) => ({ threadId: event.threadId, event })),
         ),
       }),

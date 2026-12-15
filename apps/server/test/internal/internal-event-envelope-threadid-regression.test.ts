@@ -1,10 +1,10 @@
 import { createThread, getThread, getOwnerUserId } from "@bb/db";
 import { threadScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it } from "vitest";
 import {
   createTestDaemonEventEnvelope,
   internalAuthHeaders,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import {
   seedEnvironment,
@@ -57,7 +57,7 @@ describe("internal event envelope threadId regression", () => {
         headers: internalAuthHeaders(harness, { hostId: hostA.host.id }),
         body: JSON.stringify({
           sessionId: hostA.session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             createTestDaemonEventEnvelope({
               threadId: threadA.id,
               event: {
@@ -108,7 +108,7 @@ describe("internal event envelope threadId regression", () => {
         headers: internalAuthHeaders(harness, { hostId: host.id }),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             createTestDaemonEventEnvelope({
               threadId: thread.id,
               event: {
@@ -164,7 +164,7 @@ describe("internal event envelope threadId regression", () => {
         headers: internalAuthHeaders(harness, { hostId: host.id }),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents(
+          ...testDaemonEventBatch(
             [untitled.id, titled.id].map((threadId) =>
               createTestDaemonEventEnvelope({
                 threadId,

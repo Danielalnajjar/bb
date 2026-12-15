@@ -5,6 +5,7 @@ export * from "./auth-api-keys.js";
 export * from "./environment-hook-operations.js";
 export * from "./environment-variables.js";
 export * from "./environments.js";
+export * from "./daemon-event-cursors.js";
 export {
   bumpThreadEventRewriteGeneration,
   getDatabaseDataVersion,

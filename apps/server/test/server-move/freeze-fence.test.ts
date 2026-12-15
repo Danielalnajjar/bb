@@ -9,7 +9,6 @@ import {
 } from "@bb/db";
 import { threadScope } from "@bb/domain";
 import {
-  groupHostDaemonEvents,
   hostDaemonServerWsMessageSchema,
   type HostDaemonServerWsMessage,
 } from "@bb/host-daemon-contract";
@@ -31,6 +30,7 @@ import {
 import {
   internalAuthHeaders,
   registerTestHostRpcCapture,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import { createCommandApprovalPayload } from "../helpers/pending-interactions.js";
@@ -296,7 +296,7 @@ function seedDaemonSessionWrites(harness: TestAppHarness, hostId: string) {
   });
   const eventBatch = {
     sessionId: session.id,
-    eventGroups: groupHostDaemonEvents([
+    ...testDaemonEventBatch([
       {
         threadId: thread.id,
         event: {

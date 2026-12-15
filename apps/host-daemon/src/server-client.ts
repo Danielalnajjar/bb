@@ -19,7 +19,6 @@ import {
   type HostDaemonActiveThread,
   type HostDaemonOpenThreadWork,
   type HostDaemonEventBatchRequest,
-  type HostDaemonEventEnvelope,
   groupHostDaemonEvents,
   type HostDaemonInteractiveInterruptRequest,
   type HostDaemonInteractiveRequest,
@@ -40,7 +39,7 @@ import type {
 } from "@bb/domain";
 import type { HostDaemonLogger } from "./logger.js";
 import type { ServerRouteTarget } from "./server-routes.js";
-import type { EventPostResult } from "./event-sink.js";
+import type { EventPost, EventPostResult } from "./event-sink.js";
 import { runtimeErrorLogFields } from "./error-utils.js";
 import { resolveHostPlatform } from "./host-platform.js";
 import type {
@@ -230,7 +229,7 @@ export interface ServerClient {
     digest: string;
     expectedByteLength: number;
   }): Promise<AsyncIterable<Uint8Array>>;
-  postEvents(events: HostDaemonEventEnvelope[]): Promise<EventPostResult>;
+  postEvents(post: EventPost): Promise<EventPostResult>;
   callTool(
     request: ToolCallRequest,
     signal?: AbortSignal,
@@ -527,12 +526,11 @@ export function createServerClient(
       return responseContent(response);
     },
 
-    async postEvents(
-      events: HostDaemonEventEnvelope[],
-    ): Promise<EventPostResult> {
+    async postEvents(post: EventPost): Promise<EventPostResult> {
       const payload: HostDaemonEventBatchRequest = {
         sessionId: requireSessionId(),
-        eventGroups: groupHostDaemonEvents(events),
+        senderId: post.senderId,
+        eventGroups: groupHostDaemonEvents(post.events),
       };
       const response = await fetchActive("/session/events", {
         method: "POST",

@@ -23,7 +23,6 @@ import {
   type ThreadChangedMessage,
   type ThreadEvent,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import {
   retryTurnRequestSchema,
   type SendMessageRequest,
@@ -57,6 +56,7 @@ import {
   reportQueuedCommandError,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { createMockHubSocket } from "../helpers/mock-hub-socket.js";
 import { textInput } from "../helpers/prompt-input.js";
@@ -862,7 +862,7 @@ describe("startup queue waits", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {
@@ -992,7 +992,7 @@ describe("startup queue waits", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {
@@ -1106,7 +1106,7 @@ describe("startup queue waits", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {
@@ -1454,7 +1454,7 @@ async function postProviderEvents(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId,
-      eventGroups: groupHostDaemonEvents(
+      ...testDaemonEventBatch(
         events.map((event) => ({ threadId: event.threadId, event })),
       ),
     }),
@@ -2300,7 +2300,7 @@ describe("competing turn refusals", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId: fixture.sessionId,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: fixture.thread.id,
               event: {
@@ -2627,7 +2627,7 @@ describe("turn held open for background work", () => {
       headers: internalAuthHeaders(harness),
       body: JSON.stringify({
         sessionId: args.sessionId,
-        eventGroups: groupHostDaemonEvents(
+        ...testDaemonEventBatch(
           args.events.map((event) => ({ threadId: args.threadId, event })),
         ),
       }),

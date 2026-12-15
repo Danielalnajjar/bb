@@ -1417,9 +1417,11 @@ describe("createHostDaemonApp", () => {
       );
       expect(payload).toEqual({
         sessionId: "session-app-test",
+        senderId: expect.any(String),
         eventGroups: [
           {
             threadId: "thr_pending_turn_exit",
+            seqs: [1],
             events: [
               {
                 type: "system/error",

@@ -6,8 +6,10 @@ import {
   type PromptInput,
 } from "@bb/domain";
 import { describe, expect, it, vi } from "vitest";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import {
   registerHostRpcResponder,
   EMPTY_WORKSPACE_AGENT_CONTEXT,
@@ -367,7 +369,7 @@ describe("public thread banner actions", () => {
                   headers: internalAuthHeaders(harness),
                   body: JSON.stringify({
                     sessionId: fixture.sessionId,
-                    eventGroups: groupHostDaemonEvents([
+                    ...testDaemonEventBatch([
                       {
                         threadId: fixture.threadId,
                         event: {

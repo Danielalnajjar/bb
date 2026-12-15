@@ -2,7 +2,6 @@ import { fileURLToPath } from "node:url";
 import { createScriptedEchoRuntime } from "@bb/agent-runtime/test";
 import { getThread } from "@bb/db";
 import type { PromptInput, ThreadEvent } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it, vi } from "vitest";
 import { appendClientTurnEvent } from "../../src/services/threads/thread-events.js";
 import { editThreadMessage } from "../../src/services/threads/thread-edit-message.js";
@@ -10,6 +9,7 @@ import {
   internalAuthHeaders,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import {
   seedEnvironment,
@@ -91,7 +91,7 @@ describe("checkpoint identity through runtime, ingestion, and editing", () => {
               headers: internalAuthHeaders(harness),
               body: JSON.stringify({
                 sessionId: session.id,
-                eventGroups: groupHostDaemonEvents(
+                ...testDaemonEventBatch(
                   batch.map((event) => ({ threadId: event.threadId, event })),
                 ),
               }),

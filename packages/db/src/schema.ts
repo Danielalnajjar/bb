@@ -1096,6 +1096,24 @@ export const events = sqliteTable(
   ],
 );
 
+export const daemonEventCursors = sqliteTable(
+  "daemon_event_cursors",
+  {
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    senderId: text("sender_id").notNull(),
+    lastSeq: integer("last_seq").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("daemon_event_cursors_thread_sender_idx").on(
+      table.threadId,
+      table.senderId,
+    ),
+  ],
+);
+
 export const retainedEventOutputs = sqliteTable(
   "retained_event_outputs",
   {

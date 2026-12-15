@@ -19,7 +19,6 @@ import {
   type ToolCallResponse,
 } from "@bb/domain";
 import {
-  groupHostDaemonEvents,
   hostDaemonEventBatchResponseSchema,
   type HostDaemonEventEnvelope,
 } from "@bb/host-daemon-contract";
@@ -34,6 +33,7 @@ import {
   listQueuedThreadCommands,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import { textInput } from "../helpers/prompt-input.js";
@@ -70,7 +70,7 @@ async function postEventBatch(args: {
     headers,
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents(args.events),
+      ...testDaemonEventBatch(args.events),
     }),
   });
 }
@@ -387,9 +387,7 @@ describe("internal event and tool-call routes", () => {
           headers,
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents(
-              systemErrorEnvelopes(thread.id, 1),
-            ),
+            ...testDaemonEventBatch(systemErrorEnvelopes(thread.id, 1)),
           }),
         },
       );

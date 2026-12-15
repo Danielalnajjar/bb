@@ -1,6 +1,5 @@
 import { getThread, listQueuedThreadMessages } from "@bb/db";
 import { turnRequestEventDataSchema, turnScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { createDeferredPromise } from "@bb/test-helpers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as commands from "../../src/services/threads/thread-commands.js";
@@ -8,6 +7,7 @@ import { queueParentSystemMessage } from "../../src/services/threads/parent-syst
 import {
   internalAuthHeaders,
   listQueuedThreadCommands,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
@@ -97,7 +97,7 @@ describe("parent system message dispatch", () => {
               headers: internalAuthHeaders(harness),
               body: JSON.stringify({
                 sessionId: session.id,
-                eventGroups: groupHostDaemonEvents([
+                ...testDaemonEventBatch([
                   {
                     threadId: thread.id,
                     event: {

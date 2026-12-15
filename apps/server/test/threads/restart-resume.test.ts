@@ -8,10 +8,7 @@ import {
   threads,
 } from "@bb/db";
 import { threadScope, turnRequestEventDataSchema, turnScope } from "@bb/domain";
-import {
-  HOST_DAEMON_PROTOCOL_VERSION,
-  groupHostDaemonEvents,
-} from "@bb/host-daemon-contract";
+import { HOST_DAEMON_PROTOCOL_VERSION } from "@bb/host-daemon-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleDaemonSocketClosed } from "../../src/internal/session-owner-side-effects.js";
 import {
@@ -26,6 +23,7 @@ import { toThreadQueuedMessage } from "../../src/services/threads/thread-queued-
 import {
   internalAuthHeaders,
   registerTestHostRpcCapture,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { createUserQuestionPayload } from "../helpers/pending-interactions.js";
 import { textInput } from "../helpers/prompt-input.js";
@@ -942,7 +940,7 @@ describe("resuming threads after a restart", () => {
         headers: internalAuthHeaders(harness, { hostId: fixture.host.id }),
         body: JSON.stringify({
           sessionId,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: child.thread.id,
               event: {

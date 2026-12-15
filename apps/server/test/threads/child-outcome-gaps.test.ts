@@ -1,6 +1,5 @@
 import { getQueuedThreadMessage, listQueuedThreadMessages } from "@bb/db";
 import { threadScope, turnScope, turnRequestEventDataSchema } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   finalizeStoppedThread,
@@ -25,6 +24,7 @@ import {
   internalAuthHeaders,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
 import { listEvents } from "@bb/db/testing";
@@ -78,7 +78,7 @@ async function postChildTurnEvent(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents([
+      ...testDaemonEventBatch([
         {
           threadId: args.threadId,
           event:
@@ -176,7 +176,7 @@ describe("child outcomes without provider completion", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               {
                 threadId: child.id,
                 event: {
@@ -431,7 +431,7 @@ describe("child parent-notification policy", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents(
+            ...testDaemonEventBatch(
               children.map(({ child, parentNotifications }) => ({
                 threadId: child.id,
                 event: {
@@ -487,7 +487,7 @@ describe("child provider failures", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: child.id,
               event: {

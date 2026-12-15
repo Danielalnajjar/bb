@@ -12,7 +12,6 @@ import {
   type ResolvedThreadExecutionOptions,
   type Thread,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it } from "vitest";
 import {
   recoverThreadLifecyclesAfterRestart,
@@ -28,6 +27,7 @@ import {
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
   type QueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
@@ -355,7 +355,7 @@ describe("live thread start handoff", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               createTestDaemonEventEnvelope({
                 event: {
                   type: "thread/identity",

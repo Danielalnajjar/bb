@@ -1,11 +1,11 @@
 import { listQueuedThreadMessages } from "@bb/db";
 import { turnRequestEventDataSchema, turnScope } from "@bb/domain";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import {
   seedThread,
   seedThreadFixture,
@@ -147,7 +147,7 @@ async function postChildTurn(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId: session.id,
-      eventGroups: groupHostDaemonEvents(childTurnEvents(child.id, turn)),
+      ...testDaemonEventBatch(childTurnEvents(child.id, turn)),
     }),
   });
   expect(response.status, await response.clone().text()).toBe(200);

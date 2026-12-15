@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { ThreadEvent } from "@bb/domain";
 import { TEXT_DELTA_FLUSH_MS } from "@bb/provider-bridge-protocol/assembler";
 import type {
   HostDaemonEventBatchResponse,
-  HostDaemonEventEnvelope,
+  HostDaemonEventDelivery,
   HostDaemonRejectedEvent,
 } from "@bb/host-daemon-contract";
 import { normalizeCaughtError, runtimeErrorLogFields } from "./error-utils.js";
@@ -28,11 +29,17 @@ export interface EventPostResult {
   rejectedEvents: HostDaemonEventBatchResponse["rejectedEvents"];
 }
 
+export interface EventPost {
+  senderId: string;
+  events: HostDaemonEventDelivery[];
+}
+
 export interface CreateEventSinkOptions {
   isSessionOpen: () => boolean;
   logger: Pick<HostDaemonLogger, "debug" | "error" | "warn">;
   now?: () => number;
-  postEvents: (events: HostDaemonEventEnvelope[]) => Promise<EventPostResult>;
+  postEvents: (post: EventPost) => Promise<EventPostResult>;
+  senderId?: string;
 }
 
 export interface EventSink {
@@ -43,7 +50,7 @@ export interface EventSink {
 }
 
 interface QueuedEvent {
-  envelope: HostDaemonEventEnvelope;
+  envelope: HostDaemonEventDelivery;
   immediate: boolean;
   queuedAt: number;
 }
@@ -116,6 +123,8 @@ function summarizeRejectedEvents(
 
 export function createEventSink(options: CreateEventSinkOptions): EventSink {
   const now = options.now ?? (() => Date.now());
+  const senderId = options.senderId ?? randomUUID();
+  const lastSeqByThreadId = new Map<string, number>();
   const queue: QueuedEvent[] = [];
   const inFlightByThreadId = new Map<string, number>();
   const inFlightPosts = new Set<Promise<void>>();
@@ -245,9 +254,10 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
     let response: EventPostResult;
     const postedAt = now();
     try {
-      response = await options.postEvents(
-        batch.map((queued) => queued.envelope),
-      );
+      response = await options.postEvents({
+        senderId,
+        events: batch.map((queued) => queued.envelope),
+      });
     } catch (error) {
       const normalized = normalizeCaughtError(error);
       if (!isPermanentPostRejection(normalized)) {
@@ -401,8 +411,10 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
         backedUpSinceMs = now();
       }
       const immediate = shouldFlushThreadEventImmediately(input.event);
+      const seq = (lastSeqByThreadId.get(input.threadId) ?? 0) + 1;
+      lastSeqByThreadId.set(input.threadId, seq);
       queue.push({
-        envelope: { threadId: input.threadId, event: input.event },
+        envelope: { threadId: input.threadId, seq, event: input.event },
         immediate,
         queuedAt: now(),
       });

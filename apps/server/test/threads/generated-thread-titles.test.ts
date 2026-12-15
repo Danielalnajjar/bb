@@ -10,7 +10,6 @@ import {
   threadSchema,
   turnScope,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   internalAuthHeaders,
@@ -19,6 +18,7 @@ import {
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
   waitForQueuedCommandAfter,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import { skillInput, textInput } from "../helpers/prompt-input.js";
@@ -718,7 +718,7 @@ describe("generated thread titles", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               {
                 threadId: thread.id,
                 event: {

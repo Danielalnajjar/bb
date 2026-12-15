@@ -1,10 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { events, getThread } from "@bb/db";
 import { turnRequestEventDataSchema, turnScope } from "@bb/domain";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { describe, expect, it, vi } from "vitest";
 import { queueChildThreadTurnNotificationBestEffort } from "../../../src/services/threads/child-thread-notifications.js";
 import { sendThreadMessage } from "../../../src/services/threads/thread-send.js";
@@ -16,6 +13,7 @@ import {
   internalAuthHeaders,
   reportQueuedCommandError,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../../helpers/commands.js";
 import { textInput } from "../../helpers/prompt-input.js";
 import {
@@ -84,7 +82,7 @@ async function postEventBatch(args: {
     headers: internalAuthHeaders(args.harness),
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents(args.events),
+      ...testDaemonEventBatch(args.events),
     }),
   });
 }

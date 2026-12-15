@@ -1,7 +1,6 @@
 import { getThread, threadPruningCursors } from "@bb/db";
 import { eq } from "drizzle-orm";
 import { turnScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasRootStoredTurnStarted } from "@bb/db";
@@ -11,6 +10,7 @@ import { buildThreadTimelineWithProfile } from "../../src/services/threads/timel
 import {
   createTestDaemonEventEnvelope,
   internalAuthHeaders,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import {
   seedEnvironment,
@@ -582,7 +582,7 @@ describe("thread event pruning", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             createTestDaemonEventEnvelope({
               event: {
                 type: "thread/tokenUsage/updated",

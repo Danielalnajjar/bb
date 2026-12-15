@@ -510,9 +510,11 @@ describe("createServerClient", () => {
       expect(String(input)).toContain("/internal/session/events");
       expect(JSON.parse(String(init?.body))).toEqual({
         sessionId: "session-1",
+        senderId: "sender-1",
         eventGroups: [
           {
             threadId: "thr_123",
+            seqs: [7],
             events: [
               {
                 type: "turn/started",
@@ -552,17 +554,21 @@ describe("createServerClient", () => {
     });
 
     await expect(
-      client.postEvents([
-        {
-          threadId: "thr_123",
-          event: {
-            type: "turn/started",
+      client.postEvents({
+        senderId: "sender-1",
+        events: [
+          {
             threadId: "thr_123",
-            providerThreadId: "provider-thread",
-            scope: { kind: "turn", turnId: "turn-1" },
+            seq: 7,
+            event: {
+              type: "turn/started",
+              threadId: "thr_123",
+              providerThreadId: "provider-thread",
+              scope: { kind: "turn", turnId: "turn-1" },
+            },
           },
-        },
-      ]),
+        ],
+      }),
     ).resolves.toEqual({
       acceptedEvents: [
         {

@@ -1,8 +1,10 @@
 import { threadScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it } from "vitest";
 import { resolveSystemExecutionOptions } from "../../src/services/system/execution-options.js";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import { registerHostRpcResponder } from "../helpers/host-rpc.js";
 import {
   healthAnswer,
@@ -57,7 +59,7 @@ describe("session model catalogs", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               {
                 threadId: thread.id,
                 event: {

@@ -1,15 +1,13 @@
 import { setExperiments } from "@bb/db";
 import { turnScope, type Thread } from "@bb/domain";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acceptThreadSendRequest } from "../../src/services/threads/thread-send-request.js";
 import {
   internalAuthHeaders,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
@@ -66,7 +64,7 @@ async function postEvents(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId,
-      eventGroups: groupHostDaemonEvents(envelopes),
+      ...testDaemonEventBatch(envelopes),
     }),
   });
   expect(response.status).toBe(200);

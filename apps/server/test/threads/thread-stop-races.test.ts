@@ -1,7 +1,6 @@
 import { getThread, readThreadRunState } from "@bb/db";
 import { listEvents } from "@bb/db/testing";
 import { turnScope, type ResolvedThreadExecutionOptions } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it } from "vitest";
 import {
   requestThreadStopForCurrentState,
@@ -16,6 +15,7 @@ import {
   listQueuedThreadCommands,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
@@ -61,7 +61,7 @@ async function postDaemonEvent(
     headers: internalAuthHeaders(harness, { hostId: args.hostId }),
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents([
+      ...testDaemonEventBatch([
         {
           threadId: args.threadId,
           event:
@@ -177,7 +177,7 @@ describe("repeated stops", () => {
         headers: internalAuthHeaders(harness, { hostId: host.id }),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {

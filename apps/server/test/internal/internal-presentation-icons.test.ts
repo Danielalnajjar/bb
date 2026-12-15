@@ -3,14 +3,14 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { events } from "@bb/db";
 import { threadScope, turnScope } from "@bb/domain";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { describe, expect, it } from "vitest";
 import { buildPluginProviderRegistration } from "../../src/services/providers/plugin-provider-registration.js";
 import { validatePluginProviderDeclaration } from "@get-bb/plugin-sdk/internal/host-policy";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import {
   seedEnvironment,
@@ -78,7 +78,7 @@ async function post(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId,
-      eventGroups: groupHostDaemonEvents(batch),
+      ...testDaemonEventBatch(batch),
     }),
   });
 }

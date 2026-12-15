@@ -504,10 +504,10 @@ export async function createHostDaemonApp(
   eventSink = createEventSink({
     isSessionOpen: () => sessionState.value !== null,
     logger: options.logger,
-    postEvents: (events) =>
+    postEvents: (post) =>
       runSessionRequest({
         source: "postEvents",
-        request: () => serverClient.postEvents(events),
+        request: () => serverClient.postEvents(post),
       }),
   });
 

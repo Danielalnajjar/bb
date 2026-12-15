@@ -18,7 +18,6 @@ import type {
   PluginHookName,
 } from "@get-bb/plugin-sdk";
 import {
-  groupHostDaemonEvents,
   HOST_DAEMON_PROTOCOL_VERSION,
   hostDaemonOnlineRpcResponseMessageSchema,
   hostDaemonServerWsMessageSchema,
@@ -50,7 +49,10 @@ import {
 } from "../../../src/ws/daemon-protocol.js";
 import { HostOnlineRpcTimeoutError } from "../../../src/ws/hub.js";
 import { availableModelFixture } from "../../helpers/available-models.js";
-import { internalAuthHeaders } from "../../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../../helpers/commands.js";
 import { EMPTY_WORKSPACE_AGENT_CONTEXT } from "../../helpers/host-rpc.js";
 import { textInput } from "../../helpers/prompt-input.js";
 import {
@@ -533,7 +535,7 @@ class FakeDaemon {
         headers: internalAuthHeaders(this.harness, { hostId: this.hostId }),
         body: JSON.stringify({
           sessionId: this.sessionId,
-          eventGroups: groupHostDaemonEvents(
+          ...testDaemonEventBatch(
             events.map((event) => ({ threadId: event.threadId, event })),
           ),
         }),

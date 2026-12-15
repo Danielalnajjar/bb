@@ -8,7 +8,6 @@ import {
   type ThreadParentNotifications,
 } from "@bb/domain";
 import {
-  groupHostDaemonEvents,
   HOST_DAEMON_PROTOCOL_VERSION,
   hostDaemonSessionOpenResponseSchema,
 } from "@bb/host-daemon-contract";
@@ -33,6 +32,7 @@ import {
   registerTestHostRpcCapture,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import { textInput } from "../helpers/prompt-input.js";
@@ -692,7 +692,7 @@ describe("a thread start whose reply is lost with the daemon connection", () => 
         headers: internalAuthHeaders(harness, { hostId: fixture.hostId }),
         body: JSON.stringify({
           sessionId,
-          eventGroups: groupHostDaemonEvents(
+          ...testDaemonEventBatch(
             [
               {
                 type: "thread/identity" as const,

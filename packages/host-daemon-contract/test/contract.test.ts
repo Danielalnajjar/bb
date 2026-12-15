@@ -807,9 +807,11 @@ describe("cache usage wire compatibility", () => {
     };
     const batch = {
       sessionId: "session-usage",
+      senderId: "sender-1",
       eventGroups: [
         {
           threadId: "thread-usage",
+          seqs: [1],
           events: [
             {
               type: "thread/tokenUsage/updated",
@@ -1192,7 +1194,8 @@ describe("host-daemon command schemas", () => {
     expect(contract.isCompatibleHostDaemonProtocolVersion(294)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(295)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(296)).toBe(false);
-    expect(contract.isCompatibleHostDaemonProtocolVersion(297)).toBe(true);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(297)).toBe(false);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(298)).toBe(true);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(247)).toBe(false);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(248)).toBe(true);
   });
@@ -3147,9 +3150,11 @@ describe("host-daemon session schemas", () => {
     expect(
       hostDaemonEventBatchRequestSchema.parse({
         sessionId: "session_123",
+        senderId: "sender-1",
         eventGroups: [
           {
             threadId: "thr_123",
+            seqs: [1],
             events: [
               {
                 type: "system/error",
@@ -3173,9 +3178,11 @@ describe("host-daemon session schemas", () => {
     expect(
       hostDaemonEventBatchRequestSchema.parse({
         sessionId: "session_123",
+        senderId: "sender-1",
         eventGroups: [
           {
             threadId: "thr_123",
+            seqs: [1],
             events: [
               {
                 type: "thread/context/cleared",
@@ -3251,9 +3258,11 @@ describe("host-daemon session schemas", () => {
     expect(() =>
       hostDaemonEventBatchRequestSchema.parse({
         sessionId: "session_123",
+        senderId: "sender-1",
         eventGroups: [
           {
             threadId: "thr_123",
+            seqs: [1],
             events: [
               {
                 type: "system/error",
@@ -3270,9 +3279,11 @@ describe("host-daemon session schemas", () => {
 
     const parsed = hostDaemonEventBatchRequestSchema.parse({
       sessionId: "session_123",
+      senderId: "sender-1",
       eventGroups: [
         {
           threadId: "thr_123",
+          seqs: [1],
           events: [
             {
               type: "item/started",

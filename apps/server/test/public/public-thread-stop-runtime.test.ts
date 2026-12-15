@@ -8,7 +8,6 @@ import {
   threadScope,
   turnScope,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { describe, expect, it, vi } from "vitest";
 import {
   listQueuedCommands,
@@ -17,6 +16,7 @@ import {
   reportQueuedCommandError,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { createUserQuestionPayload } from "../helpers/pending-interactions.js";
 import { readJson } from "../helpers/json.js";
@@ -916,7 +916,7 @@ describe("thread runtime stop", () => {
         headers: internalAuthHeaders(harness),
         body: JSON.stringify({
           sessionId: session.id,
-          eventGroups: groupHostDaemonEvents([
+          ...testDaemonEventBatch([
             {
               threadId: thread.id,
               event: {
@@ -975,7 +975,7 @@ describe("thread runtime stop", () => {
           headers: internalAuthHeaders(harness),
           body: JSON.stringify({
             sessionId: session.id,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               {
                 threadId: thread.id,
                 event: {

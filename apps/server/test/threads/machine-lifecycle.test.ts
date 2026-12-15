@@ -15,7 +15,6 @@ import {
   turnScope,
   type ThreadEvent,
 } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { validatePluginMachineProviderDeclaration } from "@get-bb/plugin-sdk/internal/host-policy";
 import { createDeferredPromise } from "@bb/test-helpers";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +28,7 @@ import {
   internalAuthHeaders,
   reportQueuedCommandSuccess,
   waitForQueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import { defaultEnvironmentProviderRecords } from "../helpers/environment-provider.js";
 import { textInput } from "../helpers/prompt-input.js";
@@ -243,7 +243,7 @@ describe("composed machine thread lifecycle", () => {
               headers: internalAuthHeaders(harness, { hostId }),
               body: JSON.stringify({
                 sessionId: session.id,
-                eventGroups: groupHostDaemonEvents(
+                ...testDaemonEventBatch(
                   events.map((event) =>
                     createTestDaemonEventEnvelope({ event }),
                   ),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { skillFrontmatterBlock } from "@bb/skill-index/metadata";
 import { hostDaemonSessions } from "@bb/db";
 import {
+  groupHostDaemonEvents,
   hostDaemonCommandSchema,
   hostDaemonOnlineRpcResponseMessageSchema,
   hostDaemonRpcCommandSchema,
@@ -14,6 +16,7 @@ import {
 import { type ThreadEvent } from "@bb/domain";
 import type {
   HostDaemonCommand,
+  HostDaemonEventBatchRequest,
   HostDaemonEventEnvelope,
   HostDaemonOnlineRpcResult,
   HostDaemonOnlineRpcRequestMessage,
@@ -301,6 +304,17 @@ export function createTestDaemonEventEnvelope(
   return {
     threadId: args.threadId ?? args.event.threadId,
     event: args.event,
+  };
+}
+
+export function testDaemonEventBatch(
+  envelopes: readonly HostDaemonEventEnvelope[],
+): Pick<HostDaemonEventBatchRequest, "eventGroups" | "senderId"> {
+  return {
+    senderId: `test-sender-${randomUUID()}`,
+    eventGroups: groupHostDaemonEvents(
+      envelopes.map((envelope, index) => ({ ...envelope, seq: index + 1 })),
+    ),
   };
 }
 

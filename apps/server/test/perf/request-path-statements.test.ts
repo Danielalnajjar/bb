@@ -10,11 +10,9 @@ import {
   listPendingQueuedCommandsForHost,
   reportQueuedCommandSuccess,
   type QueuedCommand,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { turnScope, type ThreadEvent } from "@bb/domain";
 import { runPeriodicSweeps } from "../../src/services/system/periodic-sweeps.js";
 import { internalAuthHeaders } from "../helpers/commands.js";
@@ -195,7 +193,7 @@ async function postDaemonEvents(
       headers: internalAuthHeaders(server.harness),
       body: JSON.stringify({
         sessionId: server.sessionId,
-        eventGroups: groupHostDaemonEvents(events),
+        ...testDaemonEventBatch(events),
       }),
     }),
   );

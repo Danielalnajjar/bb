@@ -298,6 +298,7 @@ export function dropUsersSchema(db: DbConnection): void {
   db.$client
     .prepare("DELETE FROM __drizzle_migrations WHERE created_at >= ?")
     .run(USERS_MIGRATION_WHEN);
+  db.$client.exec("DROP TABLE IF EXISTS daemon_event_cursors");
   restoreThreadsBeforeUsers(db);
   rebuildWithoutUserColumn(db, "access_credentials", "user_id");
   rebuildWithoutUserColumn(db, "queued_thread_messages", "sender_user_id");

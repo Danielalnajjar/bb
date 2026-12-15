@@ -1,10 +1,7 @@
 import { eq } from "drizzle-orm";
 import { events } from "@bb/db";
 import { threadScope, turnScope, type ExtensionKind } from "@bb/domain";
-import {
-  groupHostDaemonEvents,
-  type HostDaemonEventEnvelope,
-} from "@bb/host-daemon-contract";
+import { type HostDaemonEventEnvelope } from "@bb/host-daemon-contract";
 import { threadTimelineResponseSchema } from "@bb/server-contract";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -15,7 +12,10 @@ import {
 import { buildPluginProviderRegistration } from "../../src/services/providers/plugin-provider-registration.js";
 import { resolvePendingThreadSessionOptions } from "../../src/services/threads/thread-session-options.js";
 import { validatePluginProviderDeclaration } from "@get-bb/plugin-sdk/internal/host-policy";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import { readJson } from "../helpers/json.js";
 import { minimalProviderRegistration } from "../helpers/provider-registry.js";
 import {
@@ -115,7 +115,7 @@ async function post(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId,
-      eventGroups: groupHostDaemonEvents(batch),
+      ...testDaemonEventBatch(batch),
     }),
   });
 }

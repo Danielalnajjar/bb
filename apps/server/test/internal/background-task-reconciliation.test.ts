@@ -8,7 +8,6 @@ import { eq } from "drizzle-orm";
 import { HOST_RECONNECT_GRACE_MS } from "../../src/constants.js";
 import {
   HOST_DAEMON_PROTOCOL_VERSION,
-  groupHostDaemonEvents,
   hostDaemonOnlineRpcResponseMessageSchema,
   hostDaemonServerWsMessageSchema,
   type HostDaemonOnlineRpcRequestMessage,
@@ -32,6 +31,7 @@ import {
   internalAuthHeaders,
   listQueuedThreadCommands,
   registerTestHostRpcCapture,
+  testDaemonEventBatch,
 } from "../helpers/commands.js";
 import {
   seedEnvironment,
@@ -1186,7 +1186,7 @@ describe("active thread disconnect reconciliation triggers", () => {
           headers: internalAuthHeaders(harness, { hostId: host.id }),
           body: JSON.stringify({
             sessionId,
-            eventGroups: groupHostDaemonEvents([
+            ...testDaemonEventBatch([
               {
                 threadId: thread.id,
                 event: {

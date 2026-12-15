@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { Buffer } from "node:buffer";
 import {
   appendDaemonEventsInTransaction,
+  claimDaemonEventDeliveriesInTransaction,
   deriveStoredEventItemFields,
   findLastCompletedRootStoredTurn,
   findLatestUnresolvedClientTurnRequestIdAfterSequence,
@@ -782,6 +783,7 @@ interface IngestThreadEventsArgs {
   entries: ThreadEventIntakeEntry[];
   logFields: Record<string, string>;
   receivedAt: number;
+  delivery: { senderId: string; seqs: readonly number[] } | null;
   sourceHostId: string | null;
 }
 
@@ -808,17 +810,33 @@ export async function ingestThreadEvents(
       };
     })
     .map((entry) => preserveTerminalProvisioningStatus(deps, entry));
-  const eventInputs = labelledEntries.map((entry) => {
+  const batchEventInputs = labelledEntries.map((entry) => {
     return toStoredEvent({
       envelope: entry.envelope,
       environmentId: entry.environmentId,
     });
   });
-  const postableEvents = labelledEntries.map((entry) => entry.envelope);
+  let claimedIndexes = labelledEntries.map((_entry, index) => index);
+  const delivery = args.delivery;
   let appendResult: AppendDaemonEventsResult;
   try {
     appendResult = deps.db.transaction(
-      (tx) => appendDaemonEventsInTransaction(tx, eventInputs),
+      (tx) => {
+        if (delivery !== null) {
+          claimedIndexes = claimDaemonEventDeliveriesInTransaction(tx, {
+            deliveries: labelledEntries.map((entry, index) => ({
+              seq: requireAt(delivery.seqs, index),
+              threadId: entry.envelope.threadId,
+            })),
+            now: Date.now(),
+            senderId: delivery.senderId,
+          });
+        }
+        return appendDaemonEventsInTransaction(
+          tx,
+          claimedIndexes.map((index) => requireAt(batchEventInputs, index)),
+        );
+      },
       { behavior: "immediate" },
     );
   } catch (error) {
@@ -835,6 +853,22 @@ export async function ingestThreadEvents(
     }
     throw error;
   }
+  if (claimedIndexes.length < labelledEntries.length) {
+    deps.logger.info(
+      {
+        ...args.logFields,
+        redeliveredEvents: labelledEntries.length - claimedIndexes.length,
+        senderId: delivery?.senderId,
+      },
+      "Skipped resent daemon events that were already stored",
+    );
+  }
+  const eventInputs = claimedIndexes.map((index) =>
+    requireAt(batchEventInputs, index),
+  );
+  const postableEvents = claimedIndexes.map(
+    (index) => requireAt(labelledEntries, index).envelope,
+  );
   for (const index of appendResult.skippedTurnUnstartedInputIndexes) {
     const skipped = eventInputs[index];
     deps.logger.warn(
@@ -878,7 +912,24 @@ export async function ingestThreadEvents(
   }
 
   deferEventFollowUpBatch(deps, followUps);
-  return appendResult;
+  return {
+    ...appendResult,
+    insertedInputIndexes: appendResult.insertedInputIndexes.map((index) =>
+      requireAt(claimedIndexes, index),
+    ),
+    skippedTurnUnstartedInputIndexes:
+      appendResult.skippedTurnUnstartedInputIndexes.map((index) =>
+        requireAt(claimedIndexes, index),
+      ),
+  };
+}
+
+function requireAt<T>(values: readonly T[], index: number): T {
+  const value = values[index];
+  if (value === undefined) {
+    throw new Error(`Missing daemon event batch entry at index ${index}`);
+  }
+  return value;
 }
 
 export function registerInternalEventRoutes(app: Hono, deps: AppDeps): void {
@@ -946,6 +997,10 @@ export function registerInternalEventRoutes(app: Hono, deps: AppDeps): void {
         entries,
         logFields: { sessionId: session.id },
         receivedAt,
+        delivery: {
+          senderId: payload.senderId,
+          seqs: entries.map((entry) => requireAt(events, entry.eventIndex).seq),
+        },
         sourceHostId: session.hostId,
       });
       const response: HostDaemonEventBatchResponse = {

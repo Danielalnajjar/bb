@@ -1,10 +1,12 @@
 import { getThread, listQueuedThreadMessages } from "@bb/db";
 import { turnScope } from "@bb/domain";
-import { groupHostDaemonEvents } from "@bb/host-daemon-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as childNotifications from "../../src/services/threads/child-thread-notifications.js";
 import * as threadCommands from "../../src/services/threads/thread-commands.js";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import {
   seedThread,
   seedThreadFixture,
@@ -61,7 +63,7 @@ async function postChildCompletion(
     headers: internalAuthHeaders(harness),
     body: JSON.stringify({
       sessionId: args.sessionId,
-      eventGroups: groupHostDaemonEvents([
+      ...testDaemonEventBatch([
         {
           threadId: args.threadId,
           event: {
