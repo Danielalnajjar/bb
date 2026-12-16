@@ -5,6 +5,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notExists,
   or,
   placeholder,
 } from "drizzle-orm";
@@ -293,6 +294,31 @@ export function listThreadIdsAwaitingTurnRequestAnswers(
     .all()
     .map((row) => row.threadId);
   return [...new Set([...awaiting, ...held])];
+}
+
+export function listActiveThreadIdsWithoutPendingTurnWork(
+  db: DbQueryConnection,
+): string[] {
+  return db
+    .select({ threadId: threads.id })
+    .from(threads)
+    .leftJoin(threadRunStates, eq(threadRunStates.threadId, threads.id))
+    .where(
+      and(
+        eq(threads.status, "active"),
+        isNull(threads.deletedAt),
+        isNull(threadRunStates.heldTurnId),
+        isNull(threadRunStates.stopRequestedAt),
+        notExists(
+          db
+            .select({ threadId: threadTurnRequests.threadId })
+            .from(threadTurnRequests)
+            .where(eq(threadTurnRequests.threadId, threads.id)),
+        ),
+      ),
+    )
+    .all()
+    .map((row) => row.threadId);
 }
 
 export function listThreadIdsWithOwedStopForHost(

@@ -5,13 +5,17 @@ import {
   claimDaemonEventDeliveriesInTransaction,
   deriveStoredEventItemFields,
   findLastCompletedRootStoredTurn,
+  findLastRootStoredTurnStarted,
   findLatestUnresolvedClientTurnRequestIdAfterSequence,
+  getActiveStoredTurnId,
   getLatestStoredThreadProvisioningStatus,
   getThread,
   getLatestThreadSequence,
   hasRootStoredTurnStarted,
   isTurnAimedAtByEarlierStop,
+  listActiveThreadIdsWithoutPendingTurnWork,
   listStoredTurnCompletedKeys,
+  listStoredTurnCompletedRowsByTurnIds,
   listThreadEnvironmentAssignmentsOnHost,
   MissingStoredTurnStartedError,
 } from "@bb/db";
@@ -71,6 +75,7 @@ import {
   requireAuthenticatedDaemonSession,
 } from "./session-state.js";
 import { getAuthenticatedDaemon } from "./auth.js";
+import { parseStoredEvent } from "../services/threads/thread-data.js";
 import { validateExtensionPayloads } from "./extension-payloads.js";
 import { validatePresentationIcons } from "./presentation-icons.js";
 import {
@@ -499,6 +504,49 @@ async function finishLifecycleFromEvents(
   await finishThreadLifecycle(deps, outcome, {
     skip: EVENT_DEFERRED_LIFECYCLE_EFFECTS,
   });
+}
+
+export async function completeTurnsLeftRunningAfterRestart(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+): Promise<number> {
+  const completions: HostDaemonEventEnvelope[] = [];
+  for (const threadId of listActiveThreadIdsWithoutPendingTurnWork(deps.db)) {
+    const completion = findStoredCompletionOfLatestRootTurn(deps, threadId);
+    if (completion !== null) {
+      completions.push({ threadId, event: completion });
+    }
+  }
+  if (completions.length === 0) {
+    return 0;
+  }
+  deferEventFollowUpBatch(
+    deps,
+    await applyEventEffects(deps, completions, null),
+  );
+  return completions.length;
+}
+
+function findStoredCompletionOfLatestRootTurn(
+  deps: Pick<AppDeps, "db">,
+  threadId: string,
+): HostDaemonEventEnvelope["event"] | null {
+  if (getActiveStoredTurnId(deps.db, threadId) !== null) {
+    return null;
+  }
+  const started = findLastRootStoredTurnStarted(deps.db, { threadId });
+  const completed = findLastCompletedRootStoredTurn(deps.db, { threadId });
+  if (
+    started === null ||
+    completed === null ||
+    completed.startedSequence !== started.sequence
+  ) {
+    return null;
+  }
+  const row = listStoredTurnCompletedRowsByTurnIds(deps.db, {
+    threadId,
+    turnIds: [completed.turnId],
+  }).find((candidate) => candidate.sequence === completed.completedSequence);
+  return row === undefined ? null : parseStoredEvent(row);
 }
 
 function findUnstartedTurnRequestId(

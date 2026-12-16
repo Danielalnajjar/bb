@@ -4,6 +4,7 @@ import {
   type ThreadPruningSweepLimits,
 } from "./thread-pruning-sweep.js";
 import { discardInterruptedForkHistoryCopies } from "../threads/thread-create.js";
+import { completeTurnsLeftRunningAfterRestart } from "../../internal/events.js";
 import {
   PROJECT_ATTACHMENT_BACKFILL_LIMITS,
   projectAttachmentBackfillSweep,
@@ -910,6 +911,19 @@ export async function runStartupRecoverySweep(
       );
     }
   });
+  await runStartupRecoveryStep(
+    deps,
+    "turns-completed-before-restart",
+    async () => {
+      const completed = await completeTurnsLeftRunningAfterRestart(deps);
+      if (completed > 0) {
+        deps.logger.info(
+          { completed },
+          "Completed turns whose stored turn/completed the previous server process never applied",
+        );
+      }
+    },
+  );
   await runStartupRecoveryStep(deps, "interrupted-fork-history-copies", () => {
     const discarded = discardInterruptedForkHistoryCopies(deps);
     if (discarded > 0) {
