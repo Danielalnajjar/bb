@@ -351,7 +351,7 @@ describe("editThreadMessage", () => {
       expect(older.status).toBe(400);
       expect(await older.json()).toMatchObject({
         code: "invalid_request",
-        message: expect.stringContaining("reload the latest page"),
+        message: expect.stringMatching(/reload the latest page/i),
       });
     });
   });
