@@ -443,7 +443,11 @@ function removeOutputTruncation(
 }
 
 function isRetainedOutputCandidateRow(row: HydratableStoredEventRow): boolean {
-  return row.type === "item/completed" || row.type === "provider/unhandled";
+  return (
+    row.type === "item/completed" ||
+    row.type === "item/started" ||
+    row.type === "provider/unhandled"
+  );
 }
 
 export function hydrateRetainedEventOutputRows<
