@@ -546,7 +546,15 @@ function findStoredCompletionOfLatestRootTurn(
     threadId,
     turnIds: [completed.turnId],
   }).find((candidate) => candidate.sequence === completed.completedSequence);
-  return row === undefined ? null : parseStoredEvent(row);
+  const thread = getThread(deps.db, threadId);
+  if (
+    row === undefined ||
+    thread === null ||
+    thread.statusChangedAt >= row.createdAt
+  ) {
+    return null;
+  }
+  return parseStoredEvent(row);
 }
 
 function findUnstartedTurnRequestId(

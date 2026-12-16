@@ -1,5 +1,6 @@
 import {
   claimDaemonEventDeliveriesInTransaction,
+  threads,
   listQueuedThreadMessages,
   getLatestThreadSequence,
   getThread,
@@ -10,6 +11,7 @@ import {
   type HostDaemonEventEnvelope,
 } from "@bb/host-daemon-contract";
 import { listEvents } from "@bb/db/testing";
+import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { runStartupRecoverySweep } from "../../src/services/system/periodic-sweeps.js";
 import { internalAuthHeaders } from "../helpers/commands.js";
@@ -113,6 +115,18 @@ function commitWithoutEffects(
   });
 }
 
+function setStatusChangedAt(
+  harness: TestAppHarness,
+  threadId: string,
+  statusChangedAt: number,
+): void {
+  harness.db
+    .update(threads)
+    .set({ statusChangedAt })
+    .where(eq(threads.id, threadId))
+    .run();
+}
+
 function parentNotices(harness: TestAppHarness, parentId: string): number {
   const delivered = listEvents(harness.db, { threadId: parentId })
     .filter((row) => row.type === "client/turn/requested")
@@ -126,6 +140,7 @@ describe("a turn/completed committed before a server crash", () => {
     await withTestHarness(async (harness) => {
       const { parent, child, environment, session } =
         seedParentAndRunningChild(harness);
+      setStatusChangedAt(harness, child.id, Date.now() - 60_000);
       const envelopes = finalTurnEvents(child.id);
       commitWithoutEffects(harness, {
         environmentId: environment.id,
@@ -169,6 +184,22 @@ describe("a turn/completed committed before a server crash", () => {
       const { child } = seedParentAndRunningChild(harness);
       await runStartupRecoverySweep(harness.deps);
       expect(getThread(harness.db, child.id)?.status).toBe("active");
+    });
+  });
+
+  it("leaves a thread that went active again after the stored completion running", async () => {
+    await withTestHarness(async (harness) => {
+      const { parent, child, environment } = seedParentAndRunningChild(harness);
+      commitWithoutEffects(harness, {
+        environmentId: environment.id,
+        envelopes: finalTurnEvents(child.id),
+      });
+      setStatusChangedAt(harness, child.id, Date.now() + 60_000);
+
+      await runStartupRecoverySweep(harness.deps);
+
+      expect(getThread(harness.db, child.id)?.status).toBe("active");
+      expect(parentNotices(harness, parent.id)).toBe(0);
     });
   });
 });
