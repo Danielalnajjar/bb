@@ -1368,6 +1368,28 @@ describe.concurrent("worktree host entry", () => {
       expect(existsSync(owned.path)).toBe(false);
     });
 
+    it.skipIf(process.getuid?.() === 0)(
+      "keeps a worktree with an untracked folder Git cannot read",
+      async ({ onTestFinished }) => {
+        const owned = await createRemovable(onTestFinished, "bb/unreadable");
+        const secret = join(owned.path, "secret");
+        await mkdir(secret);
+        await writeFile(join(secret, "notes.md"), "unsaved\n");
+        await chmod(secret, 0o000);
+        try {
+          expect(await owned.remove()).toEqual({
+            status: "failed",
+            message: expect.stringContaining("could not open directory"),
+          });
+        } finally {
+          await chmod(secret, 0o755);
+        }
+        expect(await readFile(join(secret, "notes.md"), "utf8")).toBe(
+          "unsaved\n",
+        );
+      },
+    );
+
     it("removes a worktree whose only extra files are gitignored", async ({
       onTestFinished,
     }) => {

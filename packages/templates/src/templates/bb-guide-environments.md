@@ -206,7 +206,11 @@ Making your repo work with bb:
   resets the retry budget, and retries removal; it exits non-zero
   (`environment_teardown_failed`) when that removal fails again. It also handles interrupted
   setup without a recorded hook operation. A teardown hook that never started
-  still runs. A daemon reboot alone never proves a detached hook has stopped.
+  still runs. Automatic removal keeps a managed worktree that has uncommitted
+  or untracked files, or that Git cannot inspect, and reports which paths
+  blocked it; gitignored files are not protected. `--recover` removes it
+  anyway and permanently deletes those files, so commit, push or copy them
+  first. A daemon reboot alone never proves a detached hook has stopped.
 
   Recovery requires a Linux or macOS host. It refuses while a setup/hook is
   still active, while any process owned by the daemon UID has its cwd or a
