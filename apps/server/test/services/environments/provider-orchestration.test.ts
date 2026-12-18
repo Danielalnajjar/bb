@@ -2050,6 +2050,7 @@ it.each([false, true])(
     await withTestHarness(async (harness) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const attempts: number[] = [];
+      const discards: boolean[] = [];
       const fixture = setup(harness, {
         create: async () => ({
           status: "created",
@@ -2057,8 +2058,9 @@ it.each([false, true])(
           ownsPath: false,
           resource: { allocation: "retained" },
         }),
-        remove: async ({ attempt, resource }) => {
+        remove: async ({ attempt, resource, discardUnsavedWork }) => {
           attempts.push(attempt);
+          discards.push(discardUnsavedWork === true);
           expect(resource).toEqual({ allocation: "retained" });
           return attempts.length <= 5
             ? { status: "failed", message: "temporarily unavailable" }
@@ -2102,6 +2104,9 @@ it.each([false, true])(
       );
       expect(response.status).toBe(200);
       expect(attempts).toEqual([1, 2, 3, 4, 5, 1]);
+      // Only the operator's explicit recover lets the provider discard
+      // unsaved work; automatic retries never do.
+      expect(discards).toEqual([false, false, false, false, false, true]);
       expect(harness.db.select().from(environmentHookOperations).all()).toEqual(
         [],
       );

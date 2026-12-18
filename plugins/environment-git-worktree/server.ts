@@ -483,6 +483,8 @@ export default async function worktreePlugin(bb: BbPluginApi): Promise<void> {
           path,
           ownedBranch,
           folderBranches,
+          // A failed create or restore cleans up the worktree it just made.
+          discardUnsavedWork: true,
         },
         { hostId: context.host.id, timeoutMs: REMOVE_TIMEOUT_MS },
       )
@@ -777,6 +779,9 @@ export default async function worktreePlugin(bb: BbPluginApi): Promise<void> {
             path: context.path,
             ownedBranch: resource?.ownedBranch ?? null,
             folderBranches: resource?.folderBranches ?? [],
+            ...(context.discardUnsavedWork === true
+              ? { discardUnsavedWork: true as const }
+              : {}),
           },
           {
             hostId: context.hostId,

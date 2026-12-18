@@ -1180,6 +1180,7 @@ async function runRemove(
   attempt: number,
   resumeOnly: boolean,
   signal: AbortSignal,
+  discardUnsavedWork: boolean,
 ): Promise<void> {
   const row = getEnvironment(deps.db, environmentId);
   if (
@@ -1249,6 +1250,7 @@ async function runRemove(
             attempt,
             report: removalReporter(deps, environmentId),
             signal,
+            ...(discardUnsavedWork ? { discardUnsavedWork: true } : {}),
           }),
       );
       if (!invocation.ok) throw new Error(invocation.error);
@@ -1333,6 +1335,7 @@ async function sweepProviderEnvironmentInSlot(
   deps: Deps,
   environmentId: string,
   signal: AbortSignal,
+  options: { discardUnsavedWork: boolean } = { discardUnsavedWork: false },
 ): Promise<void> {
   let row = getEnvironment(deps.db, environmentId);
   if (
@@ -1480,6 +1483,7 @@ async function sweepProviderEnvironmentInSlot(
       attempt,
       row.teardownAttempt > 0,
       signal,
+      options.discardUnsavedWork,
     );
   } catch (error) {
     writeEnvironmentTeardownFailure(deps, environmentId, errorMessage(error));
@@ -1652,7 +1656,11 @@ export async function recoverEnvironmentCleanup(
             teardownMessage: null,
           });
         });
-        await sweepProviderEnvironmentInSlot(deps, environmentId, signal);
+        // The operator's explicit recover is the one path that discards a
+        // worktree automatic retirement kept for its unsaved work.
+        await sweepProviderEnvironmentInSlot(deps, environmentId, signal, {
+          discardUnsavedWork: true,
+        });
       });
     },
   }).done;
