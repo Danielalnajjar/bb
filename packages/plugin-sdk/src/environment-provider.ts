@@ -180,6 +180,12 @@ export interface PluginEnvironmentProviderRemoveContext {
   attempt: number;
   report: PluginEnvironmentProviderProgress;
   signal: AbortSignal;
+  /**
+   * True only when an operator ran `bb environment cleanup --recover`: the
+   * provider may discard unsaved work it would otherwise keep. Automatic
+   * retirement leaves it unset.
+   */
+  discardUnsavedWork?: boolean;
 }
 
 export type PluginEnvironmentProviderRemoveResult =

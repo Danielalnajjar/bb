@@ -246,6 +246,10 @@ export const worktreeHostContract = defineRpcContract({
         path: z.string().min(1).nullable(),
         ownedBranch: ownedBranchSchema.nullable(),
         folderBranches: z.array(ownedBranchSchema),
+        // Absent means refuse: a worktree with unsaved work is kept. Callers
+        // send true only to discard (create-failure cleanup, explicit
+        // recover), so older hosts still accept every ordinary removal.
+        discardUnsavedWork: z.literal(true).optional(),
       })
       .strict(),
     output: z.discriminatedUnion("status", [

@@ -29,6 +29,7 @@ import {
   listAdoptableWorktrees,
   nameWorktreeBranch,
   readNamedWorktreeBranch,
+  assertNoUnsavedWork,
   removeWorktree,
   resolveAdoptableWorktree,
 } from "./host/worktree.js";
@@ -275,6 +276,13 @@ export function createWorktreeHostEntry() {
             pathKey: input.pathKey,
             path: input.path,
           });
+          const unsavedWork = input.discardUnsavedWork ? "discard" : "refuse";
+          // Check every worktree before touching any of them, so a refusal
+          // leaves the whole environment (folders, completion files and
+          // processes) as it was.
+          if (unsavedWork === "refuse")
+            for (const path of paths)
+              await assertNoUnsavedWork(path, context.signal);
           for (const path of paths) {
             const named = await readNamedWorktreeBranch(
               completionPathForWorktree(path),
@@ -284,6 +292,7 @@ export function createWorktreeHostEntry() {
             await rm(completionPathForWorktree(path), { force: true });
             await removeWorktree({
               path,
+              unsavedWork,
               onProgress,
               signal: context.signal,
             });

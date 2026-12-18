@@ -64,8 +64,75 @@ const DETACHED_COMPLETION = "HEAD";
 
 interface RemoveWorktreeArgs {
   path: string;
+  /**
+   * "refuse" keeps a worktree that holds uncommitted tracked changes or
+   * untracked (non-ignored) files, or that Git cannot inspect. "discard"
+   * removes it regardless: only for worktrees BB itself just created and an
+   * operator's explicit `bb environment cleanup --recover`.
+   */
+  unsavedWork: "refuse" | "discard";
   onProgress?: ProgressCallback | undefined;
   signal?: AbortSignal | undefined;
+}
+
+const UNSAVED_WORK_STATUS_TIMEOUT_MS = 15_000;
+const UNSAVED_WORK_EXAMPLE_COUNT = 3;
+const UNSAVED_WORK_EXAMPLE_MAX_CHARS = 120;
+
+/**
+ * Throws unless the worktree at `workspacePath` has no uncommitted tracked
+ * changes and no untracked files. Gitignored files are not counted, so
+ * dependency and build trees never block removal. A failed or timed-out
+ * inspection throws too: removal never proceeds on an unknown state.
+ */
+export async function assertNoUnsavedWork(
+  workspacePath: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    await fs.access(workspacePath);
+  } catch {
+    return;
+  }
+  let status: Awaited<ReturnType<typeof runGit>>;
+  try {
+    status = await runGit(
+      [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+      ],
+      {
+        cwd: workspacePath,
+        timeoutMs: UNSAVED_WORK_STATUS_TIMEOUT_MS,
+        allowFailure: true,
+        ...signalOptions(signal),
+      },
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not check it for unsaved work (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+  if (status.exitCode !== 0) {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not check it for unsaved work (git status exited ${status.exitCode}: ${status.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
+    );
+  }
+  const entries = status.stdout.split("\n").filter((line) => line.length > 3);
+  if (entries.length === 0) return;
+  const examples = entries
+    .slice(0, UNSAVED_WORK_EXAMPLE_COUNT)
+    .map((line) => line.slice(3, 3 + UNSAVED_WORK_EXAMPLE_MAX_CHARS))
+    .join(", ");
+  throw new WorkspaceError(
+    "worktree_unsaved_work",
+    `Kept ${workspacePath}: it has ${entries.length} uncommitted or untracked ${entries.length === 1 ? "path" : "paths"} (${examples}). Commit, push or copy them before the folder is removed.`,
+  );
 }
 
 const REMOTE_BASE_FETCH_TIMEOUT_MS = 60_000;
@@ -192,6 +259,7 @@ async function removeAbandonedAttemptWorktree(args: {
   });
   await removeWorktree({
     path: holder,
+    unsavedWork: "refuse",
     ...(args.signal !== undefined ? { signal: args.signal } : {}),
   });
   emitStep({
@@ -560,6 +628,7 @@ async function removeCreateTarget(args: CreateWorktreeArgs): Promise<void> {
   await fs.rm(args.completionPath, { force: true });
   await removeWorktree({
     path: args.targetPath,
+    unsavedWork: "discard",
     ...(args.signal !== undefined ? { signal: args.signal } : {}),
   });
 }
@@ -876,6 +945,13 @@ export async function removeWorktree(args: RemoveWorktreeArgs): Promise<void> {
     allowFailure: true,
   });
 
+  if (commonDirResult.exitCode !== 0 && args.unsavedWork === "refuse") {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not find its Git repository, so it cannot be checked for unsaved work.`,
+    );
+  }
+
   if (commonDirResult.exitCode === 0) {
     const commonDir = path.resolve(
       workspacePath,
@@ -886,6 +962,8 @@ export async function removeWorktree(args: RemoveWorktreeArgs): Promise<void> {
       () =>
         withWorktreeMetadataLock(commonDir, async () => {
           await assertNoWorktreeLocalState(workspacePath, args.signal);
+          if (args.unsavedWork === "refuse")
+            await assertNoUnsavedWork(workspacePath, args.signal);
           return runGit(
             [
               "--git-dir",

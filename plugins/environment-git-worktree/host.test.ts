@@ -349,6 +349,11 @@ describe.concurrent("worktree host entry", () => {
         }),
       );
       if (created.status !== "created") throw new Error(created.message);
+      await writeFile(
+        join(sourcePath, ".git", "info", "exclude"),
+        ".module-cache/\n",
+        { flag: "a" },
+      );
       const module = join(created.path, ".module-cache", "pkg", "mod", "x@v1");
       await mkdir(module, { recursive: true });
       await writeFile(join(module, "go.mod"), "module x\n");
@@ -1290,6 +1295,106 @@ describe.concurrent("worktree host entry", () => {
       await harness.experimental_dispose();
     },
   );
+  describe("unsaved work", () => {
+    async function createRemovable(
+      onTestFinished: TestContext["onTestFinished"],
+      branchName: string,
+    ) {
+      const { sourcePath, dataDir } =
+        await createSourceRepository(onTestFinished);
+      const harness = createHarness(dataDir);
+      onTestFinished(() => harness.experimental_dispose());
+      const pathKey = branchName.replaceAll("/", "-");
+      const created = await harness.experimental_call(
+        "create",
+        createInput({ operationId: "create", sourcePath, pathKey, branchName }),
+      );
+      if (created.status !== "created") throw new Error(created.message);
+      const remove = (discardUnsavedWork?: true) =>
+        harness.experimental_call("remove", {
+          operationId: `remove-${discardUnsavedWork ? "discard" : "refuse"}`,
+          pathKey,
+          path: created.path,
+          ownedBranch: {
+            name: branchName,
+            repositoryPath: sourcePath,
+            baseBranch: created.baseBranch,
+          },
+          folderBranches: [],
+          ...(discardUnsavedWork ? { discardUnsavedWork } : {}),
+        });
+      return { sourcePath, path: created.path, remove };
+    }
+
+    it("keeps a worktree, its untracked file and its branch", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/untracked");
+      await writeFile(join(owned.path, "notes.md"), "unsaved\n");
+      const result = await owned.remove();
+      expect(result).toEqual({
+        status: "failed",
+        message: expect.stringContaining("notes.md"),
+      });
+      expect(await readFile(join(owned.path, "notes.md"), "utf8")).toBe(
+        "unsaved\n",
+      );
+      expect(await branchExists(owned.sourcePath, "bb/untracked")).toBe(true);
+    });
+
+    it("keeps a worktree with an uncommitted change to a tracked file", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/modified");
+      await writeFile(join(owned.path, "README.md"), "edited\n");
+      expect((await owned.remove()).status).toBe("failed");
+      expect(await readFile(join(owned.path, "README.md"), "utf8")).toBe(
+        "edited\n",
+      );
+    });
+
+    it("keeps a worktree Git cannot inspect, and discard still removes it", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/corrupt");
+      await writeFile(join(owned.path, "notes.md"), "unsaved\n");
+      await writeFile(join(owned.path, ".git"), "gitdir: /nonexistent/w2950\n");
+      expect(await owned.remove()).toEqual({
+        status: "failed",
+        message: expect.stringContaining("Kept"),
+      });
+      expect(existsSync(join(owned.path, "notes.md"))).toBe(true);
+      expect(await owned.remove(true)).toEqual({ status: "removed" });
+      expect(existsSync(owned.path)).toBe(false);
+    });
+
+    it("removes a worktree whose only extra files are gitignored", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/ignored");
+      await writeFile(
+        join(owned.sourcePath, ".git", "info", "exclude"),
+        ".context/\n",
+        { flag: "a" },
+      );
+      await mkdir(join(owned.path, ".context"));
+      await writeFile(join(owned.path, ".context", "note.md"), "ignored\n");
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      expect(existsSync(owned.path)).toBe(false);
+      expect(await branchExists(owned.sourcePath, "bb/ignored")).toBe(false);
+    });
+
+    it("discards unsaved work only when asked to", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/discard");
+      await writeFile(join(owned.path, "notes.md"), "unsaved\n");
+      expect((await owned.remove()).status).toBe("failed");
+      expect(await owned.remove(true)).toEqual({ status: "removed" });
+      expect(existsSync(owned.path)).toBe(false);
+    });
+  });
+
   describe("owned branch cleanup", () => {
     async function createOwned(
       sourcePath: string,
@@ -1716,6 +1821,44 @@ describe.concurrent("folder worktrees", () => {
         await git(repository, "worktree", "list", "--porcelain"),
       ).not.toContain(environmentRoot);
     }
+  });
+
+  it("keeps every worktree of an environment when one folder holds unsaved work", async ({
+    onTestFinished,
+  }) => {
+    const project = await createProject(onTestFinished);
+    const api = await project.folder("api");
+    const created = await project.harness.experimental_call("createFolders", {
+      operationId: "folders",
+      sourcePath: project.sourcePath,
+      path: project.main.path,
+      folders: [api],
+      branchName: null,
+      branchMode: "reset",
+    });
+    if (created.status !== "created") throw new Error(created.message);
+    const folder = created.folders[0]!;
+    await writeFile(join(folder.path, "notes.md"), "unsaved\n");
+    const completion = `${project.main.path}.completed`;
+    const completionBefore = existsSync(completion);
+
+    expect(
+      (
+        await project.harness.experimental_call("remove", {
+          operationId: "remove",
+          pathKey: "thr_folders",
+          path: project.main.path,
+          ownedBranch: null,
+          folderBranches: [],
+        })
+      ).status,
+    ).toBe("failed");
+    expect(existsSync(project.main.path)).toBe(true);
+    expect(existsSync(completion)).toBe(completionBefore);
+    expect(existsSync(join(folder.path, "notes.md"))).toBe(true);
+    expect(await git(project.sourcePath, "worktree", "list")).toContain(
+      project.main.path,
+    );
   });
 
   it("refuses a folder that is not a repository's top folder or repeats a repository", async ({
