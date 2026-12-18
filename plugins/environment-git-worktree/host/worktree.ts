@@ -91,8 +91,12 @@ export async function assertNoUnsavedWork(
 ): Promise<void> {
   try {
     await fs.access(workspacePath);
-  } catch {
-    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not check it for unsaved work (${error instanceof Error ? error.message : String(error)}).`,
+    );
   }
   let status: Awaited<ReturnType<typeof runGit>>;
   try {
@@ -121,6 +125,14 @@ export async function assertNoUnsavedWork(
     throw new WorkspaceError(
       "worktree_inspection_failed",
       `Kept ${workspacePath}: could not check it for unsaved work (git status exited ${status.exitCode}: ${status.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
+    );
+  }
+  // Git exits 0 but lists nothing it could not read (an unreadable untracked
+  // folder only prints a warning), so any warning makes the result unknown.
+  if (status.stderr.trim() !== "") {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not check it for unsaved work (${status.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
     );
   }
   const entries = status.stdout.split("\n").filter((line) => line.length > 3);
