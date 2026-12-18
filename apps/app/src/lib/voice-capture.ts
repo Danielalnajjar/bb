@@ -50,11 +50,11 @@ export function startMediaRecorderCapture({
   return {
     levels,
     async stop() {
-      recorder.stop();
+      if (recorder.state !== "inactive") recorder.stop();
       return stopped;
     },
     async discard() {
-      recorder.stop();
+      if (recorder.state !== "inactive") recorder.stop();
       await stopped;
     },
   };

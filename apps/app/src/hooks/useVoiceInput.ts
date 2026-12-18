@@ -578,6 +578,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
 
     startingRef.current = true;
     const request = ++deviceRequestRef.current;
+    let recording: { end(save: boolean): void } | null = null;
     const finishRecording = async (audioFile: File | null) => {
       acceptedRecordingPendingRef.current = false;
       releaseRecordingWakeLock();
@@ -669,7 +670,17 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
         levels: recordingStream?.levels ?? null,
         fallbackMimeType: preferredMimeType ?? "audio/webm",
         timesliceMs: CHUNK_TIMESLICE_MS,
-        onError: () => showError("Voice recording failed"),
+        onError: () => {
+          if (!recording || activeRecordingRef.current !== recording) return;
+          appToast.error("Voice input failed", {
+            description: "Voice recording failed",
+          });
+          deliveryRef.current = "insert";
+          setDelivery("insert");
+          keepRecordingRef.current = true;
+          acceptedRecordingPendingRef.current = true;
+          recording.end(true);
+        },
       });
     };
 
@@ -694,7 +705,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
       shouldHoldWakeLockRef.current = true;
       requestRecordingWakeLock();
       setLevels(capture.levels);
-      activeRecordingRef.current = {
+      recording = {
         end(save) {
           activeRecordingRef.current = null;
           const audioFile = save
@@ -703,6 +714,7 @@ export function useVoiceInput(options: UseVoiceInputOptions) {
           void audioFile.then(finishRecording, handleRecordingError);
         },
       };
+      activeRecordingRef.current = recording;
       setState("recording");
     };
     const handleRecordingError = (error: unknown) => {
