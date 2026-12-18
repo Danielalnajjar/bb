@@ -38,6 +38,7 @@ class Recorder {
   onstart = () => {};
   ondataavailable = (_event: { data: Blob }) => {};
   onstop = async () => {};
+  onerror = () => {};
   start() {
     this.state = "recording";
     this.onstart();
@@ -65,6 +66,11 @@ class DeferredRecorder extends Recorder {
   finish() {
     this.ondataavailable({ data: new Blob(["recorded audio"]) });
     return this.onstop();
+  }
+
+  fail() {
+    this.state = "inactive";
+    this.onerror();
   }
 }
 
@@ -501,6 +507,73 @@ it("discards a stopped recording cancelled before the recorder's stop event", as
   await act(async () => DeferredRecorder.current.finish());
   expect(onTranscribe).not.toHaveBeenCalled();
   expect(onTranscript).not.toHaveBeenCalled();
+});
+
+it("sends audio captured before a recorder error once, with insert", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const onTranscribe = vi.fn().mockResolvedValue("Kept words");
+  const onTranscript = vi.fn();
+  const { result } = renderHook(() =>
+    useVoiceInput({ recordingKey: null, onTranscribe, onTranscript }),
+  );
+  await act(() => result.current.start());
+  vi.advanceTimersByTime(1500);
+  act(() => {
+    DeferredRecorder.current.ondataavailable({
+      data: new Blob(["audio before error"]),
+    });
+    DeferredRecorder.current.fail();
+  });
+  await act(async () => DeferredRecorder.current.finish());
+  act(() => {
+    result.current.stop("send");
+    result.current.cancel();
+    DeferredRecorder.current.onerror();
+  });
+  expect(onTranscribe).toHaveBeenCalledOnce();
+  expect(await onTranscribe.mock.calls[0]?.[0].file.text()).toBe(
+    "audio before errorrecorded audio",
+  );
+  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Kept words", "insert");
+  expect(appToast.error).toHaveBeenCalledOnce();
+  expect(result.current.state).toBe("idle");
+});
+
+it("blocks a new recording and honors Cancel while an errored recording finalizes", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const onTranscribe = vi.fn();
+  const { result } = renderHook(() =>
+    useVoiceInput({ recordingKey: null, onTranscribe, onTranscript: vi.fn() }),
+  );
+  await act(() => result.current.start());
+  vi.advanceTimersByTime(1500);
+  const errored = DeferredRecorder.current;
+  act(() => errored.fail());
+  expect(result.current.state).toBe("recording");
+  await act(() => result.current.start());
+  expect(DeferredRecorder.current).toBe(errored);
+  act(() => result.current.cancel());
+  await act(async () => errored.finish());
+  expect(onTranscribe).not.toHaveBeenCalled();
+});
+
+it("ignores a late error from a finished recorder during the next recording", async () => {
+  vi.stubGlobal("MediaRecorder", DeferredRecorder);
+  const onTranscribe = vi.fn().mockResolvedValue("First words");
+  const { result } = renderHook(() =>
+    useVoiceInput({ recordingKey: null, onTranscribe, onTranscript: vi.fn() }),
+  );
+  await act(() => result.current.start());
+  vi.advanceTimersByTime(1500);
+  const first = DeferredRecorder.current;
+  act(() => result.current.stop("insert"));
+  await act(async () => first.finish());
+  await act(() => result.current.start());
+  expect(DeferredRecorder.current).not.toBe(first);
+  act(() => first.onerror());
+  expect(result.current.state).toBe("recording");
+  expect(onTranscribe).toHaveBeenCalledOnce();
+  expect(appToast.error).not.toHaveBeenCalled();
 });
 
 it("transcribes an accepted recording when the recorder stops after unmount", async () => {

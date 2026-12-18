@@ -54,14 +54,14 @@ export function startMediaRecorderCapture({
   return {
     levels,
     async stop() {
-      recorder.stop();
+      if (recorder.state !== "inactive") recorder.stop();
       const mimeType = await stopped;
       return chunks.length
         ? createRecordingFile(new Blob(chunks, { type: mimeType }), mimeType)
         : null;
     },
     async discard() {
-      recorder.stop();
+      if (recorder.state !== "inactive") recorder.stop();
       await stopped;
     },
   };
