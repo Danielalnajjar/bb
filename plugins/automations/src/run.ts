@@ -54,6 +54,14 @@ export type ReconcileApi = Pick<BbPluginApi, "realtime" | "log"> & {
     };
   };
 };
+type SettleApi = ReconcileApi &
+  Pick<BbPluginApi, "pluginId"> & {
+    sdk: {
+      threads: {
+        events: Pick<BbPluginApi["sdk"]["threads"]["events"], "list">;
+      };
+    };
+  };
 export type ScriptRunApi = Pick<BbPluginApi, "realtime" | "log"> & {
   sdk: { projects: ProjectsSdk };
   server: Pick<
@@ -384,7 +392,7 @@ function settledRunOutcome(
 }
 
 export async function settleAutomationRunsForThread(
-  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
+  bb: SettleApi,
   db: Db,
   event: PluginThreadSettledEvent,
 ): Promise<void> {
@@ -394,16 +402,15 @@ export async function settleAutomationRunsForThread(
   const outcome = settledRunOutcome(bb.pluginId, event);
   if (outcome === null) return;
   const threadId = event.thread.id;
-  if (
-    (event.outcome === "completed" || event.outcome === "failed") &&
-    (await automationMessageStillWaiting(bb, threadId))
-  ) {
-    return;
-  }
   const runs = listRunningAutomationRunsByThread(db, threadId);
+  const waiting =
+    event.outcome === "completed" || event.outcome === "failed"
+      ? await runsWaitingForTheirTurn(bb, threadId, runs)
+      : new Set<string>();
   const now = Date.now();
   const changedProjects = new Set<string>();
   for (const run of runs) {
+    if (waiting.has(run.id)) continue;
     const closed = closeAutomationRun(db, {
       runId: run.id,
       ...outcome,
@@ -422,10 +429,13 @@ export async function settleAutomationRunsForThread(
   }
 }
 
-async function automationMessageStillWaiting(
-  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
+async function runsWaitingForTheirTurn(
+  bb: SettleApi,
   threadId: string,
-): Promise<boolean> {
+  runs: readonly AutomationRunRow[],
+): Promise<ReadonlySet<string>> {
+  const all = new Set(runs.map((run) => run.id));
+  if (all.size === 0) return all;
   try {
     const thread = sdkThreadSchema.parse(
       await bb.sdk.threads.get({ threadId }),
@@ -435,17 +445,35 @@ async function automationMessageStillWaiting(
       thread.status === "starting" ||
       thread.status === "pending"
     ) {
-      return true;
+      return all;
     }
     const queued = z
       .array(z.object({ originPluginId: z.string().nullish() }).passthrough())
       .parse(await bb.sdk.threads.queue.list({ threadId }));
-    return queued.some((entry) => entry.originPluginId === bb.pluginId);
+    if (queued.some((entry) => entry.originPluginId === bb.pluginId)) {
+      return all;
+    }
+    const [latest] = await bb.sdk.threads.events.list({
+      threadId,
+      types: ["client/turn/requested"],
+      order: "desc",
+      limit: "1",
+    });
+    const requestedAt =
+      latest === undefined
+        ? null
+        : z.object({ createdAt: z.number() }).passthrough().parse(latest)
+            .createdAt;
+    return new Set(
+      runs
+        .filter((run) => requestedAt !== null && requestedAt < run.startedAt)
+        .map((run) => run.id),
+    );
   } catch (error) {
     bb.log.warn(
-      `Could not check thread ${threadId} for a queued automation message; closing its running automation runs: ${errorMessage(error)}`,
+      `Could not check thread ${threadId} for automation runs still waiting for their turn; closing its running automation runs: ${errorMessage(error)}`,
     );
-    return false;
+    return new Set();
   }
 }
 

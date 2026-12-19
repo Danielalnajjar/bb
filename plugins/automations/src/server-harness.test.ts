@@ -2143,6 +2143,7 @@ describe("automations server plugin harness", () => {
     const target = {
       status: "active" as "active" | "idle",
       queued: [] as ReturnType<typeof makeQueueEntry>[],
+      requestedAt: Date.now() - 60_000,
     };
     const thread = () => ({
       ...makeThreadResponse({ id: THREAD_ID, projectId: PROJECT_ID }),
@@ -2152,6 +2153,13 @@ describe("automations server plugin harness", () => {
     });
     harness.sdk.stub("threads.get", async () => thread());
     harness.sdk.stub("threads.queue.list", async () => target.queued);
+    harness.sdk.stub(
+      "threads.events.list",
+      async () =>
+        [
+          { type: "client/turn/requested", createdAt: target.requestedAt },
+        ] as never,
+    );
     const settleCompleted = () =>
       harness.emitThreadEvent("experimental_thread.settled", {
         outcome: "completed",
@@ -2180,8 +2188,14 @@ describe("automations server plugin harness", () => {
       expect.objectContaining({ status: "running", threadId: THREAD_ID }),
     ]);
 
-    target.status = "active";
     target.queued = [];
+    await settleCompleted();
+    expect(await listRuns(harness, automation.id)).toEqual([
+      expect.objectContaining({ status: "running" }),
+    ]);
+
+    target.status = "active";
+    target.requestedAt = Date.now() + 1;
     await settleCompleted();
     expect(await listRuns(harness, automation.id)).toEqual([
       expect.objectContaining({ status: "running" }),
