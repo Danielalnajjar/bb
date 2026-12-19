@@ -351,10 +351,10 @@ describe.concurrent("worktree host entry", () => {
       if (created.status !== "created") throw new Error(created.message);
       await writeFile(
         join(sourcePath, ".git", "info", "exclude"),
-        ".module-cache/\n",
+        ".cache/\n",
         { flag: "a" },
       );
-      const module = join(created.path, ".module-cache", "pkg", "mod", "x@v1");
+      const module = join(created.path, ".cache", "go", "pkg", "mod", "x@v1");
       await mkdir(module, { recursive: true });
       await writeFile(join(module, "go.mod"), "module x\n");
       await chmod(join(module, "go.mod"), 0o444);
@@ -1323,7 +1323,24 @@ describe.concurrent("worktree host entry", () => {
           folderBranches: [],
           ...(discardUnsavedWork ? { discardUnsavedWork } : {}),
         });
-      return { sourcePath, path: created.path, remove };
+      return { sourcePath, dataDir, path: created.path, remove };
+    }
+
+    async function ignore(sourcePath: string, patterns: string) {
+      await writeFile(join(sourcePath, ".git", "info", "exclude"), patterns, {
+        flag: "a",
+      });
+    }
+
+    async function keptFiles(dataDir: string): Promise<string[]> {
+      const root = join(dataDir, "kept-files");
+      if (!existsSync(root)) return [];
+      return (await readdir(root, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map((entry) =>
+          join(entry.parentPath, entry.name).slice(root.length + 1),
+        )
+        .sort();
     }
 
     it("keeps a worktree, its untracked file and its branch", async ({
@@ -1390,20 +1407,103 @@ describe.concurrent("worktree host entry", () => {
       },
     );
 
-    it("removes a worktree whose only extra files are gitignored", async ({
+    it("moves gitignored work out before removing the worktree", async ({
       onTestFinished,
     }) => {
       const owned = await createRemovable(onTestFinished, "bb/ignored");
+      await ignore(owned.sourcePath, ".context/\n*.bundle\n");
+      await mkdir(join(owned.path, ".context", "comparisons"), {
+        recursive: true,
+      });
       await writeFile(
-        join(owned.sourcePath, ".git", "info", "exclude"),
-        ".context/\n",
-        { flag: "a" },
+        join(owned.path, ".context", "comparisons", "a.png"),
+        "pixels\n",
       );
-      await mkdir(join(owned.path, ".context"));
-      await writeFile(join(owned.path, ".context", "note.md"), "ignored\n");
+      await writeFile(join(owned.path, "rebase.bundle"), "bundle\n");
       expect(await owned.remove()).toEqual({ status: "removed" });
       expect(existsSync(owned.path)).toBe(false);
       expect(await branchExists(owned.sourcePath, "bb/ignored")).toBe(false);
+      const kept = await keptFiles(owned.dataDir);
+      expect(kept).toHaveLength(2);
+      const keptRoot = join(owned.dataDir, "kept-files");
+      const comparison = kept.find((file) =>
+        file.endsWith(join(".context", "comparisons", "a.png")),
+      )!;
+      expect(await readFile(join(keptRoot, comparison), "utf8")).toBe(
+        "pixels\n",
+      );
+      const bundle = kept.find((file) => file.endsWith("rebase.bundle"))!;
+      expect(await readFile(join(keptRoot, bundle), "utf8")).toBe("bundle\n");
+      expect(comparison.startsWith(basename(join(owned.path, "..")))).toBe(
+        true,
+      );
+    });
+
+    it("removes a clean worktree without keeping regenerable or copied files", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/clean");
+      await ignore(owned.sourcePath, "node_modules/\n*.lock\n.env.local\n");
+      await mkdir(join(owned.path, "node_modules", "pkg"), { recursive: true });
+      await writeFile(join(owned.path, "node_modules", "pkg", "index.js"), "x");
+      await writeFile(join(owned.path, "install.lock"), "");
+      await writeFile(join(owned.sourcePath, ".env.local"), "TOKEN=fixture\n");
+      await writeFile(join(owned.path, ".env.local"), "TOKEN=fixture\n");
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      expect(existsSync(owned.path)).toBe(false);
+      expect(existsSync(join(owned.dataDir, "kept-files"))).toBe(false);
+    });
+
+    it("keeps an edited copy of a main checkout file", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/edited-copy");
+      await ignore(owned.sourcePath, ".env.local\n");
+      await writeFile(join(owned.sourcePath, ".env.local"), "A=1\n");
+      await writeFile(join(owned.path, ".env.local"), "A=2\n");
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      const kept = await keptFiles(owned.dataDir);
+      expect(kept).toHaveLength(1);
+      expect(
+        await readFile(join(owned.dataDir, "kept-files", kept[0]!), "utf8"),
+      ).toBe("A=2\n");
+    });
+
+    it("keeps the worktree when its gitignored files cannot be moved", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/blocked-keep");
+      await ignore(owned.sourcePath, ".context/\n");
+      await mkdir(join(owned.path, ".context"));
+      await writeFile(join(owned.path, ".context", "note.md"), "evidence\n");
+      await writeFile(join(owned.dataDir, "kept-files"), "not a folder\n");
+      expect(await owned.remove()).toEqual({
+        status: "failed",
+        message: expect.stringContaining(".context"),
+      });
+      expect(
+        await readFile(join(owned.path, ".context", "note.md"), "utf8"),
+      ).toBe("evidence\n");
+      expect(existsSync(`${owned.path}.completed`)).toBe(true);
+      expect(await branchExists(owned.sourcePath, "bb/blocked-keep")).toBe(
+        true,
+      );
+    });
+
+    it("keeps a worktree whose detached HEAD has commits on no branch", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/detached");
+      await git(owned.path, "checkout", "-q", "--detach");
+      const commit = await commitIn(owned.path, "detached.md");
+      await git(owned.path, "branch", "-D", "bb/detached");
+      expect(await owned.remove()).toEqual({
+        status: "failed",
+        message: expect.stringContaining("detached HEAD"),
+      });
+      expect((await git(owned.path, "rev-parse", "HEAD")).trim()).toBe(commit);
+      await git(owned.path, "branch", "saved", commit);
+      expect(await owned.remove()).toEqual({ status: "removed" });
     });
 
     it("discards unsaved work only when asked to", async ({
@@ -1881,6 +1981,47 @@ describe.concurrent("folder worktrees", () => {
     expect(await git(project.sourcePath, "worktree", "list")).toContain(
       project.main.path,
     );
+  });
+
+  it("moves no gitignored file when one folder of the environment is kept", async ({
+    onTestFinished,
+  }) => {
+    const project = await createProject(onTestFinished);
+    const api = await project.folder("api");
+    const created = await project.harness.experimental_call("createFolders", {
+      operationId: "folders",
+      sourcePath: project.sourcePath,
+      path: project.main.path,
+      folders: [api],
+      branchName: null,
+      branchMode: "reset",
+    });
+    if (created.status !== "created") throw new Error(created.message);
+    const folder = created.folders[0]!;
+    await writeFile(
+      join(project.sourcePath, ".git", "info", "exclude"),
+      ".context/\n",
+      { flag: "a" },
+    );
+    await mkdir(join(project.main.path, ".context"));
+    await writeFile(join(project.main.path, ".context", "note.md"), "kept\n");
+    await git(folder.path, "checkout", "-q", "--detach");
+    await commitIn(folder.path, "detached.md");
+
+    const removed = await project.harness.experimental_call("remove", {
+      operationId: "remove",
+      pathKey: "thr_folders",
+      path: project.main.path,
+      ownedBranch: null,
+      folderBranches: [],
+    });
+    expect(removed).toEqual({
+      status: "failed",
+      message: expect.stringContaining("detached HEAD"),
+    });
+    expect(
+      await readFile(join(project.main.path, ".context", "note.md"), "utf8"),
+    ).toBe("kept\n");
   });
 
   it("refuses a folder that is not a repository's top folder or repeats a repository", async ({

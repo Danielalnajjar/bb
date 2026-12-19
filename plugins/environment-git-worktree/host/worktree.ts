@@ -136,15 +136,239 @@ export async function assertNoUnsavedWork(
     );
   }
   const entries = status.stdout.split("\n").filter((line) => line.length > 3);
-  if (entries.length === 0) return;
-  const examples = entries
-    .slice(0, UNSAVED_WORK_EXAMPLE_COUNT)
-    .map((line) => line.slice(3, 3 + UNSAVED_WORK_EXAMPLE_MAX_CHARS))
-    .join(", ");
-  throw new WorkspaceError(
-    "worktree_unsaved_work",
-    `Kept ${workspacePath}: it has ${entries.length} uncommitted or untracked ${entries.length === 1 ? "path" : "paths"} (${examples}). Commit, push or copy them before the folder is removed.`,
+  if (entries.length > 0) {
+    const examples = entries
+      .slice(0, UNSAVED_WORK_EXAMPLE_COUNT)
+      .map((line) => line.slice(3, 3 + UNSAVED_WORK_EXAMPLE_MAX_CHARS))
+      .join(", ");
+    throw new WorkspaceError(
+      "worktree_unsaved_work",
+      `Kept ${workspacePath}: it has ${entries.length} uncommitted or untracked ${entries.length === 1 ? "path" : "paths"} (${examples}). Commit, push or copy them before the folder is removed.`,
+    );
+  }
+  await assertNoDetachedOnlyCommits(workspacePath, signal);
+}
+
+async function assertNoDetachedOnlyCommits(
+  workspacePath: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const options = {
+    cwd: workspacePath,
+    timeoutMs: UNSAVED_WORK_STATUS_TIMEOUT_MS,
+    allowFailure: true,
+    ...signalOptions(signal),
+  };
+  const symbolic = await runGit(["symbolic-ref", "-q", "HEAD"], options);
+  if (symbolic.exitCode === 0) return;
+  const head = await runGit(
+    ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    options,
   );
+  if (head.exitCode !== 0) return;
+  const unique = await runGit(
+    [
+      "rev-list",
+      "--count",
+      head.stdout.trim(),
+      "--not",
+      "--branches",
+      "--tags",
+      "--remotes",
+    ],
+    options,
+  );
+  const count = Number(unique.stdout.trim());
+  if (unique.exitCode !== 0 || !Number.isInteger(count)) {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not check its detached HEAD for unsaved commits (${unique.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
+    );
+  }
+  if (count > 0) {
+    throw new WorkspaceError(
+      "worktree_unsaved_work",
+      `Kept ${workspacePath}: its detached HEAD has ${count} ${count === 1 ? "commit" : "commits"} on no branch, tag or remote. Create a branch for them before the folder is removed.`,
+    );
+  }
+}
+
+const KEEP_IGNORED_LIST_TIMEOUT_MS = 60_000;
+const REGENERABLE_IGNORED_DIRECTORIES = new Set([
+  "node_modules",
+  ".pnpm-store",
+  "bower_components",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".tox",
+  ".turbo",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".vite",
+  ".parcel-cache",
+  ".cache",
+  ".gradle",
+  ".wrangler",
+  ".convex",
+  ".expo",
+  "DerivedData",
+  "Pods",
+  "target",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  "generated",
+]);
+const REGENERABLE_IGNORED_FILE_NAMES = new Set([".DS_Store", ".eslintcache"]);
+const REGENERABLE_IGNORED_FILE_SUFFIXES = [".tsbuildinfo"];
+
+function isRegenerableIgnoredEntry(entry: string): boolean {
+  const isDirectory = entry.endsWith("/");
+  const segments = entry.split("/").filter(Boolean);
+  const directories = isDirectory ? segments : segments.slice(0, -1);
+  if (directories.some((name) => REGENERABLE_IGNORED_DIRECTORIES.has(name)))
+    return true;
+  if (isDirectory) return false;
+  const name = segments.at(-1) ?? "";
+  return (
+    REGENERABLE_IGNORED_FILE_NAMES.has(name) ||
+    REGENERABLE_IGNORED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))
+  );
+}
+
+async function readMainCheckoutPath(
+  workspacePath: string,
+  signal: AbortSignal | undefined,
+): Promise<string | null> {
+  const list = await runGit(["worktree", "list", "--porcelain", "-z"], {
+    cwd: workspacePath,
+    allowFailure: true,
+    ...signalOptions(signal),
+  });
+  if (list.exitCode !== 0) return null;
+  const main = parseWorktreeListPorcelain(list.stdout)[0];
+  if (main === undefined || main.isBare) return null;
+  const mainPath = path.resolve(main.path);
+  return mainPath === path.resolve(workspacePath) ? null : mainPath;
+}
+
+async function isCopyOfMainCheckout(
+  filePath: string,
+  mainFilePath: string | null,
+  size: number,
+): Promise<boolean> {
+  if (mainFilePath === null) return false;
+  try {
+    const mainStats = await fs.lstat(mainFilePath);
+    if (!mainStats.isFile() || mainStats.size !== size) return false;
+    const [ours, theirs] = await Promise.all([
+      fs.readFile(filePath),
+      fs.readFile(mainFilePath),
+    ]);
+    return ours.equals(theirs);
+  } catch {
+    return false;
+  }
+}
+
+async function moveEntry(source: string, destination: string): Promise<void> {
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  try {
+    await fs.lstat(destination);
+    throw new Error(`${destination} already exists`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  try {
+    await fs.rename(source, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    await fs.cp(source, destination, {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+      preserveTimestamps: true,
+      verbatimSymlinks: true,
+    });
+    await fs.rm(source, { recursive: true, force: true });
+  }
+}
+
+export async function keepIgnoredFiles(args: {
+  workspacePath: string;
+  keptPath: string;
+  signal?: AbortSignal | undefined;
+}): Promise<string[]> {
+  const workspacePath = path.resolve(args.workspacePath);
+  try {
+    await fs.access(workspacePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const listed = await runGit(
+    [
+      "--no-optional-locks",
+      "ls-files",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--directory",
+      "-z",
+    ],
+    {
+      cwd: workspacePath,
+      timeoutMs: KEEP_IGNORED_LIST_TIMEOUT_MS,
+      allowFailure: true,
+      ...signalOptions(args.signal),
+    },
+  );
+  if (listed.exitCode !== 0 || listed.stderr.trim() !== "") {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not list its gitignored files (${listed.exitCode !== 0 ? `git ls-files exited ${listed.exitCode}: ` : ""}${listed.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
+    );
+  }
+  const entries = listed.stdout
+    .split("\0")
+    .filter((entry) => entry !== "" && !isRegenerableIgnoredEntry(entry));
+  if (entries.length === 0) return [];
+  const mainPath = await readMainCheckoutPath(workspacePath, args.signal);
+  const moved: string[] = [];
+  for (const entry of entries) {
+    throwIfProvisionAborted(args.signal);
+    const relative = entry.replace(/\/+$/u, "");
+    const source = path.join(workspacePath, relative);
+    try {
+      const stats = await fs.lstat(source);
+      if (stats.isFile()) {
+        if (stats.size === 0) continue;
+        if (
+          await isCopyOfMainCheckout(
+            source,
+            mainPath === null ? null : path.join(mainPath, relative),
+            stats.size,
+          )
+        )
+          continue;
+      }
+      await moveEntry(source, path.join(args.keptPath, relative));
+    } catch (error) {
+      if (args.signal?.aborted) throw error;
+      throw new WorkspaceError(
+        "worktree_keep_ignored_failed",
+        `Kept ${workspacePath}: could not move its gitignored ${relative} to ${args.keptPath} (${error instanceof Error ? error.message : String(error)}).${moved.length > 0 ? ` ${moved.length} already moved there.` : ""}`,
+      );
+    }
+    moved.push(relative);
+  }
+  return moved;
 }
 
 const REMOTE_BASE_FETCH_TIMEOUT_MS = 60_000;

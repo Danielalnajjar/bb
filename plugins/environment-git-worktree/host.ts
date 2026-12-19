@@ -1,4 +1,7 @@
-import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
+import {
+  experimental_defineHostEntry,
+  experimental_killProcessesWithCwdUnder,
+} from "@get-bb/plugin-sdk/host";
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { createHostProgress } from "bb-environment-provider-host/progress";
@@ -30,9 +33,31 @@ import {
   nameWorktreeBranch,
   readNamedWorktreeBranch,
   assertNoUnsavedWork,
+  keepIgnoredFiles,
   removeWorktree,
   resolveAdoptableWorktree,
 } from "./host/worktree.js";
+
+function keptFilesPathForWorktree(args: {
+  dataDir: string;
+  worktreePath: string;
+  removedAt: number;
+}): string {
+  const relative = path.relative(
+    resolveWorktreesRoot(args.dataDir),
+    args.worktreePath,
+  );
+  const location =
+    relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+      ? relative
+      : path.join("external", path.basename(args.worktreePath));
+  return path.join(
+    args.dataDir,
+    "kept-files",
+    location,
+    String(args.removedAt),
+  );
+}
 
 function completionPathForWorktree(worktreePath: string): string {
   return `${worktreePath}.completed`;
@@ -280,9 +305,32 @@ export function createWorktreeHostEntry() {
           // Check every worktree before touching any of them, so a refusal
           // leaves the whole environment (folders, completion files and
           // processes) as it was.
-          if (unsavedWork === "refuse")
+          if (unsavedWork === "refuse") {
             for (const path of paths)
               await assertNoUnsavedWork(path, context.signal);
+            await experimental_killProcessesWithCwdUnder({
+              directories: paths,
+            });
+            const removedAt = Date.now();
+            for (const worktreePath of paths) {
+              const keptPath = keptFilesPathForWorktree({
+                dataDir: context.experimental_paths.dataDir,
+                worktreePath,
+                removedAt,
+              });
+              const kept = await keepIgnoredFiles({
+                workspacePath: worktreePath,
+                keptPath,
+                signal: context.signal,
+              });
+              if (kept.length > 0)
+                emitOutput(
+                  onProgress,
+                  "kept-ignored-files",
+                  `Moved ${kept.length} gitignored ${kept.length === 1 ? "path" : "paths"} from ${worktreePath} to ${keptPath} (${kept.slice(0, 3).join(", ")})`,
+                );
+            }
+          }
           for (const path of paths) {
             const named = await readNamedWorktreeBranch(
               completionPathForWorktree(path),

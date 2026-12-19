@@ -99,4 +99,89 @@ describe("fake provider retirement of a worktree with unsaved work", () => {
       ),
     TEST_TIMEOUT_MS,
   );
+
+  it(
+    "moves gitignored work out and removes the worktree on automatic retirement",
+    () =>
+      withHarness(
+        { builtinPlugins: ["environment-git-worktree"] },
+        async (harness) => {
+          const project = await createProjectFixture(harness, {
+            name: "Ignored Work Retirement",
+          });
+          const { environment, thread } = await createReadyHostThread(harness, {
+            projectId: project.id,
+            timeoutMs: DEFAULT_TIMEOUT_MS,
+            workspace: { type: "managed-worktree" },
+          });
+          const workspacePath = environment.path;
+          if (!workspacePath) {
+            throw new Error("Managed worktree path was not assigned");
+          }
+          await fs.appendFile(
+            path.join(harness.repoDir, ".git", "info", "exclude"),
+            ".context/\nnode_modules/\n",
+          );
+          await fs.mkdir(path.join(workspacePath, ".context"));
+          await fs.writeFile(
+            path.join(workspacePath, ".context", "comparison.md"),
+            "evidence\n",
+          );
+          await fs.mkdir(path.join(workspacePath, "node_modules"));
+          await fs.writeFile(
+            path.join(workspacePath, "node_modules", "index.js"),
+            "regenerable\n",
+          );
+
+          await archiveThread(harness.api, thread.id);
+          await expect
+            .poll(
+              async () =>
+                (await getEnvironment(harness.api, environment.id)).lifecycle
+                  .phase,
+              { timeout: DEFAULT_TIMEOUT_MS },
+            )
+            .toBe("retiring");
+          harness.db
+            .update(environments)
+            .set({ retireAt: Date.now() - 1 })
+            .where(eq(environments.id, environment.id))
+            .run();
+          await vi.waitUntil(
+            async () => {
+              await harness.server.sweepEnvironments();
+              const { lifecycle } = await getEnvironment(
+                harness.api,
+                environment.id,
+              );
+              if (lifecycle.teardown?.status === "failed") {
+                throw new Error(lifecycle.teardown.message ?? "failed");
+              }
+              return lifecycle.teardown?.status === "removed";
+            },
+            { timeout: TEARDOWN_TIMEOUT_MS },
+          );
+          await waitForPathRemoval(workspacePath, DEFAULT_TIMEOUT_MS);
+
+          const worktreesRoot = path.dirname(path.dirname(workspacePath));
+          const keptRoot = path.join(
+            path.dirname(worktreesRoot),
+            "kept-files",
+            path.relative(worktreesRoot, workspacePath),
+          );
+          const [removedAt, ...others] = await fs.readdir(keptRoot);
+          expect(others).toEqual([]);
+          await expect(
+            fs.readFile(
+              path.join(keptRoot, removedAt!, ".context", "comparison.md"),
+              "utf8",
+            ),
+          ).resolves.toBe("evidence\n");
+          await expect(
+            fs.access(path.join(keptRoot, removedAt!, "node_modules")),
+          ).rejects.toThrow();
+        },
+      ),
+    TEST_TIMEOUT_MS,
+  );
 });
