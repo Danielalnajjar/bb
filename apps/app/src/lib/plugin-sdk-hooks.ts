@@ -65,6 +65,8 @@ import {
 } from "@/lib/plugin-composer-handle";
 import { useThread } from "@/hooks/queries/thread-queries";
 import { useSystemEnvironmentProviders } from "@/hooks/queries/environment-provider-queries";
+import { pluginShellSummaryQueryOptions } from "@/hooks/queries/plugin-shell-summary-queries";
+import type { PluginShellSummary } from "@bb/server-contract";
 import { requestComposerFocus } from "@/lib/composer-focus-requests";
 import { setComposerTextEffect } from "@/lib/composer-text-effects";
 import { createKeyedListeners } from "@/lib/keyed-listeners";
@@ -873,11 +875,144 @@ function rpcQueryHostFor(
   return host;
 }
 
-export const {
-  experimental_useRpcQuery,
-  experimental_useRpcKeyedQuery,
-  experimental_useRpcMutation,
-  experimental_useRpcRefresh,
-} = createRpcQueryHooks(() =>
+const NOOP_ASYNC = async (): Promise<void> => {};
+
+type CrossPluginRpcAvailability = "available" | "pending" | "unavailable";
+
+function selectPluginRunningState(
+  plugins: PluginShellSummary[],
+  pluginId: string,
+): "running" | "unavailable" {
+  const target = plugins.find((plugin) => plugin.id === pluginId);
+  return target !== undefined && target.enabled && target.status === "running"
+    ? "running"
+    : "unavailable";
+}
+
+function useCrossPluginRpcAvailability(
+  targetPluginId: string | undefined,
+  ownPluginId: string | null,
+  requested: boolean,
+): CrossPluginRpcAvailability {
+  const checkCrossPlugin =
+    requested && targetPluginId !== undefined && targetPluginId !== ownPluginId;
+  const plugin = useQuery({
+    ...pluginShellSummaryQueryOptions(),
+    enabled: checkCrossPlugin,
+    select: (plugins) =>
+      targetPluginId === undefined
+        ? "unavailable"
+        : selectPluginRunningState(plugins, targetPluginId),
+  });
+  if (!checkCrossPlugin) return "available";
+  if (plugin.data === "running") return "available";
+  if (plugin.data === "unavailable") return "unavailable";
+  return plugin.isError ? "available" : "pending";
+}
+
+const rawRpcQueryHooks = createRpcQueryHooks(() =>
   rpcQueryHostFor(useContext(PluginContext), useQueryClient()),
 );
+
+export const experimental_useRpcMutation =
+  rawRpcQueryHooks.experimental_useRpcMutation;
+export const experimental_useRpcRefresh =
+  rawRpcQueryHooks.experimental_useRpcRefresh;
+
+const useRpcQueryHook: typeof rawRpcQueryHooks.experimental_useRpcQuery = (
+  options,
+) => {
+  const ownPluginId = useContext(PluginContext);
+  const requested = options.enabled ?? true;
+  const availability = useCrossPluginRpcAvailability(
+    options.pluginId,
+    ownPluginId,
+    requested,
+  );
+  const result = rawRpcQueryHooks.experimental_useRpcQuery({
+    ...options,
+    enabled: requested && availability === "available",
+  });
+  const unavailableError = useMemo(
+    () =>
+      availability === "unavailable" && options.pluginId !== undefined
+        ? new experimental_PluginRpcCallError({
+            code: "plugin_not_running",
+            status: 503,
+            message: `plugin "${options.pluginId}" is not running`,
+          })
+        : null,
+    [availability, options.pluginId],
+  );
+  return useMemo(() => {
+    if (availability === "unavailable") {
+      return {
+        ...result,
+        error: unavailableError,
+        isLoading: false,
+        isFetching: false,
+        refetch: NOOP_ASYNC,
+      };
+    }
+    if (availability === "pending") {
+      return {
+        ...result,
+        isLoading: requested,
+        refetch: NOOP_ASYNC,
+      };
+    }
+    return result;
+  }, [availability, requested, result, unavailableError]);
+};
+
+const useRpcKeyedQueryHook: typeof rawRpcQueryHooks.experimental_useRpcKeyedQuery =
+  (options) => {
+    const ownPluginId = useContext(PluginContext);
+    const requested = (options.enabled ?? true) && options.keys.length > 0;
+    const availability = useCrossPluginRpcAvailability(
+      options.pluginId,
+      ownPluginId,
+      requested,
+    );
+    const result = rawRpcQueryHooks.experimental_useRpcKeyedQuery({
+      ...options,
+      enabled: requested && availability === "available",
+    });
+    const unavailableError = useMemo(
+      () =>
+        availability === "unavailable" && options.pluginId !== undefined
+          ? new experimental_PluginRpcCallError({
+              code: "plugin_not_running",
+              status: 503,
+              message: `plugin "${options.pluginId}" is not running`,
+            })
+          : null,
+      [availability, options.pluginId],
+    );
+    return useMemo(() => {
+      if (availability === "unavailable") {
+        return {
+          ...result,
+          error: unavailableError,
+          isLoading: false,
+          isFetching: false,
+          refetch: NOOP_ASYNC,
+          refetchKeys: NOOP_ASYNC,
+        };
+      }
+      if (availability === "pending") {
+        return {
+          ...result,
+          isLoading: requested,
+          refetch: NOOP_ASYNC,
+          refetchKeys: NOOP_ASYNC,
+        };
+      }
+      return result;
+    }, [availability, requested, result, unavailableError]);
+  };
+
+export {
+  useRpcQueryHook as experimental_useRpcQuery,
+  useRpcKeyedQueryHook as experimental_useRpcKeyedQuery,
+};

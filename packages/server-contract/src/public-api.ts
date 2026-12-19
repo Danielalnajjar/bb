@@ -261,7 +261,7 @@ import {
   type ThreadListQuery,
   type ThreadListResponse,
   type ThreadConversationOutlineQuery,
-  type ThreadConversationOutlineResponse,
+  type ThreadConversationOutlineReadResponse,
   type ThreadOpenRequest,
   type ThreadOpenResponse,
   type ThreadPaneActionRequest,
@@ -2050,7 +2050,7 @@ export const publicApiRoutes = {
       request: queryRequest<PathId, ThreadConversationOutlineQuery>(
         threadConversationOutlineQuerySchema,
       ),
-      response: jsonResponse<ThreadConversationOutlineResponse>(),
+      response: jsonResponse<ThreadConversationOutlineReadResponse>(),
     }),
     timelineTurnSummaryDetails: defineRoute({
       path: "/threads/:id/timeline/turn-summary-details",

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   getAppSettings,
   getDatabaseDataVersion,
@@ -274,17 +275,25 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     );
     const outlineOptions = resolveConversationRowsOptions(thread);
     const { maxSeq } = outlineOptions;
+    const revision = JSON.stringify([
+      getDatabaseDataVersion(deps.db),
+      buildThreadConversationOutlineProjectionKey(
+        thread,
+        outlineSequence,
+        outlineOptions,
+      ),
+    ]);
+    const tag = createHash("sha256")
+      .update(JSON.stringify([revision, query.role ?? "all"]))
+      .digest("base64url")
+      .slice(0, 22);
+    if (query.afterTag !== undefined && query.afterTag === tag) {
+      return context.json({ unchanged: true, maxSeq, tag });
+    }
     const items = conversationOutlineCache.getOrBuild({
       slot: thread.id,
       threadId: thread.id,
-      revision: JSON.stringify([
-        getDatabaseDataVersion(deps.db),
-        buildThreadConversationOutlineProjectionKey(
-          thread,
-          outlineSequence,
-          outlineOptions,
-        ),
-      ]),
+      revision,
       build: () => ({
         expiresAt: null,
         value: loadThreadConversationOutline(deps.db, thread, {
@@ -293,7 +302,7 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
         }).items,
       }),
     });
-    return context.json({ items: selectItems(items), maxSeq });
+    return context.json({ items: selectItems(items), maxSeq, tag });
   });
 
   get(routes.message, (context, query) => {

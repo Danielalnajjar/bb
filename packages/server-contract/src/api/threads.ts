@@ -1490,6 +1490,7 @@ export type ThreadConversationOutlineItem = z.infer<
 export const threadConversationOutlineQuerySchema = z
   .object({
     role: z.enum(["user", "assistant"]),
+    afterTag: z.string().min(1),
   })
   .partial();
 export type ThreadConversationOutlineQuery = z.infer<
@@ -1500,11 +1501,37 @@ export const threadConversationOutlineResponseSchema = z
   .object({
     items: z.array(threadConversationOutlineItemSchema),
     maxSeq: z.number().int().nonnegative(),
+    tag: z.string().min(1).optional(),
   })
   .strict();
 export type ThreadConversationOutlineResponse = z.infer<
   typeof threadConversationOutlineResponseSchema
 >;
+
+export const threadConversationOutlineUnchangedResponseSchema = z
+  .object({
+    unchanged: z.literal(true),
+    maxSeq: z.number().int().nonnegative(),
+    tag: z.string().min(1),
+  })
+  .strict();
+export type ThreadConversationOutlineUnchangedResponse = z.infer<
+  typeof threadConversationOutlineUnchangedResponseSchema
+>;
+
+export const threadConversationOutlineReadResponseSchema = z.union([
+  threadConversationOutlineUnchangedResponseSchema,
+  threadConversationOutlineResponseSchema,
+]);
+export type ThreadConversationOutlineReadResponse = z.infer<
+  typeof threadConversationOutlineReadResponseSchema
+>;
+
+export function isThreadConversationOutlineUnchanged(
+  response: ThreadConversationOutlineReadResponse,
+): response is ThreadConversationOutlineUnchangedResponse {
+  return "unchanged" in response && response.unchanged === true;
+}
 
 export const threadStorageFileListResponseSchema =
   workspaceFileListResponseSchema.extend({

@@ -794,6 +794,7 @@ describe("public thread data routes", () => {
         ).toEqual({
           items: outline.items.filter((item) => item.role === role),
           maxSeq: outline.maxSeq,
+          tag: expect.any(String),
         });
       }
 
@@ -863,7 +864,22 @@ describe("public thread data routes", () => {
       const cached = threadConversationOutlineResponseSchema.parse(
         await readJson(cachedResponse),
       );
-      expect(cached).toEqual({ items: first.items, maxSeq: 2 });
+      expect(cached).toEqual({
+        items: first.items,
+        maxSeq: 2,
+        tag: first.tag,
+      });
+      expect(countFullOutlineQueries()).toBe(1);
+
+      const unchangedResponse = await harness.app.request(
+        `/api/v1/threads/${thread.id}/conversation-outline?afterTag=${encodeURIComponent(first.tag!)}`,
+      );
+      expect(unchangedResponse.status).toBe(200);
+      expect(await readJson(unchangedResponse)).toEqual({
+        unchanged: true,
+        maxSeq: 2,
+        tag: first.tag,
+      });
       expect(countFullOutlineQueries()).toBe(1);
 
       seedEvent(harness.deps, {
@@ -876,12 +892,13 @@ describe("public thread data routes", () => {
       });
 
       const changedResponse = await harness.app.request(
-        `/api/v1/threads/${thread.id}/conversation-outline`,
+        `/api/v1/threads/${thread.id}/conversation-outline?afterTag=${encodeURIComponent(first.tag!)}`,
       );
       expect(changedResponse.status).toBe(200);
       const changed = threadConversationOutlineResponseSchema.parse(
         await readJson(changedResponse),
       );
+      expect(changed.tag).not.toBe(first.tag);
       expect(changed.maxSeq).toBe(3);
       expect(changed.items.map((item) => item.preview)).toEqual([
         "Visible response",
@@ -954,7 +971,7 @@ describe("public thread data routes", () => {
             threadConversationOutlineResponseSchema.parse(
               await readJson(response),
             ),
-          ).toEqual({ items: [], maxSeq: 0 });
+          ).toEqual({ items: [], maxSeq: 0, tag: expect.any(String) });
         },
       );
       const storedOutlineReads = executions.filter(({ sql }) =>

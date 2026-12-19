@@ -12,7 +12,11 @@ import {
   type ThreadChangeMetadata,
   type ThreadChangeKind,
 } from "@bb/domain";
-import type { RealtimeSubscriptionTarget } from "@bb/server-contract";
+import type {
+  PluginShellSummary,
+  RealtimeSubscriptionTarget,
+} from "@bb/server-contract";
+import { pluginShellSummaryQueryKey } from "./queries/query-keys";
 import {
   createResumeRealtimeQueryRefetch,
   invalidateRealtimeQueriesAfterServerReconnect,
@@ -38,6 +42,15 @@ import {
   REALTIME_THREAD_CHANGE_REGISTRY,
   partitionThreadChangesByFlushPriority,
 } from "./cache-owners/realtime-cache-registry";
+
+function needsPluginStartupRecovery(queryClient: QueryClient): boolean {
+  const state = queryClient.getQueryState<PluginShellSummary[]>(
+    pluginShellSummaryQueryKey(),
+  );
+  if (state === undefined) return false;
+  if (state.status === "error") return true;
+  return state.data?.some((plugin) => plugin.status === "starting") ?? false;
+}
 
 function detectCoarsePointer(): boolean {
   return (
@@ -698,8 +711,8 @@ export function createRealtimeCacheEffects({
       }
     },
     handleConnected: (event) => {
-      applySystemChanges(["plugins-changed"]);
       if (event.reconnected) {
+        applySystemChanges(["plugins-changed"]);
         const pluginIds = new Set(
           queryClient
             .getQueryCache()
@@ -715,6 +728,9 @@ export function createRealtimeCacheEffects({
           queryClient,
         });
         return;
+      }
+      if (needsPluginStartupRecovery(queryClient)) {
+        applySystemChanges(["plugins-changed"]);
       }
       refetchErroredRealtimeQueriesOnInitialConnect({ queryClient });
       invalidateRealtimeQueriesFetchedBeforeInitialConnect({

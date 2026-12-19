@@ -7,7 +7,9 @@ import {
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   hostsQueryKey,
+  serverMoveStatusQueryKey,
   sidebarNavigationQueryKey,
+  systemConfigQueryKey,
   systemProvidersQueryKey,
   systemExecutionOptionsQueryKey,
   systemVersionQueryKey,
@@ -375,4 +377,64 @@ describe("system cache effects", () => {
     expect(queryClient.getQueryState(neverFetchedKey)).toBeUndefined();
   });
 
+  it("skips initial-connect invalidation when primary host is already connected", () => {
+    const queryClient = createCacheEffectQueryClient();
+    const hostsKey = hostsQueryKey();
+    const serverMoveKey = serverMoveStatusQueryKey();
+    const sidebarKey = sidebarNavigationQueryKey();
+    const threadKey = threadQueryKey("thr_1");
+    const bootstrapKey = threadDetailBootstrapQueryKey("thr_1");
+    const timelineKey = threadTimelineQueryKey("thr_1");
+    const connectedAt = Date.now();
+    queryClient.setQueryData(
+      systemConfigQueryKey(),
+      { primaryHostId: "host_primary" },
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      hostsKey,
+      [
+        { id: "host_primary", status: "connected" },
+        { id: "host_asleep", status: "disconnected" },
+      ],
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      serverMoveKey,
+      { phase: "idle" },
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      sidebarKey,
+      { projects: [], personalProject: { threads: [] } },
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      threadKey,
+      { id: "thr_1" },
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      bootstrapKey,
+      { id: "thr_1" },
+      { updatedAt: connectedAt - 500 },
+    );
+    queryClient.setQueryData(
+      timelineKey,
+      { rows: [] },
+      { updatedAt: connectedAt - 500 },
+    );
+
+    invalidateRealtimeQueriesFetchedBeforeInitialConnect({
+      connectedAt,
+      queryClient,
+    });
+
+    expect(queryClient.getQueryState(hostsKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(serverMoveKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(sidebarKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(threadKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(bootstrapKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(timelineKey)?.isInvalidated).toBe(false);
+  });
 });

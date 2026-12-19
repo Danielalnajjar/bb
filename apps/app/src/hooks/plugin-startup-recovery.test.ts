@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { createRealtimeCacheEffects } from "./realtime-cache-effects";
 import { PLUGIN_SHELL_SUMMARY_VERSION } from "@bb/server-contract";
-import { pluginShellSummaryQueryKey } from "./queries/query-keys";
+import {
+  pluginSafeModeQueryKey,
+  pluginShellSummaryQueryKey,
+  systemConfigQueryKey,
+} from "./queries/query-keys";
 import { markPluginShellSummaryStale } from "./cache-owners/plugin-cache-owner";
 import {
   createPluginFrontendReconcileState,
@@ -122,3 +126,27 @@ it.each(["initial connect", "reconnect", "reload notification"])(
     }
   },
 );
+
+it("does not invalidate system config or safe mode on initial connect when plugins are settled", () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  queryClient.setQueryData(pluginShellSummaryQueryKey(), [
+    makePluginShellSummary({ id: "first", status: "running" }),
+  ]);
+  queryClient.setQueryData(systemConfigQueryKey(), { serverId: "srv_1" });
+  queryClient.setQueryData(pluginSafeModeQueryKey(), false);
+  const effects = createRealtimeCacheEffects({ queryClient });
+  try {
+    effects.handleConnected({ reconnected: false });
+    expect(
+      queryClient.getQueryState(systemConfigQueryKey())?.isInvalidated,
+    ).toBe(false);
+    expect(
+      queryClient.getQueryState(pluginSafeModeQueryKey())?.isInvalidated,
+    ).toBe(false);
+  } finally {
+    effects.dispose();
+    queryClient.clear();
+  }
+});

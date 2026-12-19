@@ -16,7 +16,10 @@ export interface EnvironmentPullRequestState {
 
 function selectPrStatusEnabled(plugins: PluginShellSummary[]): boolean {
   return plugins.some(
-    (plugin) => plugin.id === GITHUB_PR_STATUS_PLUGIN_ID && plugin.enabled,
+    (plugin) =>
+      plugin.id === GITHUB_PR_STATUS_PLUGIN_ID &&
+      plugin.enabled &&
+      plugin.status === "running",
   );
 }
 
@@ -30,7 +33,7 @@ export function useRetiredSidebarEnvironmentPullRequest(
     enabled: requested,
     select: selectPrStatusEnabled,
   });
-  const enabled = requested && plugin.data !== false;
+  const enabled = requested && plugin.data === true;
   const query = useRpcKeyedQuery({
     pluginId: GITHUB_PR_STATUS_PLUGIN_ID,
     contract: githubPrStatusRpcContract,

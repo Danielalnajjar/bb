@@ -35,7 +35,7 @@ import type {
   ThreadChildSummaryResponse,
   ThreadEnvironmentLinksResponse,
   ThreadImportResponse,
-  ThreadConversationOutlineResponse,
+  ThreadConversationOutlineReadResponse,
   ThreadCountGroupBy,
   ThreadCountQuery,
   ThreadCountResponse,
@@ -282,7 +282,8 @@ export type ThreadStoragePathsResult = ThreadStoragePathListResponse;
 export type ThreadChildSummaryResult = ThreadChildSummaryResponse;
 export type ThreadDefaultExecutionOptionsResult =
   ResolvedThreadExecutionOptions | null;
-export type ThreadConversationOutlineResult = ThreadConversationOutlineResponse;
+export type ThreadConversationOutlineResult =
+  ThreadConversationOutlineReadResponse;
 export type ThreadTimelineTurnSummaryDetailsResult =
   TimelineTurnSummaryDetailsResponse;
 
@@ -1609,11 +1610,14 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       );
     },
     async conversationOutline(input) {
+      const query: { role?: "user" | "assistant"; afterTag?: string } = {};
+      if (input.role !== undefined) query.role = input.role;
+      if (input.afterTag !== undefined) query.afterTag = input.afterTag;
       return transport.readJson(
         transport.api.v1.threads[":id"]["conversation-outline"].$get(
           {
             param: { id: input.threadId },
-            query: input.role === undefined ? {} : { role: input.role },
+            query,
           },
           ...signalRequestArgs(input.signal),
         ),

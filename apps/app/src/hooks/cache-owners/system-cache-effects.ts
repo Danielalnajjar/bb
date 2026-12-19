@@ -1,4 +1,4 @@
-import type { QueryKey } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { Environment, Host } from "@bb/domain";
 import type {
   SystemConfigResponse,
@@ -91,11 +91,68 @@ interface InitialConnectInvalidationArgs extends QueryClientArg {
   connectedAt: number;
 }
 
+function hasPendingColdStartHostState(
+  queryClient: QueryClient,
+  connectedAt: number,
+): boolean {
+  const hostsState = queryClient.getQueryState<Host[]>(hostsQueryKey());
+  if (
+    hostsState !== undefined &&
+    hostsState.dataUpdatedAt !== 0 &&
+    hostsState.dataUpdatedAt < connectedAt &&
+    hostsState.data !== undefined
+  ) {
+    if (hostsState.data.length === 0) {
+      return true;
+    }
+    const primaryHostId =
+      queryClient.getQueryData<SystemConfigResponse>(systemConfigQueryKey())
+        ?.primaryHostId ?? null;
+    if (primaryHostId !== null) {
+      const primaryHost = hostsState.data.find(
+        (host) => host.id === primaryHostId,
+      );
+      if (primaryHost === undefined || primaryHost.status !== "connected") {
+        return true;
+      }
+    } else if (!hostsState.data.some((host) => host.status === "connected")) {
+      return true;
+    }
+  }
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: allSystemExecutionOptionsQueryKeyPrefix() })) {
+    if (
+      query.state.dataUpdatedAt !== 0 &&
+      query.state.dataUpdatedAt < connectedAt
+    ) {
+      const data = query.state.data as
+        | SystemExecutionOptionsResponse
+        | undefined;
+      if (
+        data !== undefined &&
+        (data.providers.length === 0 || data.modelLoadError !== null)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function invalidateRealtimeQueriesFetchedBeforeInitialConnect({
   connectedAt,
   queryClient,
 }: InitialConnectInvalidationArgs): void {
-  for (const queryKey of getServerReconnectInvalidationQueryKeys()) {
+  if (!hasPendingColdStartHostState(queryClient, connectedAt)) {
+    return;
+  }
+  for (const queryKey of [
+    hostsQueryKey(),
+    allHostQueryKeyPrefix(),
+    allSystemProvidersQueryKeyPrefix(),
+    allSystemExecutionOptionsQueryKeyPrefix(),
+  ]) {
     void queryClient.invalidateQueries({
       queryKey,
       predicate: (query) =>

@@ -1,16 +1,18 @@
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type NotifyOnChangeProps,
   type QueryClient,
 } from "@tanstack/react-query";
-import type {
-  ThreadQueuedMessageListResponse,
-  ThreadConversationOutlineResponse,
-  ThreadStorageFileListResponse,
-  ThreadStorageLocationResponse,
-  ThreadStoragePathListResponse,
-  ThreadTimelineResponse,
+import {
+  isThreadConversationOutlineUnchanged,
+  type ThreadQueuedMessageListResponse,
+  type ThreadConversationOutlineResponse,
+  type ThreadStorageFileListResponse,
+  type ThreadStorageLocationResponse,
+  type ThreadStoragePathListResponse,
+  type ThreadTimelineResponse,
 } from "@bb/server-contract";
 import type { PathListOptions } from "@/lib/path-list-options";
 import type { ThreadStorageFileListOptions } from "@/lib/thread-storage-files";
@@ -184,6 +186,7 @@ export function useThreadConversationOutline(
   role: ThreadConversationOutlineRole,
   options?: ThreadConversationOutlineQueryOptions,
 ) {
+  const queryClient = useQueryClient();
   const enabled = (options?.enabled ?? true) && Boolean(id);
   useThreadDetailRealtimeSubscription(id, { enabled });
 
@@ -191,9 +194,37 @@ export function useThreadConversationOutline(
     queryKey: threadConversationOutlineQueryKey(id, role),
     queryFn: async ({ signal }) => {
       const threadId = requireThreadId(id, "useThreadConversationOutline");
-      return sdk.threads.conversationOutline({ threadId, role, signal });
+      const queryKey = threadConversationOutlineQueryKey(threadId, role);
+      const previous =
+        queryClient.getQueryData<ThreadConversationOutlineResponse>(queryKey);
+      const response = await sdk.threads.conversationOutline({
+        threadId,
+        role,
+        ...(previous?.tag === undefined ? {} : { afterTag: previous.tag }),
+        signal,
+      });
+      if (isThreadConversationOutlineUnchanged(response)) {
+        if (previous !== undefined && previous.tag === response.tag) {
+          return previous.maxSeq === response.maxSeq
+            ? previous
+            : { ...previous, maxSeq: response.maxSeq };
+        }
+        const full = await sdk.threads.conversationOutline({
+          threadId,
+          role,
+          signal,
+        });
+        if (!isThreadConversationOutlineUnchanged(full)) {
+          return full;
+        }
+        throw new Error(
+          `Conversation outline unchanged response without cached items for ${threadId}`,
+        );
+      }
+      return response;
     },
     enabled,
+    gcTime: THREAD_OPEN_CACHE_GC_MS,
     refetchOnMount: options?.refetchOnMount ?? true,
     ...(options?.staleTime === undefined
       ? {}
