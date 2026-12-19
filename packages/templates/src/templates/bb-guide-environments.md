@@ -210,12 +210,14 @@ Making your repo work with bb:
   or untracked files, a detached HEAD with commits on no branch, or that Git
   cannot inspect, and reports which paths blocked it. When it does remove a
   worktree, it first moves the worktree's gitignored files and folders (such
-  as `.context/`) to `<plugin data>/kept-files/<worktree>/<time>/` and
+  as `.context/`) to `<plugin data>/kept-files/<time>/<worktree>/` and
   reports the folder. A gitignored folder is kept whole. Dependency, cache,
   build and generated folders (`node_modules`, `.cache`, `dist`, `build`,
   `target`, `generated` and similar), empty files and unchanged copies of
-  main-checkout files are deleted instead. Each removal deletes kept folders
-  older than 14 days and reports the size of what remains.
+  main-checkout files are deleted instead. Automatic removals (not
+  `--recover`) also delete kept folders older than 14 days and, when any
+  remain, report their count and size; a folder that cannot be deleted is
+  reported and retried on the next removal.
   `--recover` removes the worktree anyway and permanently deletes its
   uncommitted, untracked and gitignored files, so commit, push or copy them
   first. A daemon reboot alone never proves a detached hook has stopped.

@@ -164,21 +164,19 @@ describe("fake provider retirement of a worktree with unsaved work", () => {
           await waitForPathRemoval(workspacePath, DEFAULT_TIMEOUT_MS);
 
           const worktreesRoot = path.dirname(path.dirname(workspacePath));
-          const keptRoot = path.join(
-            path.dirname(worktreesRoot),
-            "kept-files",
-            path.relative(worktreesRoot, workspacePath),
-          );
+          const keptRoot = path.join(path.dirname(worktreesRoot), "kept-files");
           const [removedAt, ...others] = await fs.readdir(keptRoot);
           expect(others).toEqual([]);
+          const kept = path.join(
+            keptRoot,
+            removedAt!,
+            path.relative(worktreesRoot, workspacePath),
+          );
           await expect(
-            fs.readFile(
-              path.join(keptRoot, removedAt!, ".context", "comparison.md"),
-              "utf8",
-            ),
+            fs.readFile(path.join(kept, ".context", "comparison.md"), "utf8"),
           ).resolves.toBe("evidence\n");
           await expect(
-            fs.access(path.join(keptRoot, removedAt!, "node_modules")),
+            fs.access(path.join(kept, "node_modules")),
           ).rejects.toThrow();
         },
       ),

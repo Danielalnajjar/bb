@@ -1434,8 +1434,8 @@ describe.concurrent("worktree host entry", () => {
       );
       const bundle = kept.find((file) => file.endsWith("rebase.bundle"))!;
       expect(await readFile(join(keptRoot, bundle), "utf8")).toBe("bundle\n");
-      expect(comparison.startsWith(basename(join(owned.path, "..")))).toBe(
-        true,
+      expect(comparison).toMatch(
+        new RegExp(`^\\d{13}/${basename(join(owned.path, ".."))}/`, "u"),
       );
     });
 
@@ -1544,10 +1544,20 @@ describe.concurrent("worktree host entry", () => {
       onTestFinished,
     }) => {
       const owned = await createRemovable(onTestFinished, "bb/retention");
-      const keptRoot = join(owned.dataDir, "kept-files", "old-1", "repo");
+      const keptRoot = join(owned.dataDir, "kept-files");
       const day = 24 * 60 * 60 * 1000;
-      const old = join(keptRoot, String(Date.now() - 15 * day));
-      const young = join(keptRoot, String(Date.now() - 13 * day));
+      const old = join(
+        keptRoot,
+        String(Date.now() - 15 * day),
+        "old-1",
+        "repo",
+      );
+      const young = join(
+        keptRoot,
+        String(Date.now() - 13 * day),
+        "old-2",
+        "1000000000000",
+      );
       for (const folder of [old, young]) {
         await mkdir(join(folder, ".context"), { recursive: true });
         await writeFile(join(folder, ".context", "note.md"), "kept\n");
@@ -1555,6 +1565,7 @@ describe.concurrent("worktree host entry", () => {
       await chmod(join(old, ".context"), 0o555);
       expect(await owned.remove()).toEqual({ status: "removed" });
       expect(existsSync(old)).toBe(false);
+      expect(existsSync(join(old, "..", ".."))).toBe(false);
       expect(await readFile(join(young, ".context", "note.md"), "utf8")).toBe(
         "kept\n",
       );

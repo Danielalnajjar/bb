@@ -261,6 +261,10 @@ async function readMainCheckoutPath(
   return mainPath === path.resolve(workspacePath) ? null : mainPath;
 }
 
+export function keptFilesRoot(worktreesRoot: string): string {
+  return path.join(path.dirname(worktreesRoot), "kept-files");
+}
+
 export function keptFilesPathForWorktree(args: {
   worktreesRoot: string;
   worktreePath: string;
@@ -272,94 +276,131 @@ export function keptFilesPathForWorktree(args: {
       ? relative
       : path.join("external", path.basename(args.worktreePath));
   return path.join(
-    path.dirname(args.worktreesRoot),
-    "kept-files",
-    location,
+    keptFilesRoot(args.worktreesRoot),
     String(args.removedAt),
+    location,
   );
 }
 
 export const KEPT_FILES_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const KEPT_ENTRY_NAME = /^\d{13}$/u;
 
-async function treeBytes(target: string): Promise<number> {
+async function treeBytes(
+  target: string,
+  signal: AbortSignal | undefined,
+): Promise<number> {
+  throwIfProvisionAborted(signal);
   const stats = await fs.lstat(target);
   if (!stats.isDirectory()) return stats.size;
   let total = 0;
   for (const entry of await fs.readdir(target))
-    total += await treeBytes(path.join(target, entry));
+    total += await treeBytes(path.join(target, entry), signal);
   return total;
-}
-
-async function listKeptEntries(
-  directory: string,
-): Promise<{ path: string; keptAt: number }[]> {
-  let entries: import("node:fs").Dirent[];
-  try {
-    entries = await fs.readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  const found: { path: string; keptAt: number }[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const entryPath = path.join(directory, entry.name);
-    if (KEPT_ENTRY_NAME.test(entry.name))
-      found.push({ path: entryPath, keptAt: Number(entry.name) });
-    else found.push(...(await listKeptEntries(entryPath)));
-  }
-  return found;
 }
 
 export async function pruneKeptFiles(args: {
   keptRoot: string;
   now: number;
-}): Promise<{ removed: number; entries: number; bytes: number }> {
+  signal?: AbortSignal | undefined;
+}): Promise<{
+  removed: number;
+  failed: string[];
+  entries: number;
+  bytes: number;
+}> {
+  let names: string[];
+  try {
+    names = await fs.readdir(args.keptRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { removed: 0, failed: [], entries: 0, bytes: 0 };
+    throw error;
+  }
   const cutoff = args.now - KEPT_FILES_MAX_AGE_MS;
+  const kept = names.filter((name) => KEPT_ENTRY_NAME.test(name));
+  const failed: string[] = [];
   let removed = 0;
+  for (const name of kept.filter((name) => Number(name) < cutoff)) {
+    throwIfProvisionAborted(args.signal);
+    try {
+      await removeTree(path.join(args.keptRoot, name));
+      removed += 1;
+    } catch (error) {
+      failed.push(
+        `${name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
   let entries = 0;
   let bytes = 0;
-  for (const entry of await listKeptEntries(args.keptRoot)) {
-    if (entry.keptAt < cutoff) {
-      await removeTree(entry.path);
-      let parent = path.dirname(entry.path);
-      while (parent.startsWith(args.keptRoot + path.sep)) {
-        await removeDirectoryIfEmpty(parent);
-        parent = path.dirname(parent);
-      }
-      removed += 1;
-      continue;
-    }
+  for (const name of kept.filter((name) => Number(name) >= cutoff)) {
     entries += 1;
-    bytes += await treeBytes(entry.path);
+    try {
+      bytes += await treeBytes(path.join(args.keptRoot, name), args.signal);
+    } catch (error) {
+      if (args.signal?.aborted) throw error;
+    }
   }
-  return { removed, entries, bytes };
+  return { removed, failed, entries, bytes };
+}
+
+export async function applyKeptFilesRetention(args: {
+  worktreesRoot: string;
+  now: number;
+  onProgress?: ProgressCallback | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<void> {
+  const keptRoot = keptFilesRoot(args.worktreesRoot);
+  try {
+    const result = await pruneKeptFiles({
+      keptRoot,
+      now: args.now,
+      signal: args.signal,
+    });
+    if (result.removed > 0 || result.entries > 0 || result.failed.length > 0)
+      emitOutput(
+        args.onProgress,
+        "kept-files-retention",
+        `${keptRoot} holds ${result.entries} kept ${result.entries === 1 ? "folder" : "folders"} (${(result.bytes / 1_000_000).toFixed(1)} MB); removed ${result.removed} older than 14 days${result.failed.length > 0 ? `; could not remove ${result.failed.join("; ")}` : ""}`,
+      );
+  } catch (error) {
+    if (args.signal?.aborted) throw error;
+    emitOutput(
+      args.onProgress,
+      "kept-files-retention",
+      `Could not apply the 14-day limit to ${keptRoot}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 const COMPARE_CHUNK_BYTES = 64 * 1024;
 
 async function sameContents(left: string, right: string): Promise<boolean> {
-  const [a, b] = await Promise.all([fs.open(left), fs.open(right)]);
+  const a = await fs.open(left);
   try {
-    const bufferA = Buffer.alloc(COMPARE_CHUNK_BYTES);
-    const bufferB = Buffer.alloc(COMPARE_CHUNK_BYTES);
-    for (;;) {
-      const [readA, readB] = await Promise.all([
-        a.read(bufferA, 0, COMPARE_CHUNK_BYTES),
-        b.read(bufferB, 0, COMPARE_CHUNK_BYTES),
-      ]);
-      if (readA.bytesRead !== readB.bytesRead) return false;
-      if (readA.bytesRead === 0) return true;
-      if (
-        !bufferA
-          .subarray(0, readA.bytesRead)
-          .equals(bufferB.subarray(0, readB.bytesRead))
-      )
-        return false;
+    const b = await fs.open(right);
+    try {
+      const bufferA = Buffer.alloc(COMPARE_CHUNK_BYTES);
+      const bufferB = Buffer.alloc(COMPARE_CHUNK_BYTES);
+      for (;;) {
+        const [readA, readB] = await Promise.all([
+          a.read(bufferA, 0, COMPARE_CHUNK_BYTES),
+          b.read(bufferB, 0, COMPARE_CHUNK_BYTES),
+        ]);
+        if (readA.bytesRead !== readB.bytesRead) return false;
+        if (readA.bytesRead === 0) return true;
+        if (
+          !bufferA
+            .subarray(0, readA.bytesRead)
+            .equals(bufferB.subarray(0, readB.bytesRead))
+        )
+          return false;
+      }
+    } finally {
+      await b.close();
     }
   } finally {
-    await Promise.all([a.close(), b.close()]);
+    await a.close();
   }
 }
 
@@ -600,6 +641,12 @@ async function removeAbandonedAttemptWorktree(args: {
       "kept-ignored-files",
       `Moved ${kept.length} gitignored ${kept.length === 1 ? "path" : "paths"} from ${holder} to ${keptPath} (${kept.slice(0, 3).join(", ")})`,
     );
+  await applyKeptFilesRetention({
+    worktreesRoot: args.ownWorktreesRoot,
+    now: Date.now(),
+    onProgress: args.onProgress,
+    signal: args.signal,
+  });
   const startedAt = Date.now();
   emitStep({
     onProgress: args.onProgress,
