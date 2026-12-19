@@ -279,6 +279,64 @@ export function keptFilesPathForWorktree(args: {
   );
 }
 
+export const KEPT_FILES_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const KEPT_ENTRY_NAME = /^\d{13}$/u;
+
+async function treeBytes(target: string): Promise<number> {
+  const stats = await fs.lstat(target);
+  if (!stats.isDirectory()) return stats.size;
+  let total = 0;
+  for (const entry of await fs.readdir(target))
+    total += await treeBytes(path.join(target, entry));
+  return total;
+}
+
+async function listKeptEntries(
+  directory: string,
+): Promise<{ path: string; keptAt: number }[]> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const found: { path: string; keptAt: number }[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const entryPath = path.join(directory, entry.name);
+    if (KEPT_ENTRY_NAME.test(entry.name))
+      found.push({ path: entryPath, keptAt: Number(entry.name) });
+    else found.push(...(await listKeptEntries(entryPath)));
+  }
+  return found;
+}
+
+export async function pruneKeptFiles(args: {
+  keptRoot: string;
+  now: number;
+}): Promise<{ removed: number; entries: number; bytes: number }> {
+  const cutoff = args.now - KEPT_FILES_MAX_AGE_MS;
+  let removed = 0;
+  let entries = 0;
+  let bytes = 0;
+  for (const entry of await listKeptEntries(args.keptRoot)) {
+    if (entry.keptAt < cutoff) {
+      await removeTree(entry.path);
+      let parent = path.dirname(entry.path);
+      while (parent.startsWith(args.keptRoot + path.sep)) {
+        await removeDirectoryIfEmpty(parent);
+        parent = path.dirname(parent);
+      }
+      removed += 1;
+      continue;
+    }
+    entries += 1;
+    bytes += await treeBytes(entry.path);
+  }
+  return { removed, entries, bytes };
+}
+
 const COMPARE_CHUNK_BYTES = 64 * 1024;
 
 async function sameContents(left: string, right: string): Promise<boolean> {

@@ -1540,6 +1540,26 @@ describe.concurrent("worktree host entry", () => {
       ]);
     });
 
+    it("deletes kept folders older than 14 days and nothing younger", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/retention");
+      const keptRoot = join(owned.dataDir, "kept-files", "old-1", "repo");
+      const day = 24 * 60 * 60 * 1000;
+      const old = join(keptRoot, String(Date.now() - 15 * day));
+      const young = join(keptRoot, String(Date.now() - 13 * day));
+      for (const folder of [old, young]) {
+        await mkdir(join(folder, ".context"), { recursive: true });
+        await writeFile(join(folder, ".context", "note.md"), "kept\n");
+      }
+      await chmod(join(old, ".context"), 0o555);
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      expect(existsSync(old)).toBe(false);
+      expect(await readFile(join(young, ".context", "note.md"), "utf8")).toBe(
+        "kept\n",
+      );
+    });
+
     it("keeps a worktree whose detached HEAD has commits on no branch", async ({
       onTestFinished,
     }) => {

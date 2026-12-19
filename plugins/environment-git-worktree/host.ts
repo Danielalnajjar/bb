@@ -36,6 +36,7 @@ import {
   assertNoWorktreeLocalState,
   keepIgnoredFiles,
   keptFilesPathForWorktree,
+  pruneKeptFiles,
   removeWorktree,
   resolveAdoptableWorktree,
 } from "./host/worktree.js";
@@ -301,11 +302,12 @@ export function createWorktreeHostEntry() {
               directories: paths,
             });
             const removedAt = Date.now();
+            const worktreesRoot = resolveWorktreesRoot(
+              context.experimental_paths.dataDir,
+            );
             for (const worktreePath of paths) {
               const keptPath = keptFilesPathForWorktree({
-                worktreesRoot: resolveWorktreesRoot(
-                  context.experimental_paths.dataDir,
-                ),
+                worktreesRoot,
                 worktreePath,
                 removedAt,
               });
@@ -320,6 +322,25 @@ export function createWorktreeHostEntry() {
                   "kept-ignored-files",
                   `Moved ${kept.length} gitignored ${kept.length === 1 ? "path" : "paths"} from ${worktreePath} to ${keptPath} (${kept.slice(0, 3).join(", ")})`,
                 );
+            }
+            const keptRoot = path.join(
+              path.dirname(worktreesRoot),
+              "kept-files",
+            );
+            try {
+              const kept = await pruneKeptFiles({ keptRoot, now: removedAt });
+              if (kept.removed > 0 || kept.entries > 0)
+                emitOutput(
+                  onProgress,
+                  "kept-files-retention",
+                  `${keptRoot} holds ${kept.entries} kept ${kept.entries === 1 ? "folder" : "folders"} (${(kept.bytes / 1_000_000).toFixed(1)} MB); removed ${kept.removed} older than 14 days`,
+                );
+            } catch (error) {
+              emitOutput(
+                onProgress,
+                "kept-files-retention",
+                `Could not apply the 14-day limit to ${keptRoot}: ${error instanceof Error ? error.message : String(error)}`,
+              );
             }
           }
           for (const path of paths) {

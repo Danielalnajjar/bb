@@ -214,7 +214,8 @@ Making your repo work with bb:
   reports the folder. A gitignored folder is kept whole. Dependency, cache,
   build and generated folders (`node_modules`, `.cache`, `dist`, `build`,
   `target`, `generated` and similar), empty files and unchanged copies of
-  main-checkout files are deleted instead.
+  main-checkout files are deleted instead. Each removal deletes kept folders
+  older than 14 days and reports the size of what remains.
   `--recover` removes the worktree anyway and permanently deletes its
   uncommitted, untracked and gitignored files, so commit, push or copy them
   first. A daemon reboot alone never proves a detached hook has stopped.
