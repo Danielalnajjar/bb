@@ -1490,6 +1490,56 @@ describe.concurrent("worktree host entry", () => {
       );
     });
 
+    it("moves nothing when a worktree-local ref keeps the worktree", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/local-ref");
+      await ignore(owned.sourcePath, ".context/\n");
+      await mkdir(join(owned.path, ".context"));
+      await writeFile(join(owned.path, ".context", "note.md"), "evidence\n");
+      await git(owned.path, "update-ref", "refs/worktree/saved", "HEAD");
+      expect((await owned.remove()).status).toBe("failed");
+      expect(
+        await readFile(join(owned.path, ".context", "note.md"), "utf8"),
+      ).toBe("evidence\n");
+      expect(existsSync(join(owned.dataDir, "kept-files"))).toBe(false);
+    });
+
+    it("keeps a file the main checkout reaches only through a symlink into the worktree", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/symlinked");
+      await ignore(owned.sourcePath, "results/\n");
+      await mkdir(join(owned.path, "results"));
+      await writeFile(join(owned.path, "results", "note.bundle"), "only\n");
+      await symlink(
+        join(owned.path, "results"),
+        join(owned.sourcePath, "results"),
+      );
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      const kept = await keptFiles(owned.dataDir);
+      expect(kept).toHaveLength(1);
+      expect(
+        await readFile(join(owned.dataDir, "kept-files", kept[0]!), "utf8"),
+      ).toBe("only\n");
+    });
+
+    it("keeps local dev backend state such as .wrangler", async ({
+      onTestFinished,
+    }) => {
+      const owned = await createRemovable(onTestFinished, "bb/wrangler");
+      await ignore(owned.sourcePath, ".wrangler/\n");
+      await mkdir(join(owned.path, ".wrangler", "state"), { recursive: true });
+      await writeFile(
+        join(owned.path, ".wrangler", "state", "db.sqlite"),
+        "row\n",
+      );
+      expect(await owned.remove()).toEqual({ status: "removed" });
+      expect(await keptFiles(owned.dataDir)).toEqual([
+        expect.stringMatching(/\.wrangler\/state\/db\.sqlite$/u),
+      ]);
+    });
+
     it("keeps a worktree whose detached HEAD has commits on no branch", async ({
       onTestFinished,
     }) => {

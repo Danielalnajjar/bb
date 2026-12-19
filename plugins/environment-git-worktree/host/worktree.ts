@@ -165,7 +165,12 @@ async function assertNoDetachedOnlyCommits(
     ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
     options,
   );
-  if (head.exitCode !== 0) return;
+  if (head.exitCode !== 0) {
+    throw new WorkspaceError(
+      "worktree_inspection_failed",
+      `Kept ${workspacePath}: could not resolve its detached HEAD (${head.stderr.trim().slice(0, UNSAVED_WORK_EXAMPLE_MAX_CHARS)}).`,
+    );
+  }
   const unique = await runGit(
     [
       "rev-list",
@@ -213,8 +218,6 @@ const REGENERABLE_IGNORED_DIRECTORIES = new Set([
   ".parcel-cache",
   ".cache",
   ".gradle",
-  ".wrangler",
-  ".convex",
   ".expo",
   "DerivedData",
   "Pods",
@@ -258,20 +261,64 @@ async function readMainCheckoutPath(
   return mainPath === path.resolve(workspacePath) ? null : mainPath;
 }
 
-async function isCopyOfMainCheckout(
-  filePath: string,
-  mainFilePath: string | null,
-  size: number,
-): Promise<boolean> {
-  if (mainFilePath === null) return false;
+export function keptFilesPathForWorktree(args: {
+  worktreesRoot: string;
+  worktreePath: string;
+  removedAt: number;
+}): string {
+  const relative = path.relative(args.worktreesRoot, args.worktreePath);
+  const location =
+    relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+      ? relative
+      : path.join("external", path.basename(args.worktreePath));
+  return path.join(
+    path.dirname(args.worktreesRoot),
+    "kept-files",
+    location,
+    String(args.removedAt),
+  );
+}
+
+const COMPARE_CHUNK_BYTES = 64 * 1024;
+
+async function sameContents(left: string, right: string): Promise<boolean> {
+  const [a, b] = await Promise.all([fs.open(left), fs.open(right)]);
   try {
-    const mainStats = await fs.lstat(mainFilePath);
-    if (!mainStats.isFile() || mainStats.size !== size) return false;
-    const [ours, theirs] = await Promise.all([
-      fs.readFile(filePath),
-      fs.readFile(mainFilePath),
-    ]);
-    return ours.equals(theirs);
+    const bufferA = Buffer.alloc(COMPARE_CHUNK_BYTES);
+    const bufferB = Buffer.alloc(COMPARE_CHUNK_BYTES);
+    for (;;) {
+      const [readA, readB] = await Promise.all([
+        a.read(bufferA, 0, COMPARE_CHUNK_BYTES),
+        b.read(bufferB, 0, COMPARE_CHUNK_BYTES),
+      ]);
+      if (readA.bytesRead !== readB.bytesRead) return false;
+      if (readA.bytesRead === 0) return true;
+      if (
+        !bufferA
+          .subarray(0, readA.bytesRead)
+          .equals(bufferB.subarray(0, readB.bytesRead))
+      )
+        return false;
+    }
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+  }
+}
+
+async function isCopyOfMainCheckout(args: {
+  workspaceRealPath: string;
+  filePath: string;
+  mainFilePath: string | null;
+  size: number;
+}): Promise<boolean> {
+  if (args.mainFilePath === null) return false;
+  try {
+    const mainStats = await fs.lstat(args.mainFilePath);
+    if (!mainStats.isFile() || mainStats.size !== args.size) return false;
+    const mainRealPath = await fs.realpath(args.mainFilePath);
+    const relative = path.relative(args.workspaceRealPath, mainRealPath);
+    if (!relative.startsWith("..") && !path.isAbsolute(relative)) return false;
+    return await sameContents(args.filePath, mainRealPath);
   } catch {
     return false;
   }
@@ -285,19 +332,7 @@ async function moveEntry(source: string, destination: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  try {
-    await fs.rename(source, destination);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-    await fs.cp(source, destination, {
-      recursive: true,
-      errorOnExist: true,
-      force: false,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
-    });
-    await fs.rm(source, { recursive: true, force: true });
-  }
+  await fs.rename(source, destination);
 }
 
 export async function keepIgnoredFiles(args: {
@@ -340,6 +375,7 @@ export async function keepIgnoredFiles(args: {
     .filter((entry) => entry !== "" && !isRegenerableIgnoredEntry(entry));
   if (entries.length === 0) return [];
   const mainPath = await readMainCheckoutPath(workspacePath, args.signal);
+  const workspaceRealPath = await fs.realpath(workspacePath);
   const moved: string[] = [];
   for (const entry of entries) {
     throwIfProvisionAborted(args.signal);
@@ -350,11 +386,13 @@ export async function keepIgnoredFiles(args: {
       if (stats.isFile()) {
         if (stats.size === 0) continue;
         if (
-          await isCopyOfMainCheckout(
-            source,
-            mainPath === null ? null : path.join(mainPath, relative),
-            stats.size,
-          )
+          await isCopyOfMainCheckout({
+            workspaceRealPath,
+            filePath: source,
+            mainFilePath:
+              mainPath === null ? null : path.join(mainPath, relative),
+            size: stats.size,
+          })
         )
           continue;
       }
@@ -485,6 +523,25 @@ async function removeAbandonedAttemptWorktree(args: {
       `Branch ${args.branchName} is still checked out at ${holder} by an earlier attempt, and that worktree has uncommitted changes, so it was left alone. Remove it to retry.`,
     );
   }
+  await assertNoUnsavedWork(holder, args.signal);
+  await assertNoWorktreeLocalState(holder, args.signal);
+  await experimental_killProcessesWithCwdUnder({ directories: [holder] });
+  const keptPath = keptFilesPathForWorktree({
+    worktreesRoot: args.ownWorktreesRoot,
+    worktreePath: holder,
+    removedAt: Date.now(),
+  });
+  const kept = await keepIgnoredFiles({
+    workspacePath: holder,
+    keptPath,
+    signal: args.signal,
+  });
+  if (kept.length > 0)
+    emitOutput(
+      args.onProgress,
+      "kept-ignored-files",
+      `Moved ${kept.length} gitignored ${kept.length === 1 ? "path" : "paths"} from ${holder} to ${keptPath} (${kept.slice(0, 3).join(", ")})`,
+    );
   const startedAt = Date.now();
   emitStep({
     onProgress: args.onProgress,
@@ -1119,7 +1176,7 @@ async function removeDirectoryIfEmpty(pathToRemove: string): Promise<void> {
   }
 }
 
-async function assertNoWorktreeLocalState(
+export async function assertNoWorktreeLocalState(
   workspacePath: string,
   signal: AbortSignal | undefined,
 ): Promise<void> {
