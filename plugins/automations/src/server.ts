@@ -31,9 +31,9 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(automationRpcContract, createRpcHandlers(service));
   registerAutomationCli({ bb, service });
 
-  bb.events.on("experimental_thread.settled", (event) => {
-    settleAutomationRunsForThread(bb, db, event);
-  });
+  bb.events.on("experimental_thread.settled", (event) =>
+    settleAutomationRunsForThread(bb, db, event),
+  );
 
   bb.background.service("automation-sweep", {
     async start(signal) {

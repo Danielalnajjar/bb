@@ -237,7 +237,7 @@ async function reuseTargetThreadForRun(
   });
   await bb.sdk.threads.send({
     threadId: args.targetThreadId,
-    mode: "steer-if-active",
+    mode: "queue-if-active",
     input: [
       {
         type: "text",
@@ -383,17 +383,23 @@ function settledRunOutcome(
   }
 }
 
-export function settleAutomationRunsForThread(
-  bb: Pick<BbPluginApi, "realtime" | "pluginId">,
+export async function settleAutomationRunsForThread(
+  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
   db: Db,
   event: PluginThreadSettledEvent,
-): void {
+): Promise<void> {
   if (event.outcome === "deleted") {
     disableAutomationsForDeletedThreadEvent(bb, db, event.thread.id);
   }
   const outcome = settledRunOutcome(bb.pluginId, event);
   if (outcome === null) return;
   const threadId = event.thread.id;
+  if (
+    (event.outcome === "completed" || event.outcome === "failed") &&
+    (await automationMessageStillWaiting(bb, threadId))
+  ) {
+    return;
+  }
   const runs = listRunningAutomationRunsByThread(db, threadId);
   const now = Date.now();
   const changedProjects = new Set<string>();
@@ -413,6 +419,33 @@ export function settleAutomationRunsForThread(
       "automations-changed",
       "automation-runs-changed",
     ]);
+  }
+}
+
+async function automationMessageStillWaiting(
+  bb: ReconcileApi & Pick<BbPluginApi, "pluginId">,
+  threadId: string,
+): Promise<boolean> {
+  try {
+    const thread = sdkThreadSchema.parse(
+      await bb.sdk.threads.get({ threadId }),
+    );
+    if (
+      thread.status === "active" ||
+      thread.status === "starting" ||
+      thread.status === "pending"
+    ) {
+      return true;
+    }
+    const queued = z
+      .array(z.object({ originPluginId: z.string().nullish() }).passthrough())
+      .parse(await bb.sdk.threads.queue.list({ threadId }));
+    return queued.some((entry) => entry.originPluginId === bb.pluginId);
+  } catch (error) {
+    bb.log.warn(
+      `Could not check thread ${threadId} for a queued automation message; closing its running automation runs: ${errorMessage(error)}`,
+    );
+    return false;
   }
 }
 

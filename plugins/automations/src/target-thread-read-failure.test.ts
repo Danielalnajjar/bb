@@ -235,7 +235,7 @@ describe("target threads whose last turn failed", () => {
     );
     expect(host.harness.sdk.callsTo("threads.send")[0]?.[0]).toMatchObject({
       threadId: THREAD_ID,
-      mode: "steer-if-active",
+      mode: "queue-if-active",
       input: [
         {
           type: "text",

@@ -2133,6 +2133,68 @@ describe("automations server plugin harness", () => {
     await harness.dispose();
   });
 
+  it("queues a target-thread run behind the running turn and closes it only after its own turn", async () => {
+    const host = await bootAutomationsPlugin();
+    const { harness } = host;
+    const automation = await createAgentAutomation(harness, {
+      name: "Hourly check",
+      targetThreadId: THREAD_ID,
+    });
+    const target = {
+      status: "active" as "active" | "idle",
+      queued: [] as ReturnType<typeof makeQueueEntry>[],
+    };
+    const thread = () => ({
+      ...makeThreadResponse({ id: THREAD_ID, projectId: PROJECT_ID }),
+      archivedAt: null,
+      deletedAt: null,
+      status: target.status,
+    });
+    harness.sdk.stub("threads.get", async () => thread());
+    harness.sdk.stub("threads.queue.list", async () => target.queued);
+    const settleCompleted = () =>
+      harness.emitThreadEvent("experimental_thread.settled", {
+        outcome: "completed",
+        thread: thread(),
+        lastAssistantText: "done",
+      });
+
+    await harness.callRpc("automations_run", {
+      projectId: PROJECT_ID,
+      automationId: automation.id,
+    });
+    await vi.waitFor(() =>
+      expect(harness.sdk.callsTo("threads.send")).toHaveLength(1),
+    );
+    expect(harness.sdk.callsTo("threads.send")[0]?.[0]).toMatchObject({
+      threadId: THREAD_ID,
+      mode: "queue-if-active",
+    });
+    target.queued = [
+      makeQueueEntry({ threadId: THREAD_ID, originPluginId: "automations" }),
+    ];
+
+    target.status = "idle";
+    await settleCompleted();
+    expect(await listRuns(harness, automation.id)).toEqual([
+      expect.objectContaining({ status: "running", threadId: THREAD_ID }),
+    ]);
+
+    target.status = "active";
+    target.queued = [];
+    await settleCompleted();
+    expect(await listRuns(harness, automation.id)).toEqual([
+      expect.objectContaining({ status: "running" }),
+    ]);
+
+    target.status = "idle";
+    await settleCompleted();
+    expect(await listRuns(harness, automation.id)).toEqual([
+      expect.objectContaining({ status: "succeeded", threadId: THREAD_ID }),
+    ]);
+    await harness.dispose();
+  });
+
   async function failScheduledRun(harness: FakePluginHost["harness"]) {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
