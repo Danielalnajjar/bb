@@ -299,13 +299,17 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
 
   post(routes.createQueuedMessage, async (context, payload) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
+    const source = getRequestSource(context);
     const { senderThreadId } = attributeToVerifiedCaller(
       deps.logger,
-      getRequestSource(context),
+      source,
       { senderThreadId: payload.senderThreadId, originPluginId: undefined },
     );
     const queuedMessage = await createQueuedMessageForThread(deps, {
       payload: { ...payload, senderThreadId },
+      // A plugin's queued message drains as that plugin's send, as
+      // threads.send already records for plugins.
+      originPluginId: source.kind === "plugin" ? source.pluginId : null,
       senderUserId: getRequestUser(context),
       thread,
     });

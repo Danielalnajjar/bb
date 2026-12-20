@@ -352,7 +352,7 @@ function reportProviderBridgeExit(
   });
 }
 
-async function waitForReconnectingDaemon(
+export async function waitForReconnectingDaemon(
   deps: WorkSessionDeps,
   hostId: string,
 ): Promise<void> {

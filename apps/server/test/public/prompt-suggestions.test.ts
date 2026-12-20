@@ -1,12 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createPendingInteraction } from "@bb/db";
+import {
+  claimNextQueuedThreadMessageGroup,
+  createPendingInteraction,
+  listQueuedThreadMessages,
+} from "@bb/db";
 import {
   encodeClientTurnRequestIdNumber,
   threadScope,
   turnScope,
 } from "@bb/domain";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerHostRpcResponder } from "../helpers/host-rpc.js";
 import { readJson } from "../helpers/json.js";
 import {
@@ -113,18 +117,31 @@ function api(
   threadId: string,
   suffix = "",
   body?: unknown,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return Promise.resolve(
     harness.app.request(
       `/api/v1/threads/${threadId}/experimental/prompt-suggestion${suffix}`,
       body === undefined
-        ? {}
+        ? { headers }
         : {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", ...headers },
             body: JSON.stringify(body),
           },
     ),
+  );
+}
+
+const PLUGIN_TOKEN = "test-plugin-caller-token";
+
+/** Requests carrying PLUGIN_TOKEN resolve as the verified plugin "side-chat". */
+function verifyTestPluginCaller(harness: TestAppHarness): void {
+  const resolve = harness.pluginService.resolveRpcCaller.bind(harness.pluginService);
+  vi.spyOn(harness.pluginService, "resolveRpcCaller").mockImplementation((token) =>
+    token === PLUGIN_TOKEN
+      ? { ok: true, caller: { kind: "plugin", pluginId: "side-chat" } }
+      : resolve(token),
   );
 }
 
@@ -535,6 +552,231 @@ describe("experimental prompt suggestions", () => {
         text: null,
       });
       expect(await readMetrics(harness)).toContain('"reason":"no-session"');
+    });
+  });
+});
+
+describe("experimental prompt suggestions: review fixes", () => {
+  it("refuses mode and sample requests from plugins and agents but serves their reads", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, project, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("x") }),
+      });
+      verifyTestPluginCaller(harness);
+      const agent = seedThread(harness.deps, { projectId: project.id });
+      const callers: Record<string, Record<string, string>> = {
+        plugin: { "x-bb-plugin-caller": PLUGIN_TOKEN },
+        agent: {
+          "x-bb-cli": "1",
+          "x-bb-caller-thread": agent.id,
+          "x-bb-caller-thread-token": harness.deps.threadTokens.issue(agent.id),
+        },
+      };
+      for (const headers of Object.values(callers)) {
+        const mode = await api(harness, thread.id, "/mode", { mode: "automatic" }, headers);
+        expect(mode.status).toBe(403);
+        const sample = await api(
+          harness,
+          thread.id,
+          "/sample",
+          { trigger: "button", sourceTurnId },
+          headers,
+        );
+        expect(sample.status).toBe(403);
+        expect((await api(harness, thread.id, "", undefined, headers)).status).toBe(200);
+      }
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        mode: "button",
+      });
+      expect(responder.requests).toHaveLength(0);
+
+      const app = { "x-bb-app-surface": "web" };
+      expect(
+        (await api(harness, thread.id, "/mode", { mode: "automatic" }, app)).status,
+      ).toBe(200);
+      expect(
+        (
+          await api(
+            harness,
+            thread.id,
+            "/sample",
+            { trigger: "automatic", sourceTurnId },
+            app,
+          )
+        ).status,
+      ).toBe(200);
+      expect(responder.requests).toHaveLength(1);
+    });
+  });
+
+  it("records a plugin's queued message as that plugin's, so its turn is not the owner's", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedOwnerThread(harness, { status: "active" });
+      verifyTestPluginCaller(harness);
+      const queue = (headers: Record<string, string>) =>
+        harness.app.request(`/api/v1/threads/${thread.id}/queued-messages`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify({ input: [{ type: "text", text: "from a plugin" }] }),
+        });
+      expect((await queue({ "x-bb-plugin-caller": PLUGIN_TOKEN })).status).toBe(201);
+      expect((await queue({ "x-bb-app-surface": "web" })).status).toBe(201);
+      expect(
+        listQueuedThreadMessages(harness.db, thread.id).map((row) => ({
+          origin: row.origin,
+          originPluginId: row.originPluginId,
+        })),
+      ).toEqual([
+        { origin: "plugin", originPluginId: "side-chat" },
+        { origin: null, originPluginId: null },
+      ]);
+    });
+  });
+
+  it("is ineligible while the drain holds a claimed queued message", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("x") }),
+      });
+      seedQueuedMessage(harness.deps, {
+        threadId: thread.id,
+        content: [{ type: "text", text: "next thing" }],
+      });
+      expect(
+        claimNextQueuedThreadMessageGroup(harness.db, harness.deps.hub, thread.id, () => true),
+      ).toHaveLength(1);
+      expect(listQueuedThreadMessages(harness.db, thread.id)).toHaveLength(0);
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        eligible: false,
+        reason: "queued",
+      });
+      const sample = await api(harness, thread.id, "/sample", {
+        trigger: "button",
+        sourceTurnId,
+      });
+      expect(sample.status).toBe(409);
+      expect(responder.requests).toHaveLength(0);
+    });
+  });
+
+  it("keeps a newer turn's pending sample when an older one settles late", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment, host, session, sourceTurnId } =
+        seedOwnerThread(harness);
+      const releases: Array<() => void> = [];
+      registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: async ({ command }) => {
+          await new Promise<void>((resolve) => releases.push(resolve));
+          const expected =
+            command.type === "thread.prompt_suggestion.sample"
+              ? command.expectedProviderTurnId
+              : "";
+          return {
+            ok: true,
+            result: sampleResult(`after ${expected}`, expected),
+          };
+        },
+      });
+      const first = api(harness, thread.id, "/sample", {
+        trigger: "button",
+        sourceTurnId,
+      });
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      const latest = seedTurn(harness, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        index: 2,
+      });
+      const second = api(harness, thread.id, "/sample", {
+        trigger: "button",
+        sourceTurnId: latest,
+      });
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      releases[0]!();
+      await first;
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        sourceTurnId: latest,
+        status: "pending",
+      });
+      releases[1]!();
+      await expect(readJson(await second)).resolves.toMatchObject({
+        sourceTurnId: latest,
+        status: "ready",
+        text: "after codex-turn-2",
+      });
+    });
+  });
+
+  it("drops an automatic sample when the owner switches to Button before it lands", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: async () => {
+          await gate;
+          return { ok: true, result: sampleResult("not asked for") };
+        },
+      });
+      await api(harness, thread.id, "/mode", { mode: "automatic" });
+      const pending = api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await vi.waitFor(() => expect(responder.requests).toHaveLength(1));
+      await api(harness, thread.id, "/mode", { mode: "button" });
+      release();
+      await expect(readJson(await pending)).resolves.toMatchObject({
+        mode: "button",
+        status: "none",
+        text: null,
+      });
+      expect(await readMetrics(harness)).toContain('"outcome":"dropped"');
+    });
+  });
+
+  it("rechecks the mode after waiting for a reconnecting host and sends nothing once it is Off", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("x") }),
+      });
+      let reconnect!: () => void;
+      const reconnected = new Promise<void>((resolve) => {
+        reconnect = resolve;
+      });
+      vi.spyOn(harness.deps.hub, "hasDaemonForHost").mockReturnValueOnce(false);
+      const wait = vi
+        .spyOn(harness.deps.hub, "waitForDaemonForHost")
+        .mockImplementationOnce(() => reconnected.then(() => true));
+      await api(harness, thread.id, "/mode", { mode: "automatic" });
+      const pending = api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await vi.waitFor(() => expect(wait).toHaveBeenCalled());
+      await api(harness, thread.id, "/mode", { mode: "off" });
+      reconnect();
+      await expect(readJson(await pending)).resolves.toMatchObject({
+        mode: "off",
+        status: "none",
+      });
+      expect(responder.requests).toHaveLength(0);
+      expect(await readMetrics(harness)).toContain('"reason":"before-dispatch"');
     });
   });
 });

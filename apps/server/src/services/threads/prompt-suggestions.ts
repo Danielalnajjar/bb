@@ -5,6 +5,7 @@ import {
   events,
   getThread,
   getThreadPluginMetadata,
+  hasClaimedQueuedThreadMessages,
   listPendingInteractionsByThread,
   listQueuedThreadMessages,
   patchThreadPluginMetadata,
@@ -27,6 +28,7 @@ import { z } from "zod";
 import { ApiError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
 import { runLiveHostCommand } from "../hosts/live-command.js";
+import { waitForReconnectingDaemon } from "../hosts/online-rpc.js";
 import { requirePublicThread } from "../lib/entity-lookup.js";
 import {
   isMachineText,
@@ -201,7 +203,12 @@ export function promptSuggestionEligibility(
   ) {
     return ineligible("pending-interaction");
   }
-  if (listQueuedThreadMessages(db, thread.id).length > 0) {
+  // A claimed row is a queued message the drain is already dispatching; the
+  // queue listing hides it, so check it separately.
+  if (
+    listQueuedThreadMessages(db, thread.id).length > 0 ||
+    hasClaimedQueuedThreadMessages(db, thread.id)
+  ) {
     return ineligible("queued");
   }
   const source = latestCompletedSource(db, thread.id);
@@ -367,6 +374,17 @@ function failureReason(error: unknown): string {
   return "error";
 }
 
+/**
+ * The owner's current mode still allows a result for this trigger: an
+ * automatic sample needs Automatic, a button sample Button or Automatic.
+ */
+function modeAllows(
+  mode: PromptSuggestionMode,
+  trigger: PromptSuggestionSampleRequest["trigger"],
+): boolean {
+  return trigger === "automatic" ? mode === "automatic" : mode !== "off";
+}
+
 export async function samplePromptSuggestion(
   deps: AppDeps,
   threadId: string,
@@ -391,7 +409,7 @@ export async function samplePromptSuggestion(
       { details: { reason: eligibility.reason } },
     );
   }
-  if (mode === "off" || (request.trigger === "automatic" && mode !== "automatic")) {
+  if (!modeAllows(mode, request.trigger)) {
     writeMetrics(deps, {
       threadId,
       sourceTurnId: request.sourceTurnId,
@@ -440,6 +458,29 @@ export async function samplePromptSuggestion(
   return stateFor(deps.db, requirePublicThread(deps.db, threadId));
 }
 
+class PromptSuggestionDroppedError extends Error {}
+
+/** The entry still answers the thread's latest owner turn in a mode that wants it. */
+function isStillCurrent(
+  db: DbConnection,
+  threadId: string,
+  entry: SuggestionEntry,
+  trigger: PromptSuggestionSampleRequest["trigger"],
+): boolean {
+  const eligibility = promptSuggestionEligibility(db, requirePublicThread(db, threadId));
+  return (
+    eligibility.eligible &&
+    eligibility.sourceTurnId === entry.sourceTurnId &&
+    modeAllows(readPromptSuggestionMode(db, threadId), trigger)
+  );
+}
+
+/** Forget this entry only; a newer turn's entry for the thread stays. */
+function forgetEntry(db: DbConnection, threadId: string, entry: SuggestionEntry): void {
+  const map = entries(db);
+  if (map.get(threadId) === entry) map.delete(threadId);
+}
+
 async function runSample(
   deps: AppDeps,
   args: {
@@ -462,6 +503,13 @@ async function runSample(
   };
   try {
     const environment = requireThreadHostCommandEnvironment({ db: deps.db, thread });
+    // The live-command path can wait for a reconnecting daemon; do that wait
+    // first so the owner's mode and the source turn are rechecked right
+    // before provider work starts.
+    await waitForReconnectingDaemon(deps, environment.hostId);
+    if (!isStillCurrent(deps.db, thread.id, entry, args.trigger)) {
+      throw new PromptSuggestionDroppedError();
+    }
     const result = await runLiveHostCommand(deps, {
       command: {
         type: "thread.prompt_suggestion.sample",
@@ -478,17 +526,10 @@ async function runSample(
       PRODUCT_PROMPT_VARIANT,
       args.lastOwnerText,
     );
-    const after = requirePublicThread(deps.db, thread.id);
-    const afterEligibility = promptSuggestionEligibility(deps.db, after);
-    const stillCurrent =
-      afterEligibility.eligible &&
-      afterEligibility.sourceTurnId === entry.sourceTurnId &&
-      readPromptSuggestionMode(deps.db, thread.id) !== "off";
+    const stillCurrent = isStillCurrent(deps.db, thread.id, entry, args.trigger);
     entry.status = offered === null ? "empty" : "ready";
     entry.text = offered;
-    if (!stillCurrent) {
-      entries(deps.db).delete(thread.id);
-    }
+    if (!stillCurrent) forgetEntry(deps.db, thread.id, entry);
     writeMetrics(deps, {
       ...base,
       outcome: stillCurrent ? (offered === null ? "empty" : "ready") : "dropped",
@@ -501,10 +542,12 @@ async function runSample(
   } catch (error) {
     entry.status = "failed";
     entry.text = null;
+    const dropped = error instanceof PromptSuggestionDroppedError;
+    if (dropped) forgetEntry(deps.db, thread.id, entry);
     writeMetrics(deps, {
       ...base,
-      outcome: "failed",
-      reason: failureReason(error),
+      outcome: dropped ? "dropped" : "failed",
+      ...(dropped ? { reason: "before-dispatch" } : { reason: failureReason(error) }),
       latencyMs: Date.now() - startedAt,
     });
   } finally {

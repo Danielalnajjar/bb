@@ -160,6 +160,7 @@ export function createAutomaticQueuedMessageGroupEligibility(
 
 export interface CreateQueuedMessageForThreadArgs {
   payload: CreateQueuedMessageRequest;
+  originPluginId?: string | null;
   senderUserId: string | null;
   thread: Thread;
 }
@@ -224,6 +225,9 @@ export async function createQueuedMessageForThread(
           content: input,
           senderThreadId,
           senderUserId: args.senderUserId,
+          ...(args.originPluginId
+            ? { origin: "plugin" as const, originPluginId: args.originPluginId }
+            : {}),
           model: execution.model,
           reasoningLevel: execution.reasoningLevel,
           permissionMode: execution.permissionMode,
