@@ -1114,6 +1114,52 @@ describe("dispatchCommand", () => {
     expect(interrupted).toEqual({ providerCheckpointId: null });
   });
 
+  it("samples a prompt suggestion only from the requested environment's runtime", async () => {
+    const oldRuntime = createRuntime();
+    const newRuntime = createRuntime();
+    const runtimes = [oldRuntime, newRuntime];
+    const manager = new RuntimeManager({
+      createRuntime: () => runtimes.shift()!,
+      provisionWorkspace: async () => createWorkspace(),
+    });
+    await manager.ensureEnvironment({ environmentId: "env-old", workspacePath: WORKSPACE_PATH });
+    await manager.ensureEnvironment({ environmentId: "env-new", workspacePath: WORKSPACE_PATH });
+    oldRuntime.setIdle("thread-1");
+    const options = {
+      dataDir: "/tmp/bb-data",
+      logger: silentLogger,
+      eventSink: { emit: vi.fn(), flush: vi.fn(async () => undefined) },
+      fetchProjectAttachment: async () => {
+        throw new Error("Unexpected project attachment fetch");
+      },
+      fetchPluginHostArtifact: fetchDispatchTestArtifact,
+      ...unexpectedProviderMaintenance,
+      runtimeManager: manager,
+      threadStorageRootPath: "/tmp/bb-thread-storage",
+    };
+    const sample = (environmentId: string) =>
+      dispatchCommand(
+        {
+          type: "thread.prompt_suggestion.sample",
+          environmentId,
+          threadId: "thread-1",
+          expectedProviderTurnId: "turn-1",
+          prompt: "predict",
+        },
+        options,
+      );
+
+    await expect(sample("env-new")).rejects.toThrow(
+      "No provider runtime available for thread thread-1",
+    );
+    expect(oldRuntime.samplePromptSuggestion).not.toHaveBeenCalled();
+
+    newRuntime.setIdle("thread-1");
+    await sample("env-new");
+    expect(newRuntime.samplePromptSuggestion).toHaveBeenCalledTimes(1);
+    expect(oldRuntime.samplePromptSuggestion).not.toHaveBeenCalled();
+  });
+
   it("treats thread.stop as successful when no runtime holds the thread", async () => {
     const manager = new RuntimeManager({
       createRuntime: () => createRuntime(),

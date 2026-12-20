@@ -544,10 +544,11 @@ const commandHandlers: CommandHandlerMap = {
   // Runs outside the thread lane (command-router.ts) so a sample never
   // delays the owner's next turn; the runtime refuses without a live session.
   "thread.prompt_suggestion.sample": async (command, options) => {
-    const owners = options.runtimeManager.listThreadOwnerEntries(
-      command.threadId,
-    );
-    const owner = owners[0];
+    // Only the requested environment's live session may answer: an old
+    // environment can still hold a moved thread until its next resume.
+    const owner = options.runtimeManager
+      .listThreadOwnerEntries(command.threadId)
+      .find((entry) => entry.environmentId === command.environmentId);
     if (owner === undefined) {
       throw new ExpectedCommandDispatchError(
         "unknown_thread_runtime",
