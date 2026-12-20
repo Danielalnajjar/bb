@@ -58,11 +58,12 @@ export function observeClaudeUsage(
   const kind = message as { type?: unknown; subtype?: unknown };
   if (kind.type === "system" && kind.subtype === "init") {
     const init = initMessageSchema.safeParse(message);
+    const model = init.success ? (init.data.model?.trim() ?? "") : "";
     return init.success
       ? {
           ...current,
           apiKeySource: init.data.apiKeySource,
-          model: init.data.model ?? null,
+          model: model.length > 0 ? model : null,
         }
       : { ...current, apiKeySource: null, model: null };
   }
@@ -320,6 +321,13 @@ export async function requestClaudePromptSuggestion(args: {
         throw new PromptSuggestionRequestError("provider", "output too long");
       }
       if (message.type !== "result") continue;
+      // A recovered background-task result is not the answer to this prompt.
+      if (
+        (message as { origin?: { kind?: unknown } }).origin?.kind ===
+        "task-notification"
+      ) {
+        continue;
+      }
       if (attemptedTool) {
         throw new PromptSuggestionRequestError("provider", "attempted a tool");
       }

@@ -645,7 +645,7 @@ it("refuses when the session's init reports a Fable model, whatever the configur
       turnId: "turn-a",
     });
     await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
-    turn.query.close();
+    (turn.query.close as () => void)();
     await settle(bridge);
     suggestionQueries[0]!.emit(result(providerThreadId, "too late"));
     const answer = await pending;
@@ -678,5 +678,60 @@ it("refuses when the session's init reports a Fable model, whatever the configur
     });
     expect(errorMessage(refused)).toBe("usage: model-unknown");
     expect(suggestionQueries).toHaveLength(1);
+  });
+it("skips a task-notification result in the fork and answers with the prompt's own result", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-fork-task-notification";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(turn.query, providerThreadId, "turn-a");
+    await settle(bridge);
+    const pending = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
+    suggestionQueries[0]!.emit({
+      ...result(providerThreadId, "background task finished"),
+      origin: { kind: "task-notification" },
+    } as SDKMessage);
+    suggestionQueries[0]!.emit(result(providerThreadId, "open the PR"));
+    await expect(pending).resolves.toMatchObject({
+      result: { sourceTurnId: "turn-a", text: "open the PR" },
+    });
+  });
+
+  it("refuses while a changed environment waits for the session rebuild", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-env-changed";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(turn.query, providerThreadId, "turn-a");
+    await settle(bridge);
+
+    const applyFlagSettings = turn.query.applyFlagSettings as ReturnType<
+      typeof vi.fn
+    >;
+    applyFlagSettings.mockRejectedValueOnce(new Error("settings refused"));
+    const failed = await request(bridge, "turn/start", {
+      threadId,
+      providerThreadId,
+      clientRequestId: "creq_cdefghjkmn",
+      input: [{ type: "text", text: "next step" }],
+      options: options(),
+      additionalWorkspaceWriteRoots: ["/tmp/other-root"],
+      config: { envVars: { ANTHROPIC_API_KEY: "test-placeholder" } },
+    });
+    expect(failed.error).toBeDefined();
+    expect(sessionQueries).toHaveLength(1);
+
+    const refused = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(refused)).toBe("usage: session-changing");
+    expect(suggestionQueries).toHaveLength(0);
   });
 });

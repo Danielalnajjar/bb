@@ -312,6 +312,9 @@ interface ThreadSession {
   // What this resident session reported about its login and plan limits;
   // a new resident session starts unobserved.
   usage: ClaudeUsageObservation;
+  // The environment this session was launched with; its usage evidence
+  // says nothing about any other.
+  launchEnvSignature: string;
 }
 
 interface SuggestionState {
@@ -1331,6 +1334,7 @@ function createThreadSession(attachment: ThreadAttachment): ThreadSession {
     permissionEscalationBySubagentParentToolUseId: new Map(),
     permissionEscalationByToolUseId: new Map(),
     usage: UNOBSERVED_USAGE,
+    launchEnvSignature: attachment.envSignature,
   };
   seedModelContextWindowHint(
     threadSession,
@@ -1801,21 +1805,29 @@ async function handlePromptSuggestionSample(
     );
     return;
   }
+  // A pending rebuild or a changed environment means the fork would run
+  // with settings this session's usage evidence never covered.
+  const unchanged = (): boolean =>
+    threadSession.restartBeforeNextTurn === null &&
+    threadSession.launchEnvSignature === attachment.envSignature;
   const current = (): boolean =>
     threadAttachments.get(params.threadId) === attachment &&
     !attachment.closing &&
     attachment.residentSession === threadSession &&
     !threadSession.closing &&
     !threadSession.streamEnded &&
+    unchanged() &&
     state.completedProviderTurnId === sourceTurnId;
   const observation = threadSession.usage;
   const configuredModel = attachment.liveSettings.model ?? null;
   const model = configuredModel ?? observation.model;
-  const refusal = promptSuggestionRefusal(
-    observation,
-    configuredModel,
-    strictMcpConfigUnlessManaged().strictMcpConfig === true,
-  );
+  const refusal = unchanged()
+    ? promptSuggestionRefusal(
+        observation,
+        configuredModel,
+        strictMcpConfigUnlessManaged().strictMcpConfig === true,
+      )
+    : "session-changing";
   if (refusal !== null || model === null) {
     logPromptSuggestion(params.threadId, `sample refused: ${refusal}`);
     sendError(

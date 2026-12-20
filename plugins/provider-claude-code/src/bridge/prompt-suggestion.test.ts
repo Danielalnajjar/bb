@@ -170,6 +170,18 @@ describe("observeClaudeUsage", () => {
       subtype: "init",
     } as unknown as SDKMessage);
     expect(badInit).toMatchObject({ apiKeySource: null, model: null });
+    for (const blank of ["", "   "]) {
+      const blankModel = observeClaudeUsage(allowedState, {
+        type: "system",
+        subtype: "init",
+        apiKeySource: "none",
+        model: blank,
+      } as unknown as SDKMessage);
+      expect(blankModel.model).toBeNull();
+      expect(promptSuggestionRefusal(blankModel, null, true)).toBe(
+        "model-unknown",
+      );
+    }
     expect(promptSuggestionRefusal(badInit, "claude-opus-5-5", true)).toBe(
       "model-unknown",
     );
