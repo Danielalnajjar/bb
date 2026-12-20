@@ -32,6 +32,7 @@ interface OwnerTurn {
   originPluginId?: string;
   systemMessageKind?: "child-completed";
   status?: "completed" | "failed";
+  source?: "spawn" | "tell";
 }
 
 /** One request → accepted → completed turn, as the stored events record it. */
@@ -68,7 +69,7 @@ function seedTurn(
         ? { systemMessageKind: args.systemMessageKind }
         : {}),
       request: { method: "turn/start", params: {} },
-      source: "tell",
+      source: args.source ?? "tell",
     },
   });
   seedEvent(harness.deps, {
@@ -304,6 +305,19 @@ describe("experimental prompt suggestions", () => {
           { initiator: "agent", senderThreadId: worker.id },
         );
         void project;
+        return { threadId: thread.id, sourceTurnId };
+      },
+    },
+    {
+      label:
+        "a thread's first turn, which an agent, plugin or fork may have written",
+      reason: "not-owner-turn",
+      setup: (harness) => {
+        const { thread, sourceTurnId } = seedOwnerThread(
+          harness,
+          {},
+          { source: "spawn" },
+        );
         return { threadId: thread.id, sourceTurnId };
       },
     },
@@ -682,6 +696,33 @@ describe("experimental prompt suggestions: review fixes", () => {
         { origin: "plugin", originPluginId: "side-chat" },
         { origin: null, originPluginId: null },
       ]);
+    });
+  });
+
+  it("drops the sample when the host is still away after the reconnect wait", async () => {
+    await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
+      const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("x") }),
+      });
+      vi.spyOn(harness.deps.hub, "hasDaemonForHost").mockReturnValue(false);
+      vi.spyOn(harness.deps.hub, "waitForDaemonForHost").mockResolvedValue(
+        false,
+      );
+      const response = await api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await expect(readJson(response)).resolves.toMatchObject({
+        status: "none",
+      });
+      expect(responder.requests).toHaveLength(0);
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"reason":"before-dispatch"',
+      );
     });
   });
 

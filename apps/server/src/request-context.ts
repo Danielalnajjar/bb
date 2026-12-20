@@ -199,30 +199,6 @@ interface CallerAttribution {
   originPluginId: string | undefined;
 }
 
-/**
- * Fills a send's omitted provenance from the verified caller: an agent
- * thread's send to another thread names that thread, and a plugin's send
- * names that plugin. A thread's send to itself stays unattributed, as the CLI
- * sends it.
- */
-export function fillOmittedCallerAttribution(
-  source: RequestSource,
-  targetThreadId: string,
-  claim: CallerAttribution,
-): CallerAttribution {
-  if (
-    source.kind === "agent" &&
-    claim.senderThreadId === undefined &&
-    source.threadId !== targetThreadId
-  ) {
-    return { ...claim, senderThreadId: source.threadId };
-  }
-  if (source.kind === "plugin" && claim.originPluginId === undefined) {
-    return { ...claim, originPluginId: source.pluginId };
-  }
-  return claim;
-}
-
 export function attributeToVerifiedCaller(
   logger: { warn(fields: object, message: string): void },
   source: RequestSource,

@@ -9,6 +9,7 @@ import {
   PluginComposerHostProvider,
   type PluginComposerHost,
 } from "@/components/plugin/plugin-composer-host";
+import { mergePromptSuggestionState } from "../cache-owners/prompt-suggestion-cache-owner";
 import { REALTIME_THREAD_CHANGE_REGISTRY } from "../cache-owners/realtime-cache-registry";
 import { usePromptSuggestion } from "./prompt-suggestion";
 
@@ -271,6 +272,60 @@ describe("usePromptSuggestion", () => {
         text: "next",
       }),
     );
+  });
+
+  it("keeps the owner's later mode when an earlier sample answers last", async () => {
+    answers.GET = [() => state({ mode: "automatic" })];
+    const view = renderSuggestion();
+    await waitFor(() => expect(view.result.current?.state).not.toBeNull());
+    const late = deferred();
+    answers.sample = [() => late.promise];
+    answers.mode = [() => state({ mode: "off" })];
+    answers.GET = [() => state({ mode: "off" })];
+    let sampled!: Promise<unknown>;
+    act(() => {
+      sampled = view.result.current!.sample({
+        trigger: "automatic",
+        sourceTurnId: "turn-1",
+      });
+    });
+    await waitFor(() => expect(calls).toContain("sample"));
+    await act(async () => {
+      await view.result.current!.setMode("off");
+    });
+    await act(async () => {
+      late.resolve(
+        state({ mode: "automatic", status: "ready", text: "too late" }),
+      );
+      await sampled;
+    });
+    await waitFor(() =>
+      expect(view.result.current?.state).toMatchObject({
+        mode: "off",
+        text: null,
+      }),
+    );
+  });
+
+  it("lets a retried sample's pending state replace a failure", () => {
+    expect(
+      mergePromptSuggestionState(
+        state({ status: "failed" }),
+        state({ status: "pending" }),
+      ),
+    ).toMatchObject({ status: "pending" });
+    expect(
+      mergePromptSuggestionState(
+        state({ status: "ready", text: "next" }),
+        state({ status: "none" }),
+      ),
+    ).toMatchObject({ status: "ready" });
+    expect(
+      mergePromptSuggestionState(
+        state({ status: "ready", text: "next" }),
+        state({ status: "none", mode: "off" }),
+      ),
+    ).toMatchObject({ status: "none", mode: "off" });
   });
 
   it("offers nothing inside a sent-message or queued-message editor", async () => {

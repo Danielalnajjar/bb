@@ -215,6 +215,8 @@ it.each([
   ["an unreadable usage", { error: true }],
   ["missing credits", usage({ credits: null })],
   ["a credits balance it cannot read", usage({ balance: null })],
+  ["a credits balance that is not a number", usage({ balance: "" })],
+  ["a credits balance with stray text", usage({ balance: "4723.44 USD" })],
   [
     "unlimited credits",
     usage({ credits: { hasCredits: true, unlimited: true, balance: null } }),
@@ -300,6 +302,34 @@ it("keeps the first read's credits even when that read refuses", async () => {
     /^usage: credits balance changed/u,
   );
   expect(loggedMethods()).not.toContain("thread/sample");
+}, 30_000);
+
+it("latches a moved balance even when that read's plan windows are malformed", async () => {
+  startFakeCodex({
+    sampleText: "now run the tests",
+    rateLimitReads: [
+      usage(),
+      usage({ balance: "4720.0000000000", primary: { usedPercent: null } }),
+      usage(),
+    ],
+  });
+  await startThread();
+  const first = await completeTurn(2);
+  sample(3, first);
+  expect((await harness.waitForResponse(3)).error).toBeUndefined();
+  const second = await completeTurn(4, "and the lint");
+  sample(5, second);
+  expect((await harness.waitForResponse(5)).error?.message).toMatch(
+    /^usage: credits balance changed/u,
+  );
+  const third = await completeTurn(6, "and the docs");
+  sample(7, third);
+  expect((await harness.waitForResponse(7)).error?.message).toMatch(
+    /^usage: credits balance changed/u,
+  );
+  expect(
+    loggedMethods().filter((method) => method === "thread/sample"),
+  ).toHaveLength(1);
 }, 30_000);
 
 it("refuses a pooled session, whose usage this host cannot read", async () => {

@@ -1,8 +1,8 @@
 import type { PromptSuggestionState } from "@bb/server-contract";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-const settled = (status: PromptSuggestionState["status"]) =>
-  status === "ready" || status === "empty" || status === "failed";
+const finished = (status: PromptSuggestionState["status"]) =>
+  status === "ready" || status === "empty";
 
 export function mergePromptSuggestionState(
   previous: PromptSuggestionState | undefined,
@@ -10,10 +10,11 @@ export function mergePromptSuggestionState(
 ): PromptSuggestionState {
   if (
     previous !== undefined &&
-    next.status === "pending" &&
-    settled(previous.status) &&
+    (next.status === "pending" || next.status === "none") &&
+    finished(previous.status) &&
     previous.sourceTurnId === next.sourceTurnId &&
-    previous.mode === next.mode
+    previous.mode === next.mode &&
+    previous.eligible === next.eligible
   ) {
     return previous;
   }
@@ -28,4 +29,12 @@ export function storePromptSuggestionState(
   queryClient.setQueryData<PromptSuggestionState>(key, (previous) =>
     mergePromptSuggestionState(previous, next),
   );
+}
+
+export function replacePromptSuggestionState(
+  queryClient: QueryClient,
+  key: QueryKey,
+  next: PromptSuggestionState,
+): void {
+  queryClient.setQueryData<PromptSuggestionState>(key, next);
 }

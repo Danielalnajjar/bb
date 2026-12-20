@@ -2928,6 +2928,34 @@ const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
 const PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS = 10_000;
 const PROMPT_SUGGESTION_MAX_USED_PERCENT = 60;
 
+const promptSuggestionCreditsSchema = z
+  .object({
+    hasCredits: z.boolean().nullable().optional(),
+    unlimited: z.boolean().nullable().optional(),
+    balance: z.string().nullable().optional(),
+  })
+  .passthrough();
+const promptSuggestionCreditsReadSchema = z
+  .object({
+    rateLimits: z
+      .object({ credits: promptSuggestionCreditsSchema.nullable().optional() })
+      .passthrough(),
+    rateLimitsByLimitId: z
+      .record(
+        z.string(),
+        z
+          .object({
+            credits: promptSuggestionCreditsSchema.nullable().optional(),
+          })
+          .passthrough(),
+      )
+      .nullable()
+      .optional(),
+  })
+  .passthrough();
+type PromptSuggestionCreditsRead = z.infer<
+  typeof promptSuggestionCreditsReadSchema
+>;
 const promptSuggestionUsageWindowSchema = z
   .object({ usedPercent: z.number() })
   .passthrough();
@@ -2935,15 +2963,6 @@ const promptSuggestionUsageSnapshotSchema = z
   .object({
     primary: promptSuggestionUsageWindowSchema.nullable().optional(),
     secondary: promptSuggestionUsageWindowSchema.nullable().optional(),
-    credits: z
-      .object({
-        hasCredits: z.boolean().nullable().optional(),
-        unlimited: z.boolean().nullable().optional(),
-        balance: z.string().nullable().optional(),
-      })
-      .passthrough()
-      .nullable()
-      .optional(),
     spendControlReached: z.boolean().nullable().optional(),
     rateLimitReachedType: z.string().nullable().optional(),
   })
@@ -2959,6 +2978,7 @@ const promptSuggestionUsageSchema = z
   })
   .passthrough();
 type PromptSuggestionUsage = z.infer<typeof promptSuggestionUsageSchema>;
+const PROMPT_SUGGESTION_BALANCE_PATTERN = /^\d+(?:\.\d+)?$/u;
 
 const promptSuggestionCreditBaselines = new WeakMap<
   CodexAppServerConnection,
@@ -2966,31 +2986,33 @@ const promptSuggestionCreditBaselines = new WeakMap<
 >();
 const promptSuggestionCreditStops = new WeakSet<CodexAppServerConnection>();
 
-function promptSuggestionSnapshots(
-  usage: PromptSuggestionUsage,
-): PromptSuggestionUsage["rateLimits"][] {
-  return [usage.rateLimits, ...Object.values(usage.rateLimitsByLimitId ?? {})];
-}
-
 function promptSuggestionCredits(
-  usage: PromptSuggestionUsage,
+  read: PromptSuggestionCreditsRead,
 ): { ok: true; credits: string } | { ok: false; refusal: string } {
-  const credits = usage.rateLimits.credits;
+  const credits = read.rateLimits.credits;
   if (credits === null || credits === undefined) {
     return { ok: false, refusal: "credits unreadable" };
   }
   if (credits.unlimited === true)
     return { ok: false, refusal: "unlimited credits" };
-  if (credits.hasCredits !== false && typeof credits.balance !== "string") {
+  if (
+    credits.hasCredits !== false &&
+    !PROMPT_SUGGESTION_BALANCE_PATTERN.test(credits.balance ?? "")
+  ) {
     return { ok: false, refusal: "credits unreadable" };
   }
+  const snapshots = [
+    read.rateLimits,
+    ...Object.values(read.rateLimitsByLimitId ?? {}),
+  ];
   return {
     ok: true,
     credits: JSON.stringify(
-      promptSuggestionSnapshots(usage).map((snapshot) =>
+      snapshots.map((snapshot) =>
         snapshot.credits
           ? [
               snapshot.credits.hasCredits ?? null,
+              snapshot.credits.unlimited ?? null,
               snapshot.credits.balance ?? null,
             ]
           : null,
@@ -3002,7 +3024,10 @@ function promptSuggestionCredits(
 function promptSuggestionPlanRefusal(
   usage: PromptSuggestionUsage,
 ): string | null {
-  const snapshots = promptSuggestionSnapshots(usage);
+  const snapshots = [
+    usage.rateLimits,
+    ...Object.values(usage.rateLimitsByLimitId ?? {}),
+  ];
   const windows = snapshots.flatMap((snapshot) =>
     [snapshot.primary, snapshot.secondary].flatMap((window) =>
       window ? [window] : [],
@@ -3035,12 +3060,12 @@ async function readPromptSuggestionUsageRefusal(
 ): Promise<string | null> {
   if (promptSuggestionCreditStops.has(connection))
     return "credits balance changed";
-  let usage: PromptSuggestionUsage;
+  let read: PromptSuggestionCreditsRead;
   try {
-    usage = await connection.request({
+    read = await connection.request({
       method: "account/rateLimits/read",
       params: { excludeResetCreditDetails: true },
-      resultSchema: promptSuggestionUsageSchema,
+      resultSchema: promptSuggestionCreditsReadSchema,
       timeoutMs: PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS,
     });
   } catch {
@@ -3048,7 +3073,7 @@ async function readPromptSuggestionUsageRefusal(
   }
   if (promptSuggestionCreditStops.has(connection))
     return "credits balance changed";
-  const credits = promptSuggestionCredits(usage);
+  const credits = promptSuggestionCredits(read);
   if (!credits.ok) return credits.refusal;
   const baseline = promptSuggestionCreditBaselines.get(connection);
   if (baseline === undefined) {
@@ -3057,7 +3082,9 @@ async function readPromptSuggestionUsageRefusal(
     promptSuggestionCreditStops.add(connection);
     return "credits balance changed";
   }
-  return promptSuggestionPlanRefusal(usage);
+  const usage = promptSuggestionUsageSchema.safeParse(read);
+  if (!usage.success) return "plan usage unreadable";
+  return promptSuggestionPlanRefusal(usage.data);
 }
 
 interface PendingPromptSuggestionSample {

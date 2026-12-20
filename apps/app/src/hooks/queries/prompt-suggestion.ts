@@ -10,6 +10,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { usePluginComposerHost } from "@/components/plugin/plugin-composer-host";
 import {
   mergePromptSuggestionState,
+  replacePromptSuggestionState,
   storePromptSuggestionState,
 } from "@/hooks/cache-owners/prompt-suggestion-cache-owner";
 import { request } from "@/lib/api";
@@ -75,13 +76,13 @@ export function usePromptSuggestion({
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
-      const startedAt = Date.now();
+      const generation = modeGeneration.current;
       const next = await fetchPromptSuggestionState(threadId!, signal);
-      const cached = queryClient.getQueryState<PromptSuggestionState>(queryKey);
-      if (cached?.data !== undefined && cached.dataUpdatedAt > startedAt) {
-        return cached.data;
+      const cached = queryClient.getQueryData<PromptSuggestionState>(queryKey);
+      if (generation !== modeGeneration.current && cached !== undefined) {
+        return cached;
       }
-      return mergePromptSuggestionState(cached?.data, next);
+      return mergePromptSuggestionState(cached, next);
     },
     enabled: threadId !== null && thread !== undefined,
     staleTime: 0,
@@ -115,10 +116,13 @@ export function usePromptSuggestion({
     async (args: { trigger: "automatic" | "button"; sourceTurnId: string }) => {
       if (threadId === null) throw new Error("No thread");
       const key = queryKey;
+      const generation = modeGeneration.current;
       const state = promptSuggestionStateSchema.parse(
         await postJson(promptSuggestionPath(threadId, "/sample"), args),
       );
-      storePromptSuggestionState(queryClient, key, state);
+      if (generation === modeGeneration.current) {
+        storePromptSuggestionState(queryClient, key, state);
+      }
       return state;
     },
     [queryClient, queryKey, threadId],
@@ -127,8 +131,11 @@ export function usePromptSuggestion({
   const revalidate = useCallback(async () => {
     if (threadId === null) return null;
     const key = queryKey;
+    const generation = modeGeneration.current;
     const state = await fetchPromptSuggestionState(threadId);
-    storePromptSuggestionState(queryClient, key, state);
+    if (generation === modeGeneration.current) {
+      replacePromptSuggestionState(queryClient, key, state);
+    }
     return state;
   }, [queryClient, queryKey, threadId]);
 

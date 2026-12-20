@@ -150,10 +150,15 @@ function firstText(request: TurnRequestEventData): string | null {
   return null;
 }
 
-/** Only a direct, visible owner send counts; captains are top-level threads. */
+/**
+ * Only a direct, visible owner send to an existing thread counts; captains are
+ * top-level threads. A thread's first turn never counts: an agent, a plugin or
+ * a fork can create a thread with input that reads as the owner's.
+ */
 function isOwnerRequest(request: TurnRequestEventData): boolean {
   const text = firstText(request);
   return (
+    request.source === "tell" &&
     request.initiator === "user" &&
     request.senderThreadId === null &&
     request.originPluginId === undefined &&
@@ -167,8 +172,8 @@ export function promptSuggestionEligibility(
   thread: ThreadRow,
 ): PromptSuggestionEligibility {
   if (thread.providerId !== "codex") return ineligible("provider");
-  // An owner's fork is his conversation too; who sent each turn is checked
-  // below, so a fork's source and origin kind do not exclude it.
+  // An owner's fork is his conversation too; only his later sends to it
+  // count, so a fork's source and origin kind do not exclude it.
   if (
     thread.parentThreadId !== null ||
     thread.lifecycleOwnerThreadId !== null ||
@@ -535,7 +540,10 @@ async function runSample(
     // first so the owner's mode and the source turn are rechecked right
     // before provider work starts.
     await waitForReconnectingDaemon(deps, environment.hostId);
-    if (!isStillCurrent(deps.db, thread.id, entry, args.trigger)) {
+    if (
+      !deps.hub.hasDaemonForHost(environment.hostId) ||
+      !isStillCurrent(deps.db, thread.id, entry, args.trigger)
+    ) {
       throw new PromptSuggestionDroppedError();
     }
     const result = await runLiveHostCommand(deps, {

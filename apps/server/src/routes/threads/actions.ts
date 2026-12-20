@@ -98,7 +98,6 @@ import {
 import { archiveThreadAndChildren } from "../../services/threads/thread-archive.js";
 import {
   attributeToVerifiedCaller,
-  fillOmittedCallerAttribution,
   getRequestSource,
   getRequestUser,
 } from "../../request-context.js";
@@ -237,17 +236,12 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
   const keyedSends = new Map<string, Promise<SendMessageResponse>>();
   post(routes.send, async (context, payload) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
-    const source = getRequestSource(context);
     const attributedPayload = {
       ...payload,
-      ...fillOmittedCallerAttribution(
-        source,
-        thread.id,
-        attributeToVerifiedCaller(deps.logger, source, {
-          senderThreadId: payload.senderThreadId,
-          originPluginId: payload.originPluginId,
-        }),
-      ),
+      ...attributeToVerifiedCaller(deps.logger, getRequestSource(context), {
+        senderThreadId: payload.senderThreadId,
+        originPluginId: payload.originPluginId,
+      }),
     };
     const senderUserId = getRequestUser(context);
     const key = context.req.header(IDEMPOTENCY_KEY_HEADER);
@@ -306,14 +300,10 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
   post(routes.createQueuedMessage, async (context, payload) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
     const source = getRequestSource(context);
-    const { senderThreadId } = fillOmittedCallerAttribution(
-      source,
-      thread.id,
-      attributeToVerifiedCaller(deps.logger, source, {
-        senderThreadId: payload.senderThreadId,
-        originPluginId: undefined,
-      }),
-    );
+    const { senderThreadId } = attributeToVerifiedCaller(deps.logger, source, {
+      senderThreadId: payload.senderThreadId,
+      originPluginId: undefined,
+    });
     const queuedMessage = await createQueuedMessageForThread(deps, {
       payload: { ...payload, senderThreadId },
       // A plugin's queued message drains as that plugin's send, as

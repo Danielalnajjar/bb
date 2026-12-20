@@ -1,9 +1,6 @@
 import { listQueuedThreadMessages } from "@bb/db";
 import { describe, expect, it, vi } from "vitest";
-import {
-  attributeToVerifiedCaller,
-  fillOmittedCallerAttribution,
-} from "../../src/request-context.js";
+import { attributeToVerifiedCaller } from "../../src/request-context.js";
 import { textInput } from "../helpers/prompt-input.js";
 import {
   seedThread,
@@ -73,93 +70,6 @@ describe("caller attribution", () => {
         "Request named a sender thread other than the verified caller",
       );
     });
-  });
-
-  it("records a verified agent as the sender when its request names no sender", async () => {
-    await withTestHarness(async (harness) => {
-      const {
-        environment,
-        project,
-        thread: target,
-      } = seedThreadFixture(harness, {
-        session: { id: "host-caller-omitted" },
-        environment: { path: "/tmp/host-caller-omitted" },
-        thread: { status: "idle" },
-      });
-      seedThreadRuntimeState(harness.deps, {
-        environmentId: environment.id,
-        providerThreadId: "provider-caller-omitted",
-        threadId: target.id,
-      });
-      const agent = seedThread(harness.deps, { projectId: project.id });
-      const response = await harness.app.request(
-        `/api/v1/threads/${target.id}/send`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-bb-cli": "1",
-            "x-bb-caller-thread": agent.id,
-            "x-bb-caller-thread-token": harness.deps.threadTokens.issue(
-              agent.id,
-            ),
-          },
-          body: JSON.stringify({
-            input: textInput("From another thread, unattributed"),
-            mode: "steer-if-active",
-            sendAt: Date.now() + 60 * 60_000,
-          }),
-        },
-      );
-      expect(response.status).toBe(200);
-      expect(
-        listQueuedThreadMessages(harness.db, target.id).map(
-          (message) => message.senderThreadId,
-        ),
-      ).toEqual([agent.id]);
-    });
-  });
-
-  it("fills only omitted provenance, and leaves a thread's send to itself unattributed", () => {
-    const none = { senderThreadId: undefined, originPluginId: undefined };
-    expect(
-      fillOmittedCallerAttribution(
-        { kind: "plugin", pluginId: "side-chat" },
-        "thr_t",
-        none,
-      ),
-    ).toEqual({ senderThreadId: undefined, originPluginId: "side-chat" });
-    expect(
-      fillOmittedCallerAttribution(
-        { kind: "agent", threadId: "thr_t" },
-        "thr_t",
-        none,
-      ),
-    ).toEqual(none);
-    expect(
-      fillOmittedCallerAttribution(
-        { kind: "agent", threadId: "thr_a" },
-        "thr_t",
-        {
-          senderThreadId: "thr_a",
-          originPluginId: undefined,
-        },
-      ),
-    ).toEqual({ senderThreadId: "thr_a", originPluginId: undefined });
-    expect(
-      fillOmittedCallerAttribution(
-        { kind: "app", surface: "web" },
-        "thr_t",
-        none,
-      ),
-    ).toEqual(none);
-    expect(
-      fillOmittedCallerAttribution(
-        { kind: "cli", unverifiedThreadId: null },
-        "thr_t",
-        none,
-      ),
-    ).toEqual(none);
   });
 
   it("keeps a verified plugin's own id when it names another plugin, and leaves other callers' claims alone", () => {
