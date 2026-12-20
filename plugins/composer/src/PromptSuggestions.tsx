@@ -26,7 +26,7 @@
  * SOFTWARE.
  */
 import {
-  internal_DO_NOT_USE_usePromptSuggestion as usePromptSuggestion,
+  internal_DO_NOT_USE_usePromptSuggestion as hostUsePromptSuggestion,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -76,6 +76,12 @@ export function levenshtein(a: string, b: string): number {
     previous = current;
   }
   return previous[b.length]!;
+}
+
+function usePromptSuggestion(args: { threadId: string | null }) {
+  return typeof hostUsePromptSuggestion === "function"
+    ? hostUsePromptSuggestion(args)
+    : null;
 }
 
 export function useComposerPromptSuggestion({
