@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
-  events,
+  getLatestCompletedThreadContextClearSequence,
+  getLatestStoredThreadEventOfTypes,
   getThread,
   getThreadPluginMetadata,
   hasClaimedQueuedThreadMessages,
@@ -10,7 +10,6 @@ import {
   type DbConnection,
 } from "@bb/db";
 import {
-  THREAD_CONTEXT_CLEAR_OPERATION,
   turnRequestEventDataSchema,
   type TurnRequestEventData,
 } from "@bb/domain";
@@ -89,21 +88,17 @@ function latestCompletedSource(
   db: DbConnection,
   threadId: string,
 ): CompletedSource | null {
-  const accepted = db
-    .select({ turnId: events.turnId, data: events.data, sequence: events.sequence })
-    .from(events)
-    .where(and(eq(events.threadId, threadId), eq(events.type, "turn/input/accepted")))
-    .orderBy(desc(events.sequence))
-    .limit(1)
-    .get();
+  const accepted = getLatestStoredThreadEventOfTypes(db, {
+    threadId,
+    types: ["turn/input/accepted"],
+    afterSequence: -1,
+  });
   if (!accepted?.turnId) return null;
-  const requested = db
-    .select({ data: events.data })
-    .from(events)
-    .where(and(eq(events.threadId, threadId), eq(events.type, "client/turn/requested")))
-    .orderBy(desc(events.sequence))
-    .limit(1)
-    .get();
+  const requested = getLatestStoredThreadEventOfTypes(db, {
+    threadId,
+    types: ["client/turn/requested"],
+    afterSequence: -1,
+  });
   if (!requested) return null;
   const acceptedData = acceptedDataSchema.safeParse(JSON.parse(accepted.data));
   const request = turnRequestEventDataSchema.safeParse(JSON.parse(requested.data));
@@ -114,42 +109,25 @@ function latestCompletedSource(
   ) {
     return null;
   }
-  const latest = db
-    .select({
-      type: events.type,
-      data: events.data,
-      sequence: events.sequence,
-      turnId: events.turnId,
-    })
-    .from(events)
-    .where(
-      and(
-        eq(events.threadId, threadId),
-        or(
-          inArray(events.type, [
-            "client/turn/requested",
-            "turn/completed",
-            "thread/context/cleared",
-            "thread/compacted",
-          ]),
-          and(
-            eq(events.type, "system/operation"),
-            sql`json_extract(${events.data}, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}`,
-          ),
-        ),
-      ),
-    )
-    .orderBy(desc(events.sequence))
-    .limit(1)
-    .get();
-  if (
-    !latest ||
-    latest.sequence <= accepted.sequence ||
-    latest.type !== "turn/completed" ||
-    latest.turnId !== accepted.turnId
-  ) {
+  const latest = getLatestStoredThreadEventOfTypes(db, {
+    threadId,
+    types: [
+      "client/turn/requested",
+      "turn/completed",
+      "thread/context/cleared",
+      "thread/compacted",
+    ],
+    afterSequence: accepted.sequence,
+  });
+  if (!latest || latest.type !== "turn/completed" || latest.turnId !== accepted.turnId) {
     return null;
   }
+  // A context clear after the turn finished leaves nothing to follow.
+  const cleared = getLatestCompletedThreadContextClearSequence(db, {
+    threadId,
+    afterSequence: latest.sequence,
+  });
+  if (cleared !== null) return null;
   const completed = completedDataSchema.safeParse(JSON.parse(latest.data));
   if (!completed.success) return null;
   return {

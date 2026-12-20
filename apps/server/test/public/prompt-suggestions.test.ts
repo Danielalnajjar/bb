@@ -7,6 +7,7 @@ import {
 import { eq } from "drizzle-orm";
 import {
   encodeClientTurnRequestIdNumber,
+  THREAD_CONTEXT_CLEAR_OPERATION,
   threadScope,
   turnScope,
 } from "@bb/domain";
@@ -634,6 +635,30 @@ describe("experimental prompt suggestions: review fixes", () => {
         { origin: "plugin", originPluginId: "side-chat" },
         { origin: null, originPluginId: null },
       ]);
+    });
+  });
+
+  it("is ineligible once the owner clears the context after the turn", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment } = seedOwnerThread(harness);
+      seedEvent(harness.deps, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        providerThreadId: PROVIDER_THREAD_ID,
+        sequence: 20,
+        type: "system/operation",
+        scope: threadScope(),
+        data: {
+          operation: THREAD_CONTEXT_CLEAR_OPERATION,
+          operationId: "clear",
+          status: "completed",
+          message: "Fresh context",
+        },
+      });
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        eligible: false,
+        reason: "no-completed-turn",
+      });
     });
   });
 
