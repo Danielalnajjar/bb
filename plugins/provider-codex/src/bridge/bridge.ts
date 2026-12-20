@@ -2346,7 +2346,18 @@ async function handleTurnStart(
   id: string | number,
   params: TurnStartParamsShape,
 ): Promise<void> {
-  cancelPendingPromptSuggestionSample(params.threadId);
+  const release = markTurnStarting(params.threadId);
+  try {
+    await startTurn(id, params);
+  } finally {
+    release();
+  }
+}
+
+async function startTurn(
+  id: string | number,
+  params: TurnStartParamsShape,
+): Promise<void> {
   let live: LiveSessionForTurn;
   try {
     live = await requireLiveSessionForTurn(params);
@@ -2494,7 +2505,18 @@ async function handleTurnSteer(
   id: string | number,
   params: TurnSteerParamsShape,
 ): Promise<void> {
-  cancelPendingPromptSuggestionSample(params.threadId);
+  const release = markTurnStarting(params.threadId);
+  try {
+    await steerTurn(id, params);
+  } finally {
+    release();
+  }
+}
+
+async function steerTurn(
+  id: string | number,
+  params: TurnSteerParamsShape,
+): Promise<void> {
   const session = sessionsByBbThreadId.get(params.threadId);
   if (
     !session ||
@@ -2904,7 +2926,30 @@ const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
 interface PendingPromptSuggestionSample {
   connection: CodexAppServerConnection;
   requestId: number | null;
-  cancelSent: boolean;
+  /** Answers the BB caller once; a cancel answers "canceled" at once. */
+  canceled: boolean;
+  answerCanceled: () => void;
+}
+
+// Threads whose owner turn or steer is between its arrival here and the
+// provider opening (or refusing) it. A sample is refused for that window so it
+// can never slip in after the start's own cancel ran.
+const turnsStartingByThreadId = new Map<string, number>();
+
+function markTurnStarting(bbThreadId: string): () => void {
+  cancelPendingPromptSuggestionSample(bbThreadId);
+  turnsStartingByThreadId.set(
+    bbThreadId,
+    (turnsStartingByThreadId.get(bbThreadId) ?? 0) + 1,
+  );
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (turnsStartingByThreadId.get(bbThreadId) ?? 1) - 1;
+    if (remaining > 0) turnsStartingByThreadId.set(bbThreadId, remaining);
+    else turnsStartingByThreadId.delete(bbThreadId);
+  };
 }
 
 // At most one sample per BB thread. A new owner turn, a steer or a stop
@@ -2924,17 +2969,18 @@ const codexThreadSampleResultSchema = z
   })
   .passthrough();
 
+/**
+ * Ends the thread's pending sample now: the caller gets "canceled", the slot
+ * is freed for the next sample, and any later provider answer is discarded.
+ * The provider cancel is best effort.
+ */
 function cancelPendingPromptSuggestionSample(bbThreadId: string): void {
   const pending = pendingPromptSuggestionSamples.get(bbThreadId);
-  if (
-    pending === undefined ||
-    pending.requestId === null ||
-    pending.cancelSent ||
-    pending.connection.exited
-  ) {
-    return;
-  }
-  pending.cancelSent = true;
+  if (pending === undefined) return;
+  pendingPromptSuggestionSamples.delete(bbThreadId);
+  pending.canceled = true;
+  pending.answerCanceled();
+  if (pending.requestId === null || pending.connection.exited) return;
   void pending.connection
     .request({
       method: "thread/sample/cancel",
@@ -2979,6 +3025,7 @@ async function handlePromptSuggestionSample(
     return;
   }
   if (
+    turnsStartingByThreadId.has(params.threadId) ||
     session.openCodexTurnIds.size > 0 ||
     session.responseOpenedTurns.size > 0 ||
     pendingPromptSuggestionSamples.has(params.threadId)
@@ -2993,7 +3040,13 @@ async function handlePromptSuggestionSample(
   const pending: PendingPromptSuggestionSample = {
     connection,
     requestId: null,
-    cancelSent: false,
+    canceled: false,
+    answerCanceled: () =>
+      sendError(
+        id,
+        BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+        "canceled: prompt suggestion sample failed",
+      ),
   };
   pendingPromptSuggestionSamples.set(params.threadId, pending);
   const startedAt = Date.now();
@@ -3013,6 +3066,7 @@ async function handlePromptSuggestionSample(
         pending.requestId = requestId;
       },
     });
+    if (pending.canceled) return;
     if (result.sourceTurnId !== params.expectedProviderTurnId) {
       sendError(
         id,
@@ -3030,8 +3084,13 @@ async function handlePromptSuggestionSample(
       latencyMs: Date.now() - startedAt,
     });
   } catch (error) {
+    if (pending.canceled) return;
     const code = promptSuggestionErrorCode(error);
-    if (code === "timeout") cancelPendingPromptSuggestionSample(params.threadId);
+    if (code === "timeout") {
+      // Free the slot and tell the provider; this caller gets "timeout".
+      pending.answerCanceled = () => undefined;
+      cancelPendingPromptSuggestionSample(params.threadId);
+    }
     // The message carries only the code: provider errors can echo text.
     sendError(
       id,

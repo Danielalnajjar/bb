@@ -197,3 +197,48 @@ it("cancels a pending sample when the owner starts the next turn, without delayi
     methods.lastIndexOf("turn/start"),
   );
 }, 30_000);
+
+it("answers canceled at once and frees the slot when the provider ignores the cancel", async () => {
+  startFakeCodex({ sampleText: "late guess", sampleDelayMs: 4_000, sampleIgnoreCancel: true });
+  await startThread();
+  const turnId = await completeTurn(2);
+
+  sample(3, turnId);
+  await waitFor(() => loggedMethods().includes("thread/sample"), "sample sent");
+  const nextTurnId = await completeTurn(4, "actually, use the env var");
+  const canceledAt = Date.now();
+  const canceled = await harness.waitForResponse(3);
+  expect(Date.now() - canceledAt).toBeLessThan(1_000);
+  expect(canceled.error?.message).toMatch(/^canceled:/u);
+  expect(canceled.result).toBeUndefined();
+
+  // The first RPC is still hung at the provider; a new sample is not blocked.
+  sample(5, nextTurnId);
+  await waitFor(
+    () => loggedMethods().filter((method) => method === "thread/sample").length === 2,
+    "second sample sent",
+  );
+  const second = await harness.waitForResponse(5);
+  expect(second.error).toBeUndefined();
+  expect(second.result).toMatchObject({ sourceTurnId: nextTurnId, text: "late guess" });
+  // The first answer arrived meanwhile and was discarded: one reply per id.
+  expect(harness.messages.filter((message) => message.id === 3)).toHaveLength(1);
+}, 30_000);
+
+it("refuses a sample that arrives while the next turn is starting", async () => {
+  startFakeCodex({ sampleText: "slipped in" });
+  await startThread();
+  const turnId = await completeTurn(2);
+
+  harness.sendRequest(3, "turn/start", {
+    threadId: THREAD_ID,
+    providerThreadId,
+    clientRequestId: "creq_cccccccccc",
+    input: [{ type: "text", text: "next owner turn", mentions: [] }],
+    options: { ...FULL_ACCESS_SESSION_OPTIONS },
+  });
+  sample(4, turnId);
+  expect((await harness.waitForResponse(4)).error?.message).toMatch(/^busy:/u);
+  expect((await harness.waitForResponse(3)).error).toBeUndefined();
+  expect(loggedMethods()).not.toContain("thread/sample");
+}, 30_000);

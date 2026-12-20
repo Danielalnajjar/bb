@@ -422,6 +422,8 @@ function fakeSampleSettings() {
     map: mapPath ? JSON.parse(readFileSync(mapPath, "utf8")) : null,
     delayMs: Number(script?.sampleDelayMs ?? env.FAKE_CODEX_SAMPLE_DELAY_MS ?? 0),
     error: script?.sampleError ?? env.FAKE_CODEX_SAMPLE_ERROR ?? null,
+    // A provider that acknowledges a cancel but still answers later.
+    ignoreCancel: script?.sampleIgnoreCancel === true,
   };
 }
 
@@ -479,7 +481,7 @@ function handleThreadSample(id, params) {
 
 function handleThreadSampleCancel(id, params) {
   const timer = pendingSamplesByRequestId.get(params.requestId);
-  if (timer !== undefined) {
+  if (timer !== undefined && !fakeSampleSettings().ignoreCancel) {
     clearTimeout(timer);
     pendingSamplesByRequestId.delete(params.requestId);
     respondError(params.requestId, -32603, "sample canceled");
