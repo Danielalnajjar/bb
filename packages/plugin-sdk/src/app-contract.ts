@@ -6892,7 +6892,7 @@ export interface PluginSdkApp {
    */
   useRealtimeConnectionState(): PluginRealtimeConnectionState;
   /**
-   * First-party composer only (trial): next-message suggestion
+   * First-party composer only: next-message suggestion
    * state for one thread, plus the server actions that change it. Null for
    * non-thread scopes.
    */
@@ -7771,10 +7771,10 @@ export interface PluginSdkApp {
   useComposerView(): ComposerView;
 }
 
-/** Trial, first-party composer only: one thread's next-message suggestion as the server reports it. */
+/** First-party composer only: one thread's next-message suggestion as the server reports it. */
 export type InternalPromptSuggestionState = PromptSuggestionState;
 
-/** Trial, first-party composer only: the composer's handle on one thread's suggestion. */
+/** First-party composer only: the composer's handle on one thread's suggestion. */
 export interface InternalPromptSuggestionApi {
   readonly state: InternalPromptSuggestionState | null;
   setMode(mode: PromptSuggestionMode): Promise<void>;
@@ -7785,6 +7785,6 @@ export interface InternalPromptSuggestionApi {
   }): Promise<InternalPromptSuggestionState>;
   /** Re-reads the server state now, e.g. right before accepting a suggestion. */
   revalidate(): Promise<InternalPromptSuggestionState | null>;
-  /** Fire-and-forget trial metric (numbers only). */
+  /** Fire-and-forget metric (numbers only). */
   recordEvent(event: PromptSuggestionEventRequest): void;
 }

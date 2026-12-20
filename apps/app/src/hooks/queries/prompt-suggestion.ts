@@ -17,7 +17,7 @@ import { appSurfaceRequestInit } from "@/lib/app-surface";
 import { promptSuggestionQueryKeyPrefix } from "./query-keys";
 import { useThread } from "./thread-queries";
 
-// Trial: the composer's read of one thread's next-message suggestion. The
+// The composer's read of one thread's next-message suggestion. The
 // server decides eligibility and mode; this only asks and caches the answer
 // in memory (react-query is not persisted).
 

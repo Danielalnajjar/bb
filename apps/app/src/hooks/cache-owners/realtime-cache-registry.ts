@@ -809,7 +809,7 @@ function dirtyThreadDetailQueriesForBackgroundActivity(
   return dirtyThreadDetailQueries(context);
 }
 
-/** Queue and interaction changes decide suggestion eligibility (trial). */
+/** Queue and interaction changes decide suggestion eligibility. */
 function dirtyThreadPromptSuggestionQueries({
   threadId,
 }: ThreadRealtimeDirtyContext): QueryKey[] {

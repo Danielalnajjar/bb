@@ -26,26 +26,11 @@
  * SOFTWARE.
  */
 
-// Pure text rules for next-message suggestions, shared by the server and the
-// trial's evaluation runner. No I/O here.
+// Pure text rules for next-message suggestions. No I/O here.
 
-/** T3 Code's instruction, verbatim. */
-export const T3_PROMPT_SUGGESTION_PROMPT =
+/** T3 Code's instruction, verbatim; it scored best on the held-out trial cases. */
+export const PROMPT_SUGGESTION_PROMPT =
   "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
-
-/** BB's November prototype instruction (commit 0ee6eec8b5), verbatim. */
-export const NOVEMBER_PROMPT_SUGGESTION_PROMPT =
-  'Predict the next message this user would naturally type in this conversation. Match their wording and brevity, using the latest exchange and their stated intent. Predict their message rather than recommending a new task. Return only JSON with one key, "suggestion": a short message string, or null when no clear next message is supported. This is a prediction request, not permission to carry out the message or use tools.';
-
-export const PROMPT_SUGGESTION_VARIANTS = {
-  t3: T3_PROMPT_SUGGESTION_PROMPT,
-  november: NOVEMBER_PROMPT_SUGGESTION_PROMPT,
-  bb: `${T3_PROMPT_SUGGESTION_PROMPT} If the latest reply asks the user to approve, choose or decide something, reply with nothing.`,
-} as const;
-export type PromptSuggestionVariant = keyof typeof PROMPT_SUGGESTION_VARIANTS;
-
-/** Chosen on the dev split only, before the held-out run (trial eval). */
-export const PRODUCT_PROMPT_VARIANT: PromptSuggestionVariant = "t3";
 
 /**
  * Inputs and outputs that read as machine traffic, not something the owner
@@ -70,30 +55,6 @@ export function isMachineText(text: string): boolean {
 const MAX_SUGGESTION_CHARS = 280;
 const MAX_SUGGESTION_WORDS = 40;
 
-function decodeVariantOutput(
-  raw: string | null,
-  variant: PromptSuggestionVariant,
-): string | null {
-  if (raw === null) return null;
-  if (variant !== "november") return raw;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed) ||
-      Object.keys(parsed).length !== 1 ||
-      !("suggestion" in parsed)
-    ) {
-      return null;
-    }
-    const suggestion = (parsed as { suggestion: unknown }).suggestion;
-    return typeof suggestion === "string" ? suggestion : null;
-  } catch {
-    return null;
-  }
-}
-
 const OUTER_QUOTES: ReadonlyArray<readonly [string, string]> = [
   ['"', '"'],
   ["'", "'"],
@@ -114,12 +75,10 @@ function stripOuterQuotes(text: string): string {
 /** The suggestion to offer, or null when it is not worth offering. */
 export function offerablePromptSuggestion(
   raw: string | null,
-  variant: PromptSuggestionVariant,
   lastOwnerText: string | null,
 ): string | null {
-  const decoded = decodeVariantOutput(raw, variant);
-  if (decoded === null) return null;
-  const text = stripOuterQuotes(decoded.trim());
+  if (raw === null) return null;
+  const text = stripOuterQuotes(raw.trim());
   // Models asked to "reply with nothing" sometimes send a lone dash or ellipsis.
   if (!/[\p{L}\p{N}]/u.test(text)) return null;
   if (text.length > MAX_SUGGESTION_CHARS) return null;

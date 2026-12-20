@@ -1,7 +1,7 @@
 import type { PromptSuggestionState } from "@bb/server-contract";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-// Trial: the one writer of next-message suggestion state into the query cache.
+// The one writer of next-message suggestion state into the query cache.
 
 const settled = (status: PromptSuggestionState["status"]) =>
   status === "ready" || status === "empty" || status === "failed";

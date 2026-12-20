@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Experimental trial API: next-message suggestions for owner-facing Codex
+// Experimental API: next-message suggestions for owner-facing Codex
 // threads. The server decides eligibility and mode; the composer only asks.
 
 export const promptSuggestionModeValues = ["automatic", "button", "off"] as const;

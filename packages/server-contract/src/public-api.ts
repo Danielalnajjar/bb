@@ -1851,7 +1851,7 @@ export const publicApiRoutes = {
       request: noRequest<PathThreadBackgroundTaskId>(),
       response: jsonResponse<OperationResponse>(),
     }),
-    /** Experimental trial: next-message suggestion state for one thread. */
+    /** Experimental: next-message suggestion state for one thread. */
     promptSuggestion: defineRoute({
       path: "/threads/:id/experimental/prompt-suggestion",
       method: "get",
