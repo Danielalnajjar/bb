@@ -1,5 +1,10 @@
 {
   "protocolVersion": 298,
-  "sha256": "83c4df956ce6220f9492ca541d51806f031548df0a0e61222937d7b31ea4908e",
-  "compatibleChanges": []
+  "sha256": "9d7455b3a0d95f7f13e2e71143657a4dc0884387588a0fd6a52becc60d61f9a9",
+  "compatibleChanges": [
+    {
+      "sha256": "9d7455b3a0d95f7f13e2e71143657a4dc0884387588a0fd6a52becc60d61f9a9",
+      "reason": "Rollback from r11 accepts its protocol-299 daemons, which add only a server-to-daemon command this server never sends; contract.test.ts checks 298 and 299 are accepted"
+    }
+  ]
 }
