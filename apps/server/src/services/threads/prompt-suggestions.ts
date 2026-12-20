@@ -71,7 +71,6 @@ const SUGGESTION_PROVIDERS: ReadonlySet<string> = new Set([
   "codex",
   "claude-code",
 ]);
-const NATIVE_SUGGESTION_PROVIDER = "claude-code";
 
 interface CompletedSource {
   sourceTurnId: string;
@@ -149,19 +148,7 @@ function latestCompletedSource(
   };
 }
 
-type OwnerRequestFields = Pick<
-  TurnRequestEventData,
-  | "source"
-  | "initiator"
-  | "senderThreadId"
-  | "originPluginId"
-  | "systemMessageKind"
-  | "input"
->;
-
-function firstText(
-  request: Pick<TurnRequestEventData, "input">,
-): string | null {
+function firstText(request: TurnRequestEventData): string | null {
   for (const input of request.input) {
     if (input.type === "text") return input.text;
   }
@@ -173,7 +160,7 @@ function firstText(
  * top-level threads. A thread's first turn never counts: an agent, a plugin or
  * a fork can create a thread with input that reads as the owner's.
  */
-function isOwnerRequest(request: OwnerRequestFields): boolean {
+function isOwnerRequest(request: TurnRequestEventData): boolean {
   const text = firstText(request);
   return (
     request.source === "tell" &&
@@ -185,22 +172,13 @@ function isOwnerRequest(request: OwnerRequestFields): boolean {
   );
 }
 
-type SuggestionThreadFields = Pick<
-  ThreadRow,
-  | "id"
-  | "providerId"
-  | "parentThreadId"
-  | "lifecycleOwnerThreadId"
-  | "originPluginId"
-  | "visibility"
-  | "archivedAt"
-  | "deletedAt"
->;
-
-function threadIneligibility(
-  thread: SuggestionThreadFields,
-): PromptSuggestionIneligibleReason | null {
-  if (!SUGGESTION_PROVIDERS.has(thread.providerId)) return "provider";
+export function promptSuggestionEligibility(
+  db: DbConnection,
+  thread: ThreadRow,
+): PromptSuggestionEligibility {
+  if (!SUGGESTION_PROVIDERS.has(thread.providerId)) {
+    return ineligible("provider");
+  }
   // An owner's fork is his conversation too; only his later sends to it
   // count, so a fork's source and origin kind do not exclude it.
   if (
@@ -211,17 +189,8 @@ function threadIneligibility(
     thread.archivedAt !== null ||
     thread.deletedAt !== null
   ) {
-    return "thread";
+    return ineligible("thread");
   }
-  return null;
-}
-
-export function promptSuggestionEligibility(
-  db: DbConnection,
-  thread: ThreadRow,
-): PromptSuggestionEligibility {
-  const threadReason = threadIneligibility(thread);
-  if (threadReason !== null) return ineligible(threadReason);
   if (thread.status !== "idle") return ineligible("busy");
   if (
     listPendingInteractionsByThread(db, {
@@ -249,34 +218,6 @@ export function promptSuggestionEligibility(
     expectedProviderTurnId: source.expectedProviderTurnId,
     lastOwnerText: firstText(source.request),
   };
-}
-
-export interface PromptSuggestionSend {
-  initiator: TurnRequestEventData["initiator"];
-  senderThreadId: string | null;
-  originPluginId: string | null;
-  systemMessageKind: TurnRequestEventData["systemMessageKind"];
-  input: TurnRequestEventData["input"];
-}
-
-export function armsNativePromptSuggestion(
-  db: DbConnection,
-  thread: SuggestionThreadFields,
-  send: PromptSuggestionSend,
-): boolean {
-  return (
-    thread.providerId === NATIVE_SUGGESTION_PROVIDER &&
-    threadIneligibility(thread) === null &&
-    readPromptSuggestionMode(db, thread.id) === "automatic" &&
-    isOwnerRequest({
-      source: "tell",
-      initiator: send.initiator,
-      senderThreadId: send.senderThreadId,
-      originPluginId: send.originPluginId ?? undefined,
-      systemMessageKind: send.systemMessageKind,
-      input: send.input,
-    })
-  );
 }
 
 /** A plugin-metadata patch that would set or clear a thread's suggestion mode. */

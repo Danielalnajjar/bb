@@ -1540,15 +1540,6 @@ export function createClaudeDeltaTranslator(
     return statesByThreadId.get(threadId)?.mirror.turnOpen === true;
   }
 
-  function hasLiveBackgroundTasks(threadId: string): boolean {
-    const tasks = statesByThreadId.get(threadId)?.tasksById;
-    if (tasks === undefined) return false;
-    for (const task of tasks.values()) {
-      if (!task.terminal) return true;
-    }
-    return false;
-  }
-
   function setClaudeModelContextWindowHint(
     threadId: string,
     model: string,
@@ -1588,7 +1579,6 @@ export function createClaudeDeltaTranslator(
       commandDescriptionsEnabled = enabled;
     },
     hasOpenTurn,
-    hasLiveBackgroundTasks,
     setClaudeModelContextWindowHint,
     setClaudeReportedContextWindow,
     translate,

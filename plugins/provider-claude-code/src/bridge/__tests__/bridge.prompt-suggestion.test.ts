@@ -176,16 +176,7 @@ function result(sessionId: string, text = "ok"): SDKMessage {
   } as SDKMessage;
 }
 
-function nativeSuggestion(sessionId: string, suggestion: string): SDKMessage {
-  return {
-    type: "prompt_suggestion",
-    suggestion,
-    uuid: randomUUID(),
-    session_id: sessionId,
-  } as SDKMessage;
-}
-
-function options(promptSuggestions: boolean, model?: string): JsonValue {
+function options(model?: string): JsonValue {
   return {
     permissionMode: "accept-edits",
     permissionScope: "workspace",
@@ -193,10 +184,7 @@ function options(promptSuggestions: boolean, model?: string): JsonValue {
     permissionEscalation: "ask",
     instructions: "test",
     ...(model !== undefined ? { model } : {}),
-    providerOptions: {
-      workflowsEnabled: false,
-      ...(promptSuggestions ? { promptSuggestions: true } : {}),
-    },
+    providerOptions: { workflowsEnabled: false },
   };
 }
 
@@ -217,7 +205,7 @@ async function startThread(bridge: Harness, threadId: string): Promise<string> {
   const response = await request(bridge, "thread/start", {
     cwd: "/tmp/worktree",
     instructionMode: "append",
-    options: options(false),
+    options: options(),
     threadId,
   });
   const value = response.result;
@@ -237,7 +225,6 @@ async function runTurn(
   args: {
     threadId: string;
     providerThreadId: string;
-    armed: boolean;
     model?: string;
   },
 ): Promise<{ query: ControlledQuery; call: QueryCall }> {
@@ -248,7 +235,7 @@ async function runTurn(
     providerThreadId: args.providerThreadId,
     clientRequestId: "creq_abcdefghjk",
     input: [{ type: "text", text: "next step" }],
-    options: options(args.armed, args.model),
+    options: options(args.model),
   });
   await vi.waitFor(() => expect(sessionQueries.length).toBeGreaterThan(0));
   const call = sessionCalls.at(-1)!;
@@ -320,276 +307,16 @@ beforeEach(() => {
 });
 
 describe("Claude Code next-message suggestions", () => {
-  it("arms native suggestions only for a requested turn, then returns that turn's own suggestion without a model call", async () => {
+  it("answers a sample with one isolated, unsaved, tool-free fork and leaves the live session alone", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-native-capture";
-    const providerThreadId = await startThread(bridge, threadId);
-
-    const first = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    expect(first.call.options.promptSuggestions).toBe(false);
-    completeTurn(first.query, providerThreadId, "turn-a");
-    await settle(bridge);
-
-    const second = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    expect(sessionCalls).toHaveLength(2);
-    expect(second.call.options).toMatchObject({
-      promptSuggestions: true,
-      resume: providerThreadId,
-    });
-    second.query.emit(assistant(providerThreadId, "turn-b"));
-    second.query.emit(result(providerThreadId));
-    second.query.emit(nativeSuggestion(providerThreadId, "now run the tests"));
-    await settle(bridge);
-
-    const answer = await sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-b",
-    });
-    expect(answer.result).toMatchObject({
-      sourceTurnId: "turn-b",
-      text: "now run the tests",
-      inputTokens: 0,
-      cachedInputTokens: 0,
-      outputTokens: 0,
-    });
-    expect(suggestionCalls).toHaveLength(0);
-  });
-
-  it("waits a bounded time for the native suggestion and answers once it lands", async () => {
-    const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-native-wait";
-    const providerThreadId = await startThread(bridge, threadId);
-    const first = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    completeTurn(first.query, providerThreadId, "turn-a");
-    await settle(bridge);
-    const second = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    second.query.emit(assistant(providerThreadId, "turn-b"));
-    second.query.emit(result(providerThreadId));
-    await settle(bridge);
-
-    const pending = sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-b",
-    });
-    await settle(bridge);
-    second.query.emit(nativeSuggestion(providerThreadId, "ship it"));
-    await expect(pending).resolves.toMatchObject({
-      result: { sourceTurnId: "turn-b", text: "ship it" },
-    });
-    expect(suggestionCalls).toHaveLength(0);
-  });
-
-  it("turns native suggestions off before a non-owner turn runs and drops a stray suggestion", async () => {
-    const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-native-non-owner";
-    const providerThreadId = await startThread(bridge, threadId);
-    const first = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    completeTurn(first.query, providerThreadId, "turn-a");
-    await settle(bridge);
-    const owner = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    expect(owner.call.options.promptSuggestions).toBe(true);
-    owner.query.emit(assistant(providerThreadId, "turn-b"));
-    owner.query.emit(result(providerThreadId));
-    await settle(bridge);
-
-    const worker = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: false,
-    });
-    expect(sessionCalls).toHaveLength(3);
-    expect(worker.call.options.promptSuggestions).toBe(false);
-    worker.query.emit(assistant(providerThreadId, "turn-c"));
-    worker.query.emit(result(providerThreadId));
-    worker.query.emit(nativeSuggestion(providerThreadId, "should never show"));
-    await settle(bridge);
-
-    const stale = await sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-b",
-    });
-    expect(errorMessage(stale)).toMatch(/^stale:/u);
-  });
-
-  it("answers a stale turn with stale and never returns a suggestion that landed after a newer turn started", async () => {
-    const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-native-stale";
-    const providerThreadId = await startThread(bridge, threadId);
-    const first = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    completeTurn(first.query, providerThreadId, "turn-a");
-    await settle(bridge);
-    const second = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: true,
-    });
-    second.query.emit(assistant(providerThreadId, "turn-b"));
-    second.query.emit(result(providerThreadId));
-    await settle(bridge);
-
-    const pending = sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-b",
-    });
-    await settle(bridge);
-    await runTurn(bridge, { threadId, providerThreadId, armed: true });
-    second.query.emit(nativeSuggestion(providerThreadId, "too late"));
-    const answer = await pending;
-    expect(answer.result).toMatchObject({ text: null });
-
-    const old = await sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-a",
-    });
-    expect(errorMessage(old)).toMatch(/^(stale|busy):/u);
-  });
-
-  it.each([
-    {
-      label: "an API key session",
-      apiKeySource: "ANTHROPIC_API_KEY",
-      limit: { status: "allowed" },
-      model: undefined,
-      reason: "api-key",
-    },
-    {
-      label: "extra usage in use",
-      apiKeySource: "none",
-      limit: { status: "allowed", isUsingOverage: true },
-      model: undefined,
-      reason: "overage-in-use",
-    },
-    {
-      label: "a near-limit warning",
-      apiKeySource: "none",
-      limit: { status: "allowed_warning" },
-      model: undefined,
-      reason: "rate-limit-allowed_warning",
-    },
-    {
-      label: "a Fable model",
-      apiKeySource: "none",
-      limit: { status: "allowed" },
-      model: "claude-fable-5-2",
-      reason: "fable-model",
-    },
-  ])(
-    "keeps native suggestions off and refuses Button for $label",
-    async ({ apiKeySource, limit, model, reason }) => {
-      const bridge = createBridgeJsonRpcTestHarness(handleLine);
-      const threadId = `thread-refuse-${reason}`;
-      const providerThreadId = await startThread(bridge, threadId);
-      const first = await runTurn(bridge, {
-        threadId,
-        providerThreadId,
-        armed: true,
-        ...(model !== undefined ? { model } : {}),
-      });
-      completeTurn(
-        first.query,
-        providerThreadId,
-        "turn-a",
-        limit,
-        apiKeySource,
-      );
-      await settle(bridge);
-
-      const owner = await runTurn(bridge, {
-        threadId,
-        providerThreadId,
-        armed: true,
-        ...(model !== undefined ? { model } : {}),
-      });
-      expect(sessionCalls).toHaveLength(1);
-      expect(owner.call.options.promptSuggestions).toBe(false);
-      owner.query.emit(assistant(providerThreadId, "turn-b"));
-      owner.query.emit(result(providerThreadId));
-      await settle(bridge);
-
-      const buttonTurn = await runTurn(bridge, {
-        threadId,
-        providerThreadId,
-        armed: false,
-        ...(model !== undefined ? { model } : {}),
-      });
-      buttonTurn.query.emit(assistant(providerThreadId, "turn-c"));
-      buttonTurn.query.emit(result(providerThreadId));
-      await settle(bridge);
-      const refused = await sample(bridge, {
-        threadId,
-        providerThreadId,
-        turnId: "turn-c",
-      });
-      expect(errorMessage(refused)).toBe(`usage: ${reason}`);
-      expect(suggestionCalls).toHaveLength(0);
-    },
-  );
-
-  it("refuses Button before any rate-limit information has arrived", async () => {
-    const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-refuse-unknown-limits";
+    const threadId = "thread-isolated";
     const providerThreadId = await startThread(bridge, threadId);
     const turn = await runTurn(bridge, {
       threadId,
       providerThreadId,
-      armed: false,
-    });
-    turn.query.emit(init(providerThreadId));
-    turn.query.emit(assistant(providerThreadId, "turn-a"));
-    turn.query.emit(result(providerThreadId));
-    await settle(bridge);
-    const refused = await sample(bridge, {
-      threadId,
-      providerThreadId,
-      turnId: "turn-a",
-    });
-    expect(errorMessage(refused)).toBe("usage: rate-limit-unknown");
-    expect(suggestionCalls).toHaveLength(0);
-  });
-
-  it("answers Button with one isolated, unsaved, tool-free request on the session's model", async () => {
-    const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-button";
-    const providerThreadId = await startThread(bridge, threadId);
-    const turn = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: false,
       model: "claude-opus-5-5",
     });
+    expect(turn.call.options).not.toHaveProperty("promptSuggestions");
     completeTurn(turn.query, providerThreadId, "turn-a");
     await settle(bridge);
 
@@ -610,6 +337,7 @@ describe("Claude Code next-message suggestions", () => {
       model: "claude-opus-5-5",
       settings: expect.objectContaining({ disableAllHooks: true }),
     });
+    expect(call.options).not.toHaveProperty("sessionId");
     expect(call.options.canUseTool).toEqual(expect.any(Function));
     suggestionQueries[0]!.emit(result(providerThreadId, "run the tests"));
     await expect(pending).resolves.toMatchObject({
@@ -621,18 +349,51 @@ describe("Claude Code next-message suggestions", () => {
         outputTokens: 7,
       },
     });
+    expect(suggestionQueries[0]!.close).toHaveBeenCalled();
+    expect(sessionCalls).toHaveLength(1);
+    expect(turn.query.close).not.toHaveBeenCalled();
+    expect(turn.query.interrupt).not.toHaveBeenCalled();
+    expect(turn.query.applyFlagSettings).not.toHaveBeenCalled();
+  });
+
+  it("forks again for each later turn, with no session restart in between", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-each-turn";
+    const providerThreadId = await startThread(bridge, threadId);
+    const first = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(first.query, providerThreadId, "turn-a");
+    await settle(bridge);
+    const one = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
+    suggestionQueries[0]!.emit(result(providerThreadId, "first"));
+    await expect(one).resolves.toMatchObject({ result: { text: "first" } });
+
+    const second = await runTurn(bridge, { threadId, providerThreadId });
+    second.query.emit(assistant(providerThreadId, "turn-b"));
+    second.query.emit(result(providerThreadId));
+    await settle(bridge);
+    const two = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-b",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(2));
+    suggestionQueries[1]!.emit(result(providerThreadId, "second"));
+    await expect(two).resolves.toMatchObject({
+      result: { sourceTurnId: "turn-b", text: "second" },
+    });
     expect(sessionCalls).toHaveLength(1);
   });
 
-  it("fails Button when the isolated request tries a tool, and denies the tool", async () => {
+  it("fails the sample when the fork tries a tool, and denies the tool", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-button-tool";
+    const threadId = "thread-tool";
     const providerThreadId = await startThread(bridge, threadId);
-    const turn = await runTurn(bridge, {
-      threadId,
-      providerThreadId,
-      armed: false,
-    });
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
     completeTurn(turn.query, providerThreadId, "turn-a");
     await settle(bridge);
 
@@ -652,5 +413,139 @@ describe("Claude Code next-message suggestions", () => {
     suggestionQueries[0]!.emit(result(providerThreadId, "run the tests"));
     expect(errorMessage(await pending)).toMatch(/^provider:/u);
     expect(suggestionQueries[0]!.close).toHaveBeenCalled();
+  });
+
+  it("answers stale for an older turn, and busy while a turn is open", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-stale";
+    const providerThreadId = await startThread(bridge, threadId);
+    const first = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(first.query, providerThreadId, "turn-a");
+    await settle(bridge);
+
+    const second = await runTurn(bridge, { threadId, providerThreadId });
+    second.query.emit(assistant(providerThreadId, "turn-b"));
+    await settle(bridge);
+    const busy = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(busy)).toMatch(/^busy:/u);
+
+    second.query.emit(result(providerThreadId));
+    await settle(bridge);
+    const stale = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(stale)).toMatch(/^stale:/u);
+    expect(suggestionQueries).toHaveLength(0);
+  });
+
+  it("never returns a fork's answer once a newer turn has started", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-late";
+    const providerThreadId = await startThread(bridge, threadId);
+    const first = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(first.query, providerThreadId, "turn-a");
+    await settle(bridge);
+
+    const pending = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
+    await runTurn(bridge, { threadId, providerThreadId });
+    suggestionQueries[0]!.emit(result(providerThreadId, "too late"));
+    const answer = await pending;
+    expect(answer.result).toBeUndefined();
+    expect(errorMessage(answer)).toMatch(/^canceled:/u);
+  });
+
+  it.each([
+    {
+      label: "an API key session",
+      apiKeySource: "ANTHROPIC_API_KEY",
+      limit: { status: "allowed" },
+      model: undefined,
+      reason: "api-key",
+    },
+    {
+      label: "extra usage in use",
+      apiKeySource: "none",
+      limit: { status: "allowed", isUsingOverage: true },
+      model: undefined,
+      reason: "overage-in-use",
+    },
+    {
+      label: "an overage rate-limit window",
+      apiKeySource: "none",
+      limit: { status: "allowed", rateLimitType: "overage" },
+      model: undefined,
+      reason: "overage-in-use",
+    },
+    {
+      label: "a near-limit warning",
+      apiKeySource: "none",
+      limit: { status: "allowed_warning" },
+      model: undefined,
+      reason: "rate-limit-allowed_warning",
+    },
+    {
+      label: "a rejected rate limit",
+      apiKeySource: "none",
+      limit: { status: "rejected" },
+      model: undefined,
+      reason: "rate-limit-rejected",
+    },
+    {
+      label: "a Fable model",
+      apiKeySource: "none",
+      limit: { status: "allowed" },
+      model: "claude-fable-5-2",
+      reason: "fable-model",
+    },
+  ])(
+    "refuses $label without a model call",
+    async ({ apiKeySource, limit, model, reason }) => {
+      const bridge = createBridgeJsonRpcTestHarness(handleLine);
+      const threadId = `thread-refuse-${reason}-${apiKeySource}-${String(limit.rateLimitType)}`;
+      const providerThreadId = await startThread(bridge, threadId);
+      const turn = await runTurn(bridge, {
+        threadId,
+        providerThreadId,
+        ...(model !== undefined ? { model } : {}),
+      });
+      completeTurn(turn.query, providerThreadId, "turn-a", limit, apiKeySource);
+      await settle(bridge);
+      const refused = await sample(bridge, {
+        threadId,
+        providerThreadId,
+        turnId: "turn-a",
+      });
+      expect(errorMessage(refused)).toBe(`usage: ${reason}`);
+      expect(suggestionQueries).toHaveLength(0);
+    },
+  );
+
+  it("refuses before any rate-limit information has arrived", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-refuse-unknown-limits";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    turn.query.emit(init(providerThreadId));
+    turn.query.emit(assistant(providerThreadId, "turn-a"));
+    turn.query.emit(result(providerThreadId));
+    await settle(bridge);
+    const refused = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(refused)).toBe("usage: rate-limit-unknown");
+    expect(suggestionQueries).toHaveLength(0);
   });
 });

@@ -481,7 +481,7 @@ it("Button mode offers Suggest again after a failed sample, and says No suggesti
   expect(empty.getByText("No suggestion")).not.toBeNull();
 });
 
-it("a Claude Code thread asks once, shows the native suggestion, inserts it on Tab without sending, and hides it after a newer turn", async () => {
+it("a Claude Code thread asks once, shows the suggestion, inserts it on Tab without sending, and hides it after a newer turn", async () => {
   fake.set(
     "thr_claude",
     ready("x", { sourceTurnId: "claude-turn-a", status: "none", text: null }),
@@ -524,7 +524,7 @@ it("a Claude Code thread asks once, shows the native suggestion, inserts it on T
   await act(async () => {
     fake.set(
       "thr_claude",
-      ready("a late native suggestion", { sourceTurnId: "claude-turn-b" }),
+      ready("a late suggestion", { sourceTurnId: "claude-turn-b" }),
     );
   });
   expect(slot.queryByTestId("ghost")).toBeNull();

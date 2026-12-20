@@ -109,7 +109,6 @@ interface PreparedTurnSubmitCommandBuildArgs {
   runtimeContext: ResolvedThreadRuntimeCommandConfig;
   target: TurnSubmitTarget;
   threadId: string;
-  nativePromptSuggestion: boolean;
 }
 
 interface PrepareTurnSubmitCommandPayloadArgs {
@@ -118,7 +117,6 @@ interface PrepareTurnSubmitCommandPayloadArgs {
   permissionEscalation: PermissionEscalation;
   input: PromptInput[];
   inputGroups?: PromptInput[][];
-  nativePromptSuggestion?: boolean;
   providerThreadId?: string;
   target: TurnSubmitTarget;
   thread: Thread;
@@ -143,7 +141,6 @@ interface RuntimeExecutionOptionsArgs {
   projectId: string;
   providerId: string;
   threadId: string;
-  nativePromptSuggestion: boolean;
 }
 
 interface BuildExecutionOptionsArgs {
@@ -221,16 +218,14 @@ function toRuntimeExecutionOptions(
     input: args.input,
     providerId: args.providerId,
   });
-  const providerOptions = {
-    ...(args.deps.providerRegistry.get(args.providerId)?.deriveProviderOptions({
+  const providerOptions =
+    args.deps.providerRegistry.get(args.providerId)?.deriveProviderOptions({
       threadId: args.threadId,
       projectId: args.projectId,
       model: args.execution.model,
       permissionMode,
       ...(promptMode !== undefined ? { promptMode } : {}),
-    }) ?? {}),
-    ...(args.nativePromptSuggestion ? { promptSuggestions: true } : {}),
-  };
+    }) ?? {};
   const sessionOptions = resolvePendingThreadSessionOptions(
     args.deps.db,
     args.threadId,
@@ -314,7 +309,6 @@ export function buildServerPlacedExecutionOptions(
     projectId: args.thread.projectId,
     providerId: args.thread.providerId,
     threadId: args.thread.id,
-    nativePromptSuggestion: false,
   });
 }
 
@@ -373,7 +367,6 @@ export async function buildThreadStartCommand(
       projectId: args.projectId,
       providerId: args.providerId,
       threadId: args.thread.id,
-      nativePromptSuggestion: false,
     }),
     instructions: runtimeContext.instructions,
     additionalWorkspaceFolders: runtimeContext.additionalWorkspaceFolders,
@@ -415,7 +408,6 @@ function buildPreparedTurnSubmitCommandPayload(
       projectId: args.runtimeContext.projectId,
       providerId: args.runtimeContext.providerId,
       threadId: args.threadId,
-      nativePromptSuggestion: args.nativePromptSuggestion,
     }),
     target: args.target,
     resumeContext: {
@@ -481,7 +473,6 @@ export async function prepareTurnSubmitCommandPayload(
     runtimeContext,
     target: args.target,
     threadId: args.thread.id,
-    nativePromptSuggestion: args.nativePromptSuggestion ?? false,
   });
 }
 

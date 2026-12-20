@@ -109,7 +109,6 @@ import {
   observeClaudeUsage,
   promptSuggestionRefusal,
   PromptSuggestionRequestError,
-  readNativePromptSuggestion,
   requestClaudePromptSuggestion,
   UNOBSERVED_USAGE,
   type ClaudeUsageObservation,
@@ -289,7 +288,6 @@ interface ClaudeSessionRestart {
 }
 
 interface ThreadSession {
-  nativeSuggestions: boolean;
   commandListGeneration: number;
   contextUsageCollector: ClaudeContextUsageCollector;
   session: SdkSession;
@@ -312,25 +310,10 @@ interface ThreadSession {
   permissionEscalationByToolUseId: Map<string, PermissionEscalation | null>;
 }
 
-interface SuggestionTurn {
-  requested: boolean;
-  armed: boolean;
-  resultsSeen: number;
-}
-
-interface CompletedSuggestionTurn {
-  providerTurnId: string | null;
-  requested: boolean | null;
-  native: boolean;
-  text: string | null;
-  settled: boolean;
-  waiters: Set<() => void>;
-}
-
 interface SuggestionState {
-  turn: SuggestionTurn | null;
+  turnOpen: boolean;
   lastAssistantUuid: string | null;
-  completed: CompletedSuggestionTurn | null;
+  completedProviderTurnId: string | null;
   sample: AbortController | null;
 }
 
@@ -1265,9 +1248,9 @@ function createThreadAttachment(
 ): ThreadAttachment {
   const attachment: ThreadAttachment = {
     suggestion: {
-      turn: null,
+      turnOpen: false,
       lastAssistantUuid: null,
-      completed: null,
+      completedProviderTurnId: null,
       sample: null,
     },
     canResumeProviderSession: args.canResumeProviderSession,
@@ -1324,7 +1307,6 @@ function createThreadSession(attachment: ThreadAttachment): ThreadSession {
     })),
   );
   const threadSession: ThreadSession = {
-    nativeSuggestions: attachment.sessionOptions.promptSuggestions === true,
     commandListGeneration: 0,
     contextUsageCollector: new ClaudeContextUsageCollector(),
     session,
@@ -1717,8 +1699,6 @@ function getCurrentThreadSession(
   return threadSession;
 }
 
-const NATIVE_SUGGESTION_WAIT_MS = 20_000;
-
 const usageObservations = new Map<
   string,
   { envSignature: string; observation: ClaudeUsageObservation }
@@ -1734,81 +1714,24 @@ function usageObservation(
     : UNOBSERVED_USAGE;
 }
 
-function suggestionModel(
-  threadId: string,
-  envSignature: string,
-  model: string | undefined,
-): string | null {
-  return model ?? usageObservation(threadId, envSignature).model;
-}
-
-function nativeSuggestionRefusal(
-  threadId: string,
-  envSignature: string,
-  model: string | undefined,
-): string | null {
-  return promptSuggestionRefusal(
-    usageObservation(threadId, envSignature),
-    suggestionModel(threadId, envSignature, model),
-  );
-}
-
 function logPromptSuggestion(threadId: string, message: string): void {
   process.stderr.write(
     `claude bridge: prompt suggestion ${threadId}: ${message}\n`,
   );
 }
 
-function settleCompletedSuggestion(completed: CompletedSuggestionTurn): void {
-  completed.settled = true;
-  const waiters = [...completed.waiters];
-  completed.waiters.clear();
-  for (const wake of waiters) wake();
-}
-
 function resetPromptSuggestionState(attachment: ThreadAttachment): void {
   const state = attachment.suggestion;
   state.sample?.abort();
   state.sample = null;
-  state.turn = null;
-  const completed = state.completed;
-  state.completed = null;
-  if (completed !== null) settleCompletedSuggestion(completed);
+  state.turnOpen = false;
+  state.lastAssistantUuid = null;
+  state.completedProviderTurnId = null;
 }
 
-function applyPromptSuggestionSetting(
-  attachment: ThreadAttachment,
-  requested: boolean,
-  model: string | undefined,
-): void {
+function startPromptSuggestionTurn(attachment: ThreadAttachment): void {
   resetPromptSuggestionState(attachment);
-  const threadId = attachment.threadIdRef.current;
-  const refusal = requested
-    ? nativeSuggestionRefusal(threadId, attachment.envSignature, model)
-    : null;
-  if (refusal !== null) {
-    logPromptSuggestion(threadId, `native off: ${refusal}`);
-  }
-  const wanted = requested && refusal === null;
-  if ((attachment.sessionOptions.promptSuggestions === true) === wanted) {
-    return;
-  }
-  const resident = attachment.residentSession;
-  if (
-    resident !== null &&
-    !resident.streamEnded &&
-    resident.translator.hasLiveBackgroundTasks(threadId)
-  ) {
-    logPromptSuggestion(threadId, "native change deferred: background work");
-    return;
-  }
-  attachment.sessionOptions.promptSuggestions = wanted;
-  if (resident !== null && resident.nativeSuggestions !== wanted) {
-    resident.restartBeforeNextTurn = {
-      reason: "Claude Code prompt suggestion setting changed",
-      showRuntimeNote: false,
-    };
-  }
+  attachment.suggestion.turnOpen = true;
 }
 
 function trackPromptSuggestionTurn(
@@ -1829,56 +1752,12 @@ function trackPromptSuggestionTurn(
     state.lastAssistantUuid = message.uuid;
     return;
   }
-  if (message.type !== "result") return;
-  if (state.completed !== null) settleCompletedSuggestion(state.completed);
-  const turn = state.turn;
-  const first = turn !== null && turn.resultsSeen === 0;
-  if (turn !== null) turn.resultsSeen += 1;
-  const native =
-    first &&
-    turn.requested &&
-    turn.armed &&
-    message.subtype === "success" &&
-    !message.is_error;
-  state.completed = {
-    providerTurnId: state.lastAssistantUuid,
-    requested: turn?.requested ?? null,
-    native,
-    text: null,
-    settled: !native,
-    waiters: new Set(),
-  };
-}
-
-function captureNativePromptSuggestion(
-  attachment: ThreadAttachment,
-  text: string | null,
-): void {
-  const completed = attachment.suggestion.completed;
-  if (completed === null || completed.settled || !completed.native) {
-    logPromptSuggestion(
-      attachment.threadIdRef.current,
-      "native suggestion dropped: no armed turn",
-    );
-    return;
-  }
-  completed.text = text;
-  settleCompletedSuggestion(completed);
-}
-
-function waitForNativeSuggestion(
-  completed: CompletedSuggestionTurn,
-): Promise<void> {
-  if (completed.settled) return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = (): void => {
-      clearTimeout(timer);
-      completed.waiters.delete(done);
-      resolve();
-    };
-    const timer = setTimeout(done, NATIVE_SUGGESTION_WAIT_MS);
-    completed.waiters.add(done);
-  });
+  if (message.type !== "result" || !state.turnOpen) return;
+  state.turnOpen = false;
+  state.completedProviderTurnId =
+    message.subtype === "success" && !message.is_error
+      ? state.lastAssistantUuid
+      : null;
 }
 
 async function handlePromptSuggestionSample(
@@ -1915,12 +1794,8 @@ async function handlePromptSuggestionSample(
     );
     return;
   }
-  const completed = state.completed;
-  if (
-    completed === null ||
-    completed.requested === null ||
-    completed.providerTurnId !== params.expectedProviderTurnId
-  ) {
+  const sourceTurnId = state.completedProviderTurnId;
+  if (sourceTurnId === null || sourceTurnId !== params.expectedProviderTurnId) {
     sendError(
       id,
       BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
@@ -1931,35 +1806,15 @@ async function handlePromptSuggestionSample(
   const current = (): boolean =>
     threadAttachments.get(params.threadId) === attachment &&
     !attachment.closing &&
-    state.completed === completed;
-  if (completed.requested) {
-    await waitForNativeSuggestion(completed);
-    const text = current() && completed.settled ? completed.text : null;
-    logPromptSuggestion(
-      params.threadId,
-      `native ${text === null ? "empty" : "ready"} length=${text?.length ?? 0} latencyMs=${Date.now() - startedAt}`,
-    );
-    sendResult(id, {
-      sourceTurnId: params.expectedProviderTurnId,
-      text,
-      inputTokens: 0,
-      cachedInputTokens: 0,
-      outputTokens: 0,
-      latencyMs: Date.now() - startedAt,
-    });
-    return;
-  }
-  const model = suggestionModel(
+    state.completedProviderTurnId === sourceTurnId;
+  const observation = usageObservation(
     params.threadId,
     attachment.envSignature,
-    attachment.liveSettings.model,
   );
-  const refusal = promptSuggestionRefusal(
-    usageObservation(params.threadId, attachment.envSignature),
-    model,
-  );
+  const model = attachment.liveSettings.model ?? observation.model;
+  const refusal = promptSuggestionRefusal(observation, model);
   if (refusal !== null || model === null) {
-    logPromptSuggestion(params.threadId, `button refused: ${refusal}`);
+    logPromptSuggestion(params.threadId, `sample refused: ${refusal}`);
     sendError(
       id,
       BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
@@ -1989,7 +1844,7 @@ async function handlePromptSuggestionSample(
     const latencyMs = Date.now() - startedAt;
     logPromptSuggestion(
       params.threadId,
-      `button ${result.text === null ? "empty" : "ready"} length=${result.text?.length ?? 0} inputTokens=${result.inputTokens} cachedInputTokens=${result.cachedInputTokens} outputTokens=${result.outputTokens} latencyMs=${latencyMs}`,
+      `sample ${result.text === null ? "empty" : "ready"} length=${result.text?.length ?? 0} inputTokens=${result.inputTokens} cachedInputTokens=${result.cachedInputTokens} outputTokens=${result.outputTokens} latencyMs=${latencyMs}`,
     );
     sendResult(id, {
       sourceTurnId: params.expectedProviderTurnId,
@@ -2002,7 +1857,7 @@ async function handlePromptSuggestionSample(
   } catch (error) {
     const code =
       error instanceof PromptSuggestionRequestError ? error.code : "provider";
-    logPromptSuggestion(params.threadId, `button failed: ${code}`);
+    logPromptSuggestion(params.threadId, `sample failed: ${code}`);
     sendError(
       id,
       BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
@@ -2107,13 +1962,6 @@ function createOnSdkMessage(
       threadId: args.threadIdRef.current,
     });
     if (!threadSession) return;
-    if (message.type === "prompt_suggestion") {
-      captureNativePromptSuggestion(
-        threadSession.attachment,
-        readNativePromptSuggestion(message),
-      );
-      return;
-    }
     trackPromptSuggestionTurn(threadSession.attachment, message);
     if (
       message.type === "assistant" ||
@@ -3167,13 +3015,6 @@ async function attachThreadSession(
     ...forkBoundaryEnv(forkBoundary),
   };
   const sessionOptions = buildTrackedSessionOptions(params, env, threadIdRef);
-  sessionOptions.promptSuggestions =
-    params.promptSuggestions === true &&
-    nativeSuggestionRefusal(
-      params.threadId,
-      environmentSignature(readConfigEnvOverrides(params.config)),
-      params.model,
-    ) === null;
   if (!resumeProviderSession) {
     sessionOptions.sessionId = providerThreadId;
   }
@@ -3436,17 +3277,9 @@ async function runTurnInput(
   }
 
   const attachment = threadAttachments.get(params.threadId);
-  const suggestionRequested = params.promptSuggestions === true;
   if (attachment) {
     if ("config" in params) {
       applyTurnEnvironment(attachment, params.config);
-    }
-    if (intent === "new-turn") {
-      applyPromptSuggestionSetting(
-        attachment,
-        suggestionRequested,
-        params.model ?? attachment.liveSettings.model,
-      );
     }
     applyChromeSetting(attachment, params.chromeEnabled);
     applySubagentSetting(attachment, params.providerSubagentsEnabled);
@@ -3513,11 +3346,7 @@ async function runTurnInput(
       promptId,
     );
     if (intent === "new-turn") {
-      threadSession.attachment.suggestion.turn = {
-        requested: suggestionRequested,
-        armed: threadSession.nativeSuggestions,
-        resultsSeen: 0,
-      };
+      startPromptSuggestionTurn(threadSession.attachment);
     }
     threadSession.attachment.permissionEscalation = params.permissionEscalation;
     sendResult(id, { threadId: params.threadId });

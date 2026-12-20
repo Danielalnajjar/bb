@@ -83,7 +83,6 @@ export type ClaudeSessionExecutionOptions = RuntimePermissionPolicy & {
   commandDescriptionsEnabled: boolean;
   memoryEnabled?: boolean | undefined;
   providerSubagentsEnabled?: boolean | undefined;
-  promptSuggestions?: boolean | undefined;
   skillRoots?: readonly ClaudeCodeSkillRoot[] | undefined;
 };
 
@@ -149,7 +148,6 @@ function buildInternalSessionParams(
     commandDescriptionsEnabled: args.options.commandDescriptionsEnabled,
     memoryEnabled: args.options.memoryEnabled,
     providerSubagentsEnabled: args.options.providerSubagentsEnabled,
-    ...(args.options.promptSuggestions ? { promptSuggestions: true } : {}),
     ...(dynamicTools && dynamicTools.length > 0 ? { dynamicTools } : {}),
     ...(args.mcpServers && args.mcpServers.length > 0
       ? { mcpServers: [...args.mcpServers] }
@@ -169,7 +167,6 @@ const claudeProviderOptionsSchema = z
     commandDescriptionsEnabled: z.boolean().optional(),
     memoryEnabled: z.boolean().optional(),
     providerSubagentsEnabled: z.boolean().optional(),
-    promptSuggestions: z.boolean().optional(),
     additionalWorkspaceWriteRoots: z.array(z.string()).optional(),
   })
   .passthrough();
@@ -223,7 +220,6 @@ export function buildClaudeSessionParams(
         providerOptions.commandDescriptionsEnabled ?? false,
       memoryEnabled: providerOptions.memoryEnabled,
       providerSubagentsEnabled: providerOptions.providerSubagentsEnabled,
-      promptSuggestions: providerOptions.promptSuggestions === true,
     },
   });
 }
@@ -282,9 +278,6 @@ export function buildClaudeTurnParams(
     commandDescriptionsEnabled: providerOptions.commandDescriptionsEnabled,
     memoryEnabled: providerOptions.memoryEnabled,
     providerSubagentsEnabled: providerOptions.providerSubagentsEnabled,
-    ...(providerOptions.promptSuggestions === true
-      ? { promptSuggestions: true }
-      : {}),
     ...(config ? { config } : {}),
     permissionMode: toClaudePermissionMode(args.options),
     permissionScope: args.options.permissionScope,

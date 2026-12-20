@@ -40,11 +40,6 @@ const initMessageSchema = z.object({
   model: z.string().optional(),
 });
 
-const nativeSuggestionSchema = z.object({
-  type: z.literal("prompt_suggestion"),
-  suggestion: z.string(),
-});
-
 export interface ClaudeUsageObservation {
   apiKeySource: string | null;
   model: string | null;
@@ -74,11 +69,6 @@ export function observeClaudeUsage(
     return { ...current, rateLimit: rateLimit.data.rate_limit_info };
   }
   return current;
-}
-
-export function readNativePromptSuggestion(message: SDKMessage): string | null {
-  const parsed = nativeSuggestionSchema.safeParse(message);
-  return parsed.success ? parsed.data.suggestion : null;
 }
 
 export function isFableModel(model: string): boolean {

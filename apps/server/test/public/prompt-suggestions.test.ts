@@ -17,15 +17,10 @@ import { readJson } from "../helpers/json.js";
 import {
   seedEnvironment,
   seedEvent,
-  seedHostSession,
-  seedProjectWithSource,
   seedQueuedMessage,
   seedThread,
   seedThreadFixture,
-  seedThreadRuntimeState,
 } from "../helpers/seed.js";
-import { listQueuedThreadCommands } from "../helpers/commands.js";
-import { textInput } from "../helpers/prompt-input.js";
 import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
 
 const PROVIDER_THREAD_ID = "codex-thread-1";
@@ -1120,78 +1115,6 @@ describe("experimental prompt suggestions: review fixes", () => {
 });
 
 describe("experimental prompt suggestions: Claude Code", () => {
-  function seedIdleThread(
-    harness: TestAppHarness,
-    value: string,
-    thread: { providerId?: string; parentThreadId?: string } = {},
-  ) {
-    const { host } = seedHostSession(harness.deps, {
-      id: `host-native-${value}`,
-    });
-    const { project } = seedProjectWithSource(harness.deps, {
-      hostId: host.id,
-      path: `/tmp/native-suggestion-${value}`,
-    });
-    const environment = seedEnvironment(harness.deps, {
-      hostId: host.id,
-      projectId: project.id,
-      path: `/tmp/native-suggestion-${value}`,
-      status: "ready",
-    });
-    const seeded = seedThread(harness.deps, {
-      projectId: project.id,
-      environmentId: environment.id,
-      status: "idle",
-      providerId: thread.providerId ?? "claude-code",
-      ...(thread.parentThreadId !== undefined
-        ? { parentThreadId: thread.parentThreadId }
-        : {}),
-    });
-    seedThreadRuntimeState(harness.deps, {
-      environmentId: environment.id,
-      providerThreadId: `provider-native-${value}`,
-      threadId: seeded.id,
-    });
-    return { thread: seeded, project };
-  }
-
-  function send(
-    harness: TestAppHarness,
-    threadId: string,
-    text: string,
-    headers: Record<string, string> = {},
-    body: Record<string, unknown> = {},
-  ): Promise<Response> {
-    return Promise.resolve(
-      harness.app.request(`/api/v1/threads/${threadId}/send`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: JSON.stringify({
-          ...body,
-          input: textInput(text),
-          mode: "queue-if-active",
-          model: "claude-opus-5-5",
-          permissionMode: "full",
-          reasoningLevel: "medium",
-          serviceTier: "default",
-        }),
-      }),
-    );
-  }
-
-  function dispatchedProviderOptions(
-    harness: TestAppHarness,
-    threadId: string,
-  ): Record<string, unknown> {
-    const commands = listQueuedThreadCommands(harness, "turn.submit", threadId);
-    expect(commands).toHaveLength(1);
-    const command = commands[0];
-    if (command?.type !== "turn.submit") {
-      throw new Error("Expected a turn.submit command");
-    }
-    return command.options.providerOptions ?? {};
-  }
-
   it("treats an owner's Claude Code thread like a Codex one: eligible, Automatic by default", async () => {
     await withTestHarness(async (harness) => {
       const { thread, sourceTurnId } = seedOwnerThread(harness, {
@@ -1211,103 +1134,104 @@ describe("experimental prompt suggestions: Claude Code", () => {
     });
   });
 
-  it("arms the native suggestion on the turn an owner's tell starts in Automatic", async () => {
-    await withTestHarness(async (harness) => {
-      const { thread } = seedIdleThread(harness, "owner");
-      expect((await send(harness, thread.id, "rename the loader")).status).toBe(
-        200,
-      );
-      expect(dispatchedProviderOptions(harness, thread.id)).toMatchObject({
-        promptSuggestions: true,
-      });
-    });
-  });
-
-  it.each([{ mode: "button" as const }, { mode: "off" as const }])(
-    "leaves native suggestions off for an owner's tell in $mode mode",
-    async ({ mode }) => {
+  it.each([
+    { mode: "automatic" as const, trigger: "automatic" as const },
+    { mode: "button" as const, trigger: "button" as const },
+  ])(
+    "sends a $trigger sample for an owner turn to the bridge and records its tokens",
+    async ({ mode, trigger }) => {
       await withTestHarness(async (harness) => {
-        const { thread } = seedIdleThread(harness, `mode-${mode}`);
-        await api(harness, thread.id, "/mode", { mode });
-        expect(
-          (await send(harness, thread.id, "rename the loader")).status,
-        ).toBe(200);
-        expect(
-          dispatchedProviderOptions(harness, thread.id),
-        ).not.toHaveProperty("promptSuggestions");
+        const { thread, environment, host, session, sourceTurnId } =
+          seedOwnerThread(harness, { providerId: "claude-code" });
+        if (mode !== "automatic") {
+          await api(harness, thread.id, "/mode", { mode });
+        }
+        const info = vi.spyOn(harness.deps.logger, "info");
+        const responder = registerHostRpcResponder(harness, {
+          hostId: host.id,
+          sessionId: session.id,
+          handle: ({ command }) => {
+            expect(command).toEqual({
+              type: "thread.prompt_suggestion.sample",
+              environmentId: environment.id,
+              threadId: thread.id,
+              expectedProviderTurnId: "codex-turn-1",
+              prompt: expect.stringContaining(
+                "Predict the human user's next message",
+              ),
+            });
+            return { ok: true, result: sampleResult("now ship it") };
+          },
+        });
+        const response = await api(harness, thread.id, "/sample", {
+          trigger,
+          sourceTurnId,
+        });
+        await expect(readJson(response)).resolves.toMatchObject({
+          status: "ready",
+          text: "now ship it",
+        });
+        expect(responder.requests).toHaveLength(1);
+        expect(metricLines(info)).toContainEqual(
+          expect.objectContaining({
+            inputTokens: 4200,
+            cachedInputTokens: 4000,
+            outputTokens: 9,
+          }),
+        );
       });
     },
   );
 
-  it("never arms a worker's tell, a plugin's send or machine text", async () => {
+  it.each([
+    {
+      label: "a worker's message",
+      turn: { initiator: "agent" as const, senderThreadId: "thr_worker" },
+    },
+    {
+      label: "a Crew or BB notice",
+      turn: {
+        initiator: "system" as const,
+        systemMessageKind: "child-completed" as const,
+      },
+    },
+    {
+      label: "a plugin or automation send",
+      turn: { originPluginId: "scheduled-send" },
+    },
+    { label: "a spawn start", turn: { source: "spawn" as const } },
+    {
+      label: "machine text sent as the owner",
+      turn: { text: "[bb automation due:nightly] Check status" },
+    },
+  ])("never samples a Claude Code turn after $label", async ({ turn }) => {
     await withTestHarness(async (harness) => {
-      verifyTestPluginCaller(harness);
-      const worker = seedIdleThread(harness, "worker-target");
-      const agent = seedThread(harness.deps, {
-        projectId: worker.project.id,
+      const { thread, sourceTurnId } = seedOwnerThread(
+        harness,
+        { providerId: "claude-code" },
+        turn,
+      );
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
+        eligible: false,
+        reason: "not-owner-turn",
       });
-      const tell = await send(
-        harness,
-        worker.thread.id,
-        "status: done",
-        {
-          "x-bb-cli": "1",
-          "x-bb-caller-thread": agent.id,
-          "x-bb-caller-thread-token": harness.deps.threadTokens.issue(agent.id),
-        },
-        { senderThreadId: agent.id },
-      );
-      expect(tell.status).toBe(200);
-      expect(
-        dispatchedProviderOptions(harness, worker.thread.id),
-      ).not.toHaveProperty("promptSuggestions");
-
-      const plugin = seedIdleThread(harness, "plugin-target");
-      const pluginSend = await send(
-        harness,
-        plugin.thread.id,
-        "from a plugin",
-        {
-          "x-bb-plugin-caller": PLUGIN_TOKEN,
-        },
-      );
-      expect(pluginSend.status).toBe(200);
-      expect(
-        dispatchedProviderOptions(harness, plugin.thread.id),
-      ).not.toHaveProperty("promptSuggestions");
-
-      const machine = seedIdleThread(harness, "machine-text");
-      await send(
-        harness,
-        machine.thread.id,
-        "[bb automation due:nightly] Check status",
-      );
-      expect(
-        dispatchedProviderOptions(harness, machine.thread.id),
-      ).not.toHaveProperty("promptSuggestions");
+      for (const trigger of ["automatic", "button"] as const) {
+        const response = await api(harness, thread.id, "/sample", {
+          trigger,
+          sourceTurnId,
+        });
+        expect(response.status).toBe(409);
+        await expect(readJson(response)).resolves.toMatchObject({
+          code: "prompt_suggestion_ineligible",
+          details: { reason: "not-owner-turn" },
+        });
+      }
     });
   });
 
-  it("never arms a Codex thread or a child thread", async () => {
-    await withTestHarness(async (harness) => {
-      const codex = seedIdleThread(harness, "codex", { providerId: "codex" });
-      await send(harness, codex.thread.id, "rename the loader");
-      expect(
-        dispatchedProviderOptions(harness, codex.thread.id),
-      ).not.toHaveProperty("promptSuggestions");
-
-      const parent = seedIdleThread(harness, "parent");
-      const child = seedIdleThread(harness, "child", {
-        parentThreadId: parent.thread.id,
-      });
-      await send(harness, child.thread.id, "rename the loader");
-      expect(
-        dispatchedProviderOptions(harness, child.thread.id),
-      ).not.toHaveProperty("promptSuggestions");
-    });
-  });
-
-  it("serves the bridge's native answer for a Claude Code turn and drops it once a newer turn lands", async () => {
+  it("drops a Claude Code answer once a newer turn lands", async () => {
     await withTestHarness(async (harness) => {
       const { thread, environment, host, session, sourceTurnId } =
         seedOwnerThread(harness, { providerId: "claude-code" });
@@ -1318,41 +1242,23 @@ describe("experimental prompt suggestions: Claude Code", () => {
       const responder = registerHostRpcResponder(harness, {
         hostId: host.id,
         sessionId: session.id,
-        handle: async ({ command }) => {
-          expect(command).toMatchObject({
-            type: "thread.prompt_suggestion.sample",
-            expectedProviderTurnId: "codex-turn-1",
-          });
+        handle: async () => {
           await gate;
-          return {
-            ok: true,
-            result: {
-              sourceTurnId: "codex-turn-1",
-              text: "now ship it",
-              inputTokens: 0,
-              cachedInputTokens: 0,
-              outputTokens: 0,
-              latencyMs: 3,
-            },
-          };
+          return { ok: true, result: sampleResult("now ship it") };
         },
       });
-      const first = api(harness, thread.id, "/sample", {
+      const pending = api(harness, thread.id, "/sample", {
         trigger: "automatic",
         sourceTurnId,
       });
       await new Promise((resolve) => setTimeout(resolve, 50));
-      release();
-      await expect(readJson(await first)).resolves.toMatchObject({
-        status: "ready",
-        text: "now ship it",
-      });
-
       seedTurn(harness, {
         threadId: thread.id,
         environmentId: environment.id,
         index: 2,
       });
+      release();
+      await pending;
       await expect(
         readJson(await api(harness, thread.id)),
       ).resolves.toMatchObject({
