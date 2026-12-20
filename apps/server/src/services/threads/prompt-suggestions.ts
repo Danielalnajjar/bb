@@ -1,5 +1,3 @@
-import { appendFile } from "node:fs/promises";
-import path from "node:path";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   events,
@@ -33,8 +31,7 @@ import { requirePublicThread } from "../lib/entity-lookup.js";
 import {
   isMachineText,
   offerablePromptSuggestion,
-  PRODUCT_PROMPT_VARIANT,
-  PROMPT_SUGGESTION_VARIANTS,
+  PROMPT_SUGGESTION_PROMPT,
 } from "./prompt-suggestion-text.js";
 import { requireThreadHostCommandEnvironment } from "./thread-command-environment.js";
 
@@ -43,11 +40,14 @@ type ThreadRow = NonNullable<ReturnType<typeof getThread>>;
 /** The composer plugin owns the per-thread mode in its metadata namespace. */
 export const PROMPT_SUGGESTION_PLUGIN_ID = "bb--composer";
 const MODE_KEY = "promptSuggestionMode";
-/** No background spend until an owner opts a thread into Automatic. */
-const DEFAULT_MODE: PromptSuggestionMode = "button";
+/**
+ * Owner-facing Codex threads suggest automatically until the owner picks
+ * Button or Off for that thread. Spend stays on the included plan: the Codex
+ * bridge refuses a sample unless its usage read shows included headroom.
+ */
+const DEFAULT_MODE: PromptSuggestionMode = "automatic";
 const SAMPLE_COMMAND_TIMEOUT_MS = 35_000;
 const MAX_ENTRIES = 256;
-const METRICS_FILE = "prompt-suggestion-trial.jsonl";
 
 export interface PromptSuggestionEligibility {
   eligible: boolean;
@@ -82,7 +82,7 @@ const completedDataSchema = z.object({
 /**
  * The owner-visible turn a suggestion would follow: the latest accepted input
  * matches the latest request, and the latest turn-shaping event is that
- * turn's successful completion (ported from November's latestSource).
+ * turn's successful completion.
  */
 function latestCompletedSource(
   db: DbConnection,
@@ -274,9 +274,9 @@ function currentEntry(
   return entry.sourceTurnId === sourceTurnId ? entry : null;
 }
 
-// --- Trial metrics: numbers only -------------------------------------------
+// --- Metrics: numbers only, never suggestion or draft text ------------------
 
-type MetricsDeps = Pick<AppDeps, "config" | "logger">;
+type MetricsDeps = Pick<AppDeps, "logger">;
 
 interface MetricsLine {
   threadId: string;
@@ -296,18 +296,8 @@ interface MetricsLine {
   editDistance?: number;
 }
 
-export function trialProvider(): string {
-  return process.env.BB_PROMPT_SUGGESTION_TRIAL_PROVIDER ?? "unset";
-}
-
 function writeMetrics(deps: MetricsDeps, line: MetricsLine): void {
-  const record = { ts: new Date().toISOString(), provider: trialProvider(), ...line };
-  void appendFile(
-    path.join(deps.config.dataDir, METRICS_FILE),
-    `${JSON.stringify(record)}\n`,
-  ).catch((error: unknown) =>
-    deps.logger.warn({ error }, "Prompt suggestion trial metrics write failed"),
-  );
+  deps.logger.info({ promptSuggestion: line }, "Prompt suggestion");
 }
 
 // --- Routes' service functions ----------------------------------------------
@@ -361,7 +351,7 @@ export function setPromptSuggestionMode(
 }
 
 const BRIDGE_ERROR_CODE_PATTERN =
-  /\b(no-session|busy|stale|not-loaded|canceled|unsupported|timeout|provider):/u;
+  /\b(no-session|busy|stale|not-loaded|canceled|unsupported|timeout|provider|usage):/u;
 
 function failureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -516,16 +506,12 @@ async function runSample(
         environmentId: environment.id,
         threadId: thread.id,
         expectedProviderTurnId: args.expectedProviderTurnId,
-        prompt: PROMPT_SUGGESTION_VARIANTS[PRODUCT_PROMPT_VARIANT],
+        prompt: PROMPT_SUGGESTION_PROMPT,
       },
       hostId: environment.hostId,
       timeoutMs: SAMPLE_COMMAND_TIMEOUT_MS,
     });
-    const offered = offerablePromptSuggestion(
-      result.text,
-      PRODUCT_PROMPT_VARIANT,
-      args.lastOwnerText,
-    );
+    const offered = offerablePromptSuggestion(result.text, args.lastOwnerText);
     const stillCurrent = isStillCurrent(deps.db, thread.id, entry, args.trigger);
     entry.status = offered === null ? "empty" : "ready";
     entry.text = offered;
@@ -556,7 +542,7 @@ async function runSample(
 }
 
 export function recordPromptSuggestionEvent(
-  deps: Pick<AppDeps, "db" | "config" | "logger">,
+  deps: Pick<AppDeps, "db" | "logger">,
   threadId: string,
   event: PromptSuggestionEventRequest,
 ): void {

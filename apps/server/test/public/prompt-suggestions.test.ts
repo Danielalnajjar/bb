@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   claimNextQueuedThreadMessageGroup,
   createPendingInteraction,
@@ -156,21 +154,24 @@ function sampleResult(text: string | null, sourceTurnId = "codex-turn-1") {
   };
 }
 
-async function readMetrics(harness: TestAppHarness): Promise<string> {
-  return readFile(
-    join(harness.deps.config.dataDir, "prompt-suggestion-trial.jsonl"),
-    "utf8",
-  ).catch(() => "");
+/** The numbers-only metric lines the service logged, in order. */
+function metricLines(
+  info: ReturnType<typeof vi.spyOn>,
+): Array<Record<string, unknown>> {
+  return info.mock.calls.flatMap((call: unknown[]) => {
+    const fields = call[0] as { promptSuggestion?: Record<string, unknown> } | undefined;
+    return fields?.promptSuggestion === undefined ? [] : [fields.promptSuggestion];
+  });
 }
 
 describe("experimental prompt suggestions", () => {
-  it("reports an eligible owner turn with Button as the default mode", async () => {
+  it("reports an eligible owner turn with Automatic as the default mode", async () => {
     await withTestHarness(async (harness) => {
       const { thread, sourceTurnId } = seedOwnerThread(harness);
       const response = await api(harness, thread.id);
       expect(response.status).toBe(200);
       await expect(readJson(response)).resolves.toEqual({
-        mode: "button",
+        mode: "automatic",
         eligible: true,
         reason: null,
         sourceTurnId,
@@ -184,6 +185,7 @@ describe("experimental prompt suggestions", () => {
     await withTestHarness(async (harness) => {
       const { thread, environment, host, session, sourceTurnId } =
         seedOwnerThread(harness);
+      const info = vi.spyOn(harness.deps.logger, "info");
       const responder = registerHostRpcResponder(harness, {
         hostId: host.id,
         sessionId: session.id,
@@ -220,13 +222,9 @@ describe("experimental prompt suggestions", () => {
       });
       expect(responder.requests).toHaveLength(1);
 
-      const metrics = await readMetrics(harness);
-      expect(metrics).not.toContain("now add a test for it");
-      const sample = metrics
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as Record<string, unknown>)
-        .find((line) => line.event === "sample");
+      const metrics = metricLines(info);
+      expect(JSON.stringify(info.mock.calls)).not.toContain("now add a test for it");
+      const sample = metrics.find((line) => line.event === "sample");
       expect(sample).toMatchObject({
         event: "sample",
         outcome: "ready",
@@ -236,7 +234,6 @@ describe("experimental prompt suggestions", () => {
         outputTokens: 9,
         textLength: "now add a test for it".length,
       });
-      expect(sample).toHaveProperty("provider");
       expect(sample).not.toHaveProperty("text");
     });
   });
@@ -496,6 +493,7 @@ describe("experimental prompt suggestions", () => {
 
   it("drops a result that lands after the owner's next turn", async () => {
     await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
       const { thread, environment, host, session, sourceTurnId } =
         seedOwnerThread(harness);
       let release!: () => void;
@@ -526,12 +524,13 @@ describe("experimental prompt suggestions", () => {
       await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
         text: null,
       });
-      expect(await readMetrics(harness)).toContain('"outcome":"dropped"');
+      expect(JSON.stringify(metricLines(info))).toContain('"outcome":"dropped"');
     });
   });
 
   it("records a failed sample without exposing provider text", async () => {
     await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
       const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
       registerHostRpcResponder(harness, {
         hostId: host.id,
@@ -551,7 +550,7 @@ describe("experimental prompt suggestions", () => {
         status: "failed",
         text: null,
       });
-      expect(await readMetrics(harness)).toContain('"reason":"no-session"');
+      expect(JSON.stringify(metricLines(info))).toContain('"reason":"no-session"');
     });
   });
 });
@@ -576,7 +575,7 @@ describe("experimental prompt suggestions: review fixes", () => {
         },
       };
       for (const headers of Object.values(callers)) {
-        const mode = await api(harness, thread.id, "/mode", { mode: "automatic" }, headers);
+        const mode = await api(harness, thread.id, "/mode", { mode: "off" }, headers);
         expect(mode.status).toBe(403);
         const sample = await api(
           harness,
@@ -589,13 +588,13 @@ describe("experimental prompt suggestions: review fixes", () => {
         expect((await api(harness, thread.id, "", undefined, headers)).status).toBe(200);
       }
       await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
-        mode: "button",
+        mode: "automatic",
       });
       expect(responder.requests).toHaveLength(0);
 
       const app = { "x-bb-app-surface": "web" };
       expect(
-        (await api(harness, thread.id, "/mode", { mode: "automatic" }, app)).status,
+        (await api(harness, thread.id, "/mode", { mode: "button" }, app)).status,
       ).toBe(200);
       expect(
         (
@@ -603,7 +602,7 @@ describe("experimental prompt suggestions: review fixes", () => {
             harness,
             thread.id,
             "/sample",
-            { trigger: "automatic", sourceTurnId },
+            { trigger: "button", sourceTurnId },
             app,
           )
         ).status,
@@ -717,6 +716,7 @@ describe("experimental prompt suggestions: review fixes", () => {
 
   it("drops an automatic sample when the owner switches to Button before it lands", async () => {
     await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
       const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
@@ -743,12 +743,13 @@ describe("experimental prompt suggestions: review fixes", () => {
         status: "none",
         text: null,
       });
-      expect(await readMetrics(harness)).toContain('"outcome":"dropped"');
+      expect(JSON.stringify(metricLines(info))).toContain('"outcome":"dropped"');
     });
   });
 
   it("rechecks the mode after waiting for a reconnecting host and sends nothing once it is Off", async () => {
     await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
       const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
       const responder = registerHostRpcResponder(harness, {
         hostId: host.id,
@@ -776,7 +777,7 @@ describe("experimental prompt suggestions: review fixes", () => {
         status: "none",
       });
       expect(responder.requests).toHaveLength(0);
-      expect(await readMetrics(harness)).toContain('"reason":"before-dispatch"');
+      expect(JSON.stringify(metricLines(info))).toContain('"reason":"before-dispatch"');
     });
   });
 });

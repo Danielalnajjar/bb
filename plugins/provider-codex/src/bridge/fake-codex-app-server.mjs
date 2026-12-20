@@ -403,6 +403,7 @@ async function withdrawnRequestFromClient(method, params, withdrawAfterMs) {
 }
 
 const turnCursorPath = script?.turnCursorPath ?? null;
+let rateLimitReadCount = 0;
 
 // thread/sample: the latest finished turn per thread, the last owner input per
 // thread (so a JSON map can pick a suggestion per conversation), and samples
@@ -565,6 +566,15 @@ async function handleRequest(message) {
       respond(id, script?.initializeResult ?? {});
       return;
     case "account/rateLimits/read":
+      if (Array.isArray(script?.rateLimitReads)) {
+        // Successive reads take successive entries; the last one repeats.
+        const reads = script.rateLimitReads;
+        const entry = reads[Math.min(rateLimitReadCount, reads.length - 1)];
+        rateLimitReadCount += 1;
+        if (entry.error) respondError(id, -32603, "Quota read unavailable");
+        else respond(id, entry.result);
+        return;
+      }
       if (script?.rateLimitRead) {
         if (script.rateLimitRead.hang) return;
         setTimeout(() => {

@@ -37,9 +37,35 @@ afterEach(async () => {
   rmSync(workspaceDir, { recursive: true, force: true });
 });
 
+function usage({
+  usedPercent = 33,
+  balance = "4723.4490850000",
+  ...overrides
+}: Record<string, unknown> = {}) {
+  return {
+    result: {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent, windowDurationMins: 10080 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance },
+        planType: "pro",
+        rateLimitReachedType: null,
+        spendControlReached: false,
+        ...overrides,
+      },
+      rateLimitsByLimitId: { codex: { primary: { usedPercent } } },
+      ordinaryUsageAllowed: null,
+    },
+  };
+}
+
 function startFakeCodex(script: Record<string, unknown> = {}): void {
   const scriptPath = join(workspaceDir, "script.json");
-  writeFileSync(scriptPath, JSON.stringify({ requestLogPath, ...script }));
+  writeFileSync(
+    scriptPath,
+    JSON.stringify({ requestLogPath, rateLimitReads: [usage()], ...script }),
+  );
   stubFakeCodexAppServer(scriptPath);
 }
 
@@ -143,6 +169,53 @@ it("samples the thread's own live Codex session for the latest finished turn", a
     },
   });
   expect(loggedMethods().filter((method) => method === "thread/start")).toHaveLength(1);
+  // The plan usage is read on the same account before the sample is sent.
+  expect(loggedMethods().indexOf("account/rateLimits/read")).toBeLessThan(
+    loggedMethods().indexOf("thread/sample"),
+  );
+}, 30_000);
+
+it.each([
+  ["usage at the cap", usage({ usedPercent: 60 })],
+  ["a reached limit", usage({ rateLimitReachedType: "rate_limit_reached" })],
+  ["reached spend control", usage({ spendControlReached: true })],
+  [
+    "refused ordinary usage",
+    { result: { ...usage().result, ordinaryUsageAllowed: false } },
+  ],
+  ["no plan windows", { result: { rateLimits: {} } }],
+  ["an unreadable usage", { error: true }],
+])("refuses to sample on %s and sends no sample", async (_label, read) => {
+  startFakeCodex({ sampleText: "x", rateLimitReads: [read] });
+  await startThread();
+  const turnId = await completeTurn(2);
+
+  sample(3, turnId);
+  expect((await harness.waitForResponse(3)).error?.message).toMatch(/^usage:/u);
+  expect(loggedMethods()).toContain("account/rateLimits/read");
+  expect(loggedMethods()).not.toContain("thread/sample");
+}, 30_000);
+
+it("stops sampling on a connection once its credits balance moves", async () => {
+  startFakeCodex({
+    sampleText: "now run the tests",
+    rateLimitReads: [usage(), usage({ balance: "4720.0000000000" }), usage()],
+  });
+  await startThread();
+  const first = await completeTurn(2);
+  sample(3, first);
+  expect((await harness.waitForResponse(3)).error).toBeUndefined();
+
+  const second = await completeTurn(4, "and the lint");
+  sample(5, second);
+  expect((await harness.waitForResponse(5)).error?.message).toMatch(
+    /^usage: credits balance changed/u,
+  );
+  // The original balance coming back does not lift the stop.
+  const third = await completeTurn(6, "and the docs");
+  sample(7, third);
+  expect((await harness.waitForResponse(7)).error?.message).toMatch(/^usage:/u);
+  expect(loggedMethods().filter((method) => method === "thread/sample")).toHaveLength(1);
 }, 30_000);
 
 it("refuses without a live session and never starts one", async () => {

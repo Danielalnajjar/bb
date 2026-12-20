@@ -2922,6 +2922,127 @@ async function handleThreadGoalClear(
 }
 
 const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
+const PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS = 10_000;
+/** A sample needs every plan window below this share of its included usage. */
+const PROMPT_SUGGESTION_MAX_USED_PERCENT = 60;
+
+const promptSuggestionUsageWindowSchema = z
+  .object({ usedPercent: z.number() })
+  .passthrough();
+const promptSuggestionUsageSnapshotSchema = z
+  .object({
+    primary: promptSuggestionUsageWindowSchema.nullable().optional(),
+    secondary: promptSuggestionUsageWindowSchema.nullable().optional(),
+    credits: z
+      .object({ balance: z.string().nullable().optional() })
+      .passthrough()
+      .nullable()
+      .optional(),
+    spendControlReached: z.boolean().nullable().optional(),
+    rateLimitReachedType: z.string().nullable().optional(),
+  })
+  .passthrough();
+const promptSuggestionUsageSchema = z
+  .object({
+    rateLimits: promptSuggestionUsageSnapshotSchema,
+    rateLimitsByLimitId: z
+      .record(z.string(), promptSuggestionUsageSnapshotSchema)
+      .nullable()
+      .optional(),
+    ordinaryUsageAllowed: z.boolean().nullable().optional(),
+  })
+  .passthrough();
+type PromptSuggestionUsage = z.infer<typeof promptSuggestionUsageSchema>;
+
+// The credits balance each app-server showed at its first usage read. A
+// later read with another balance means paid credits moved, so that
+// connection never samples again.
+const promptSuggestionCreditBaselines = new WeakMap<
+  CodexAppServerConnection,
+  string
+>();
+const promptSuggestionCreditStops = new WeakSet<CodexAppServerConnection>();
+
+/**
+ * Why a sample would not run on included plan usage, or null when it would:
+ * every window must report its usage and sit below the cap, no limit or
+ * spend control may be reached, ordinary usage may not be refused, and the
+ * credits balance must not have moved since this connection's first read.
+ */
+function promptSuggestionUsageRefusal(
+  usage: PromptSuggestionUsage,
+  creditBaseline: string | undefined,
+): string | null {
+  const snapshots = [
+    usage.rateLimits,
+    ...Object.values(usage.rateLimitsByLimitId ?? {}),
+  ];
+  const windows = snapshots.flatMap((snapshot) =>
+    [snapshot.primary, snapshot.secondary].flatMap((window) =>
+      window ? [window] : [],
+    ),
+  );
+  if (windows.length === 0) return "no plan limits";
+  if (
+    windows.some(
+      (window) => window.usedPercent >= PROMPT_SUGGESTION_MAX_USED_PERCENT,
+    )
+  ) {
+    return "plan usage at or above the cap";
+  }
+  if (snapshots.some((snapshot) => (snapshot.rateLimitReachedType ?? null) !== null)) {
+    return "plan limit reached";
+  }
+  if (snapshots.some((snapshot) => snapshot.spendControlReached === true)) {
+    return "spend control reached";
+  }
+  if (usage.ordinaryUsageAllowed === false) return "ordinary usage not allowed";
+  if (
+    creditBaseline !== undefined &&
+    creditBaseline !== promptSuggestionCreditBalance(usage)
+  ) {
+    return "credits balance changed";
+  }
+  return null;
+}
+
+function promptSuggestionCreditBalance(usage: PromptSuggestionUsage): string {
+  return JSON.stringify(
+    [usage.rateLimits, ...Object.values(usage.rateLimitsByLimitId ?? {})].map(
+      (snapshot) => snapshot.credits?.balance ?? null,
+    ),
+  );
+}
+
+/** Reads the account's plan usage: why a sample may not run, or null. */
+async function readPromptSuggestionUsageRefusal(
+  connection: CodexAppServerConnection,
+): Promise<string | null> {
+  let usage: PromptSuggestionUsage;
+  try {
+    usage = await connection.request({
+      method: "account/rateLimits/read",
+      params: { excludeResetCreditDetails: true },
+      resultSchema: promptSuggestionUsageSchema,
+      timeoutMs: PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS,
+    });
+  } catch {
+    return "plan usage unreadable";
+  }
+  if (promptSuggestionCreditStops.has(connection)) return "credits balance changed";
+  const baseline = promptSuggestionCreditBaselines.get(connection);
+  const refusal = promptSuggestionUsageRefusal(usage, baseline);
+  if (refusal === "credits balance changed") {
+    promptSuggestionCreditStops.add(connection);
+  }
+  if (baseline === undefined && refusal === null) {
+    promptSuggestionCreditBaselines.set(
+      connection,
+      promptSuggestionCreditBalance(usage),
+    );
+  }
+  return refusal;
+}
 
 interface PendingPromptSuggestionSample {
   connection: CodexAppServerConnection;
@@ -3051,6 +3172,18 @@ async function handlePromptSuggestionSample(
   pendingPromptSuggestionSamples.set(params.threadId, pending);
   const startedAt = Date.now();
   try {
+    // Never spend paid credits on a guess: read the plan usage first, on the
+    // same account, and refuse unless included usage covers the sample.
+    const usageRefusal = await readPromptSuggestionUsageRefusal(connection);
+    if (pending.canceled) return;
+    if (usageRefusal !== null) {
+      sendError(
+        id,
+        BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+        `usage: ${usageRefusal}`,
+      );
+      return;
+    }
     const result = await connection.request({
       method: "thread/sample",
       params: {
