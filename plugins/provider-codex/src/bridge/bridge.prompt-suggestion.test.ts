@@ -218,6 +218,38 @@ it.each([
   ["a credits balance that is not a number", usage({ balance: "" })],
   ["a credits balance with stray text", usage({ balance: "4723.44 USD" })],
   [
+    "malformed credits under a named limit",
+    {
+      result: {
+        ...usage().result,
+        rateLimitsByLimitId: {
+          codex: {
+            primary: { usedPercent: 33 },
+            credits: { hasCredits: true, unlimited: false, balance: "invalid" },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "unlimited credits under a named limit",
+    {
+      result: {
+        ...usage().result,
+        rateLimitsByLimitId: {
+          codex: {
+            primary: { usedPercent: 33 },
+            credits: { hasCredits: true, unlimited: true, balance: null },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "a malformed balance on an account without credits",
+    usage({ credits: { hasCredits: false, unlimited: false, balance: "n/a" } }),
+  ],
+  [
     "unlimited credits",
     usage({ credits: { hasCredits: true, unlimited: true, balance: null } }),
   ],

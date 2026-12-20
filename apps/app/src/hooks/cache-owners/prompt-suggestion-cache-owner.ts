@@ -10,7 +10,7 @@ export function mergePromptSuggestionState(
 ): PromptSuggestionState {
   if (
     previous !== undefined &&
-    (next.status === "pending" || next.status === "none") &&
+    next.status === "pending" &&
     finished(previous.status) &&
     previous.sourceTurnId === next.sourceTurnId &&
     previous.mode === next.mode &&

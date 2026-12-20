@@ -72,24 +72,32 @@ export function usePromptSuggestion({
   );
   const pendingSince = useRef(new Map<string, number>());
   const modeGeneration = useRef(0);
+  const order = useRef({ next: 0, applied: 0 });
+  const begin = useCallback(() => ++order.current.next, []);
+  const claim = useCallback((ticket: number) => {
+    if (ticket < order.current.applied) return false;
+    order.current.applied = ticket;
+    return true;
+  }, []);
 
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
-      const generation = modeGeneration.current;
+      const request = begin();
       const next = await fetchPromptSuggestionState(threadId!, signal);
       const cached = queryClient.getQueryData<PromptSuggestionState>(queryKey);
-      if (generation !== modeGeneration.current && cached !== undefined) {
-        return cached;
-      }
+      if (!claim(request) && cached !== undefined) return cached;
       return mergePromptSuggestionState(cached, next);
     },
     enabled: threadId !== null && thread !== undefined,
     staleTime: 0,
     refetchInterval: (current) => {
       const state = current.state.data;
-      if (state?.status !== "pending" || state.sourceTurnId === null)
+      if (state === undefined || state.sourceTurnId === null) return false;
+      if (state.status !== "pending") {
+        pendingSince.current.delete(state.sourceTurnId);
         return false;
+      }
       const since = pendingSince.current.get(state.sourceTurnId) ?? Date.now();
       pendingSince.current.set(state.sourceTurnId, since);
       return Date.now() - since < PENDING_POLL_LIMIT_MS
@@ -107,37 +115,34 @@ export function usePromptSuggestion({
         await postJson(promptSuggestionPath(threadId, "/mode"), { mode }),
       );
       if (generation !== modeGeneration.current) return;
-      storePromptSuggestionState(queryClient, key, state);
+      claim(begin());
+      replacePromptSuggestionState(queryClient, key, state);
     },
-    [queryClient, queryKey, threadId],
+    [begin, claim, queryClient, queryKey, threadId],
   );
 
   const sample = useCallback(
     async (args: { trigger: "automatic" | "button"; sourceTurnId: string }) => {
       if (threadId === null) throw new Error("No thread");
       const key = queryKey;
-      const generation = modeGeneration.current;
+      const request = begin();
       const state = promptSuggestionStateSchema.parse(
         await postJson(promptSuggestionPath(threadId, "/sample"), args),
       );
-      if (generation === modeGeneration.current) {
-        storePromptSuggestionState(queryClient, key, state);
-      }
+      if (claim(request)) storePromptSuggestionState(queryClient, key, state);
       return state;
     },
-    [queryClient, queryKey, threadId],
+    [begin, claim, queryClient, queryKey, threadId],
   );
 
   const revalidate = useCallback(async () => {
     if (threadId === null) return null;
     const key = queryKey;
-    const generation = modeGeneration.current;
+    const request = begin();
     const state = await fetchPromptSuggestionState(threadId);
-    if (generation === modeGeneration.current) {
-      replacePromptSuggestionState(queryClient, key, state);
-    }
+    if (claim(request)) replacePromptSuggestionState(queryClient, key, state);
     return state;
-  }, [queryClient, queryKey, threadId]);
+  }, [begin, claim, queryClient, queryKey, threadId]);
 
   const recordEvent = useCallback(
     (event: PromptSuggestionEventRequest) => {

@@ -2989,15 +2989,9 @@ const promptSuggestionCreditStops = new WeakSet<CodexAppServerConnection>();
 function promptSuggestionCredits(
   read: PromptSuggestionCreditsRead,
 ): { ok: true; credits: string } | { ok: false; refusal: string } {
-  const credits = read.rateLimits.credits;
-  if (credits === null || credits === undefined) {
-    return { ok: false, refusal: "credits unreadable" };
-  }
-  if (credits.unlimited === true)
-    return { ok: false, refusal: "unlimited credits" };
   if (
-    credits.hasCredits !== false &&
-    !PROMPT_SUGGESTION_BALANCE_PATTERN.test(credits.balance ?? "")
+    read.rateLimits.credits === null ||
+    read.rateLimits.credits === undefined
   ) {
     return { ok: false, refusal: "credits unreadable" };
   }
@@ -3005,6 +2999,18 @@ function promptSuggestionCredits(
     read.rateLimits,
     ...Object.values(read.rateLimitsByLimitId ?? {}),
   ];
+  for (const { credits } of snapshots) {
+    if (credits === null || credits === undefined) continue;
+    if (credits.unlimited === true) {
+      return { ok: false, refusal: "unlimited credits" };
+    }
+    const balance = credits.balance ?? null;
+    const readable =
+      balance === null
+        ? credits.hasCredits === false
+        : PROMPT_SUGGESTION_BALANCE_PATTERN.test(balance);
+    if (!readable) return { ok: false, refusal: "credits unreadable" };
+  }
   return {
     ok: true,
     credits: JSON.stringify(

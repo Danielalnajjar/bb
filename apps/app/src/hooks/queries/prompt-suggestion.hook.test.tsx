@@ -307,6 +307,92 @@ describe("usePromptSuggestion", () => {
     );
   });
 
+  it("keeps a retried sample's result when an older failed read answers last", async () => {
+    answers.GET = [() => state({ status: "failed" })];
+    const view = renderSuggestion();
+    await waitFor(() =>
+      expect(view.result.current?.state?.status).toBe("failed"),
+    );
+    const slowRead = deferred();
+    answers.GET = [() => slowRead.promise];
+    const readsBefore = calls.filter((call) => call === "GET").length;
+    let refetched!: Promise<unknown>;
+    act(() => {
+      refetched = view.queryClient.refetchQueries({
+        queryKey: ["thread", "thr_1", "prompt-suggestion"],
+      });
+    });
+    await waitFor(() =>
+      expect(calls.filter((call) => call === "GET").length).toBeGreaterThan(
+        readsBefore,
+      ),
+    );
+    answers.sample = [() => state({ status: "ready", text: "next" })];
+    await act(async () => {
+      await view.result.current!.sample({
+        trigger: "button",
+        sourceTurnId: "turn-1",
+      });
+    });
+    await act(async () => {
+      slowRead.resolve(state({ status: "failed" }));
+      await refetched;
+    });
+    await waitFor(() =>
+      expect(view.result.current?.state).toMatchObject({
+        status: "ready",
+        text: "next",
+      }),
+    );
+  });
+
+  it("keeps the owner's new mode when a read that began during the mode write answers last", async () => {
+    answers.GET = [
+      () => state({ mode: "automatic", status: "ready", text: "next" }),
+    ];
+    const view = renderSuggestion();
+    await waitFor(() =>
+      expect(view.result.current?.state?.status).toBe("ready"),
+    );
+    const modeWrite = deferred();
+    answers.mode = [() => modeWrite.promise];
+    let wrote!: Promise<void>;
+    act(() => {
+      wrote = view.result.current!.setMode("off");
+    });
+    await waitFor(() => expect(calls).toContain("mode"));
+    const slowRead = deferred();
+    answers.GET = [() => slowRead.promise];
+    const readsBefore = calls.filter((call) => call === "GET").length;
+    let refetched!: Promise<unknown>;
+    act(() => {
+      refetched = view.queryClient.refetchQueries({
+        queryKey: ["thread", "thr_1", "prompt-suggestion"],
+      });
+    });
+    await waitFor(() =>
+      expect(calls.filter((call) => call === "GET").length).toBeGreaterThan(
+        readsBefore,
+      ),
+    );
+    await act(async () => {
+      modeWrite.resolve(state({ mode: "off" }));
+      await wrote;
+    });
+    await act(async () => {
+      slowRead.resolve(
+        state({ mode: "automatic", status: "ready", text: "next" }),
+      );
+      await refetched;
+    });
+    await waitFor(() =>
+      expect(view.result.current?.state).toMatchObject({
+        mode: "off",
+        text: null,
+      }),
+    );
+  });
+
   it("lets a retried sample's pending state replace a failure", () => {
     expect(
       mergePromptSuggestionState(
@@ -319,7 +405,7 @@ describe("usePromptSuggestion", () => {
         state({ status: "ready", text: "next" }),
         state({ status: "none" }),
       ),
-    ).toMatchObject({ status: "ready" });
+    ).toMatchObject({ status: "none" });
     expect(
       mergePromptSuggestionState(
         state({ status: "ready", text: "next" }),

@@ -236,11 +236,16 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
   const keyedSends = new Map<string, Promise<SendMessageResponse>>();
   post(routes.send, async (context, payload) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
+    const source = getRequestSource(context);
+    // A verified plugin's send is that plugin's even when it names no plugin,
+    // as its SDK sends already record; the message itself is unchanged.
     const attributedPayload = {
       ...payload,
-      ...attributeToVerifiedCaller(deps.logger, getRequestSource(context), {
+      ...attributeToVerifiedCaller(deps.logger, source, {
         senderThreadId: payload.senderThreadId,
-        originPluginId: payload.originPluginId,
+        originPluginId:
+          payload.originPluginId ??
+          (source.kind === "plugin" ? source.pluginId : undefined),
       }),
     };
     const senderUserId = getRequestUser(context);

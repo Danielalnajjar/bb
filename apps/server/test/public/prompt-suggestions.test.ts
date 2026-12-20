@@ -923,6 +923,37 @@ describe("experimental prompt suggestions: review fixes", () => {
     });
   });
 
+  it("records a plugin's direct send as that plugin's even when it names no plugin", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread } = seedOwnerThread(harness, { status: "active" });
+      verifyTestPluginCaller(harness);
+      const response = await harness.app.request(
+        `/api/v1/threads/${thread.id}/send`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bb-plugin-caller": PLUGIN_TOKEN,
+          },
+          body: JSON.stringify({
+            input: [{ type: "text", text: "from a plugin" }],
+            mode: "queue-if-active",
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(listQueuedThreadMessages(harness.db, thread.id)).toMatchObject([
+        {
+          origin: "plugin",
+          originPluginId: "side-chat",
+          content: JSON.stringify([
+            { type: "text", text: "from a plugin", mentions: [] },
+          ]),
+        },
+      ]);
+    });
+  });
+
   it("is ineligible while the drain holds a claimed queued message", async () => {
     await withTestHarness(async (harness) => {
       const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
