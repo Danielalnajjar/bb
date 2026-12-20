@@ -1,6 +1,7 @@
 import type { query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildPromptSuggestionOptions,
   observeClaudeUsage,
   promptSuggestionRefusal,
   PromptSuggestionRequestError,
@@ -17,21 +18,35 @@ const allowed: ClaudeUsageObservation = {
 
 describe("promptSuggestionRefusal", () => {
   it("allows a subscription session within its plan limits", () => {
-    expect(promptSuggestionRefusal(allowed, "claude-opus-5-5")).toBeNull();
+    expect(promptSuggestionRefusal(allowed, "claude-opus-5-5", true)).toBeNull();
+    expect(promptSuggestionRefusal(allowed, null, true)).toBeNull();
   });
 
   it.each([
     {
-      label: "an unknown model",
-      observation: allowed,
-      model: null,
+      label: "no observed model",
+      observation: { ...allowed, model: null },
+      model: "claude-opus-5-5",
       reason: "model-unknown",
     },
     {
-      label: "a Fable model",
+      label: "a configured Fable model",
       observation: allowed,
       model: "claude-fable-5-2",
       reason: "fable-model",
+    },
+    {
+      label: "an observed Fable model behind a configured alias",
+      observation: { ...allowed, model: "claude-fable-5-2" },
+      model: "opus",
+      reason: "fable-model",
+    },
+    {
+      label: "MCP configuration that cannot be isolated",
+      observation: allowed,
+      model: "claude-opus-5-5",
+      mcpIsolated: false,
+      reason: "mcp-not-isolated",
     },
     {
       label: "an unknown auth source",
@@ -96,8 +111,10 @@ describe("promptSuggestionRefusal", () => {
       model: "claude-opus-5-5",
       reason: "overage-in-use",
     },
-  ])("refuses $label", ({ observation, model, reason }) => {
-    expect(promptSuggestionRefusal(observation, model)).toBe(reason);
+  ])("refuses $label", ({ observation, model, mcpIsolated, reason }) => {
+    expect(
+      promptSuggestionRefusal(observation, model, mcpIsolated ?? true),
+    ).toBe(reason);
   });
 });
 
@@ -122,9 +139,66 @@ describe("observeClaudeUsage", () => {
       model: "claude-opus-5-5",
       rateLimit: { status: "allowed", isUsingOverage: true },
     });
-    expect(promptSuggestionRefusal(afterSecond, "claude-opus-5-5")).toBe(
-      "overage-in-use",
+    expect(
+      promptSuggestionRefusal(afterSecond, "claude-opus-5-5", true),
+    ).toBe("overage-in-use");
+  });
+
+  it("clears an earlier allowed state when a usage message cannot be read", () => {
+    const allowedState = observeClaudeUsage(
+      observeClaudeUsage(UNOBSERVED_USAGE, {
+        type: "system",
+        subtype: "init",
+        apiKeySource: "none",
+        model: "claude-opus-5-5",
+      } as unknown as SDKMessage),
+      {
+        type: "rate_limit_event",
+        rate_limit_info: { status: "allowed" },
+      } as unknown as SDKMessage,
     );
+    const badLimit = observeClaudeUsage(allowedState, {
+      type: "rate_limit_event",
+      rate_limit_info: { isUsingOverage: true },
+    } as unknown as SDKMessage);
+    expect(badLimit.rateLimit).toBeNull();
+    expect(promptSuggestionRefusal(badLimit, null, true)).toBe(
+      "rate-limit-unknown",
+    );
+    const badInit = observeClaudeUsage(allowedState, {
+      type: "system",
+      subtype: "init",
+    } as unknown as SDKMessage);
+    expect(badInit).toMatchObject({ apiKeySource: null, model: null });
+    expect(promptSuggestionRefusal(badInit, "claude-opus-5-5", true)).toBe(
+      "model-unknown",
+    );
+  });
+});
+
+describe("buildPromptSuggestionOptions", () => {
+  it("never inherits bypass, loads plugins without their MCP servers and blocks on hook failure", () => {
+    const options = buildPromptSuggestionOptions({
+      sessionOptions: {
+        cwd: "/tmp/worktree",
+        systemPrompt: { type: "preset", preset: "claude_code" },
+        allowBypassPermissions: true,
+        permissionMode: "bypassPermissions",
+        plugins: [{ type: "local", path: "/tmp/plugin" }],
+      },
+      providerSessionId: "session-1",
+      model: "claude-opus-5-5",
+      dynamicTools: [],
+      abortController: new AbortController(),
+      onToolAttempt: () => {},
+    });
+    expect(options).toMatchObject({
+      permissionMode: "default",
+      strictMcpConfig: true,
+      plugins: [{ type: "local", path: "/tmp/plugin", skipMcpDiscovery: true }],
+      hooks: { PreToolUse: [expect.objectContaining({ onFailure: "block" })] },
+    });
+    expect(options).not.toHaveProperty("allowDangerouslySkipPermissions");
   });
 });
 
@@ -159,6 +233,36 @@ describe("requestClaudePromptSuggestion", () => {
     await expect(pending).rejects.toBeInstanceOf(PromptSuggestionRequestError);
     await expect(pending).rejects.toMatchObject({ code: "timeout" });
     expect(close).toHaveBeenCalled();
+  });
+
+  it("cleans up when the SDK throws while starting the fork", async () => {
+    const runQuery = vi.fn(() => {
+      throw new Error("spawn failed");
+    }) as unknown as typeof query;
+    const controller = new AbortController();
+    const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
+    vi.useFakeTimers();
+    try {
+      await expect(
+        requestClaudePromptSuggestion({
+          sessionOptions: {
+            cwd: "/tmp/worktree",
+            systemPrompt: { type: "preset", preset: "claude_code" },
+            allowBypassPermissions: false,
+          },
+          providerSessionId: "session-1",
+          model: "claude-opus-5-5",
+          dynamicTools: [],
+          prompt: "Predict the next message.",
+          signal: controller.signal,
+          runQuery,
+        }),
+      ).rejects.toThrow("spawn failed");
+      expect(vi.getTimerCount()).toBe(0);
+      expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns null without an error when the caller cancels", async () => {

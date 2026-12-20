@@ -8,9 +8,15 @@ import type { JsonValue } from "@get-bb/plugin-sdk/provider-bridge";
 import { experimental_createBridgeJsonRpcTestHarness as createBridgeJsonRpcTestHarness } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import type { BridgeJsonRpcOutputMessage } from "@get-bb/plugin-sdk/provider-bridge/testing";
 
-const { sessionQueryMock, forkQueryMock } = vi.hoisted(() => ({
+const { sessionQueryMock, forkQueryMock, mcpConfig } = vi.hoisted(() => ({
   sessionQueryMock: vi.fn(),
   forkQueryMock: vi.fn(),
+  mcpConfig: { managed: false },
+}));
+
+vi.mock("../managed-mcp-config.js", () => ({
+  strictMcpConfigUnlessManaged: () =>
+    mcpConfig.managed ? {} : { strictMcpConfig: true as const },
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -102,7 +108,11 @@ function usage() {
   };
 }
 
-function init(sessionId: string, apiKeySource = "none"): SDKMessage {
+function init(
+  sessionId: string,
+  apiKeySource = "none",
+  model = "claude-opus-5-5",
+): SDKMessage {
   return {
     type: "system",
     subtype: "init",
@@ -111,7 +121,7 @@ function init(sessionId: string, apiKeySource = "none"): SDKMessage {
     cwd: "/tmp/worktree",
     tools: [],
     mcp_servers: [],
-    model: "claude-opus-5-5",
+    model,
     permissionMode: "default",
     slash_commands: [],
     output_style: "default",
@@ -286,6 +296,7 @@ async function settle(bridge: Harness): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mcpConfig.managed = false;
   sessionCalls.length = 0;
   sessionQueries.length = 0;
   suggestionCalls.length = 0;
@@ -335,9 +346,15 @@ describe("Claude Code next-message suggestions", () => {
       promptSuggestions: false,
       maxTurns: 1,
       model: "claude-opus-5-5",
+      permissionMode: "default",
+      strictMcpConfig: true,
       settings: expect.objectContaining({ disableAllHooks: true }),
+      hooks: {
+        PreToolUse: [expect.objectContaining({ onFailure: "block" })],
+      },
     });
     expect(call.options).not.toHaveProperty("sessionId");
+    expect(call.options).not.toHaveProperty("allowDangerouslySkipPermissions");
     expect(call.options.canUseTool).toEqual(expect.any(Function));
     suggestionQueries[0]!.emit(result(providerThreadId, "run the tests"));
     await expect(pending).resolves.toMatchObject({
@@ -547,5 +564,119 @@ describe("Claude Code next-message suggestions", () => {
     });
     expect(errorMessage(refused)).toBe("usage: rate-limit-unknown");
     expect(suggestionQueries).toHaveLength(0);
+  });
+it("refuses when the session's init reports a Fable model, whatever the configured model", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-refuse-observed-fable";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, {
+      threadId,
+      providerThreadId,
+      model: "opus",
+    });
+    turn.query.emit(init(providerThreadId, "none", "claude-fable-5-2"));
+    turn.query.emit(rateLimit(providerThreadId));
+    turn.query.emit(assistant(providerThreadId, "turn-a"));
+    turn.query.emit(result(providerThreadId));
+    await settle(bridge);
+    const refused = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(refused)).toBe("usage: fable-model");
+    expect(suggestionQueries).toHaveLength(0);
+  });
+
+  it("refuses when managed MCP configuration rules out an isolated fork", async () => {
+    mcpConfig.managed = true;
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-refuse-managed-mcp";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(turn.query, providerThreadId, "turn-a");
+    await settle(bridge);
+    const refused = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    expect(errorMessage(refused)).toBe("usage: mcp-not-isolated");
+    expect(suggestionQueries).toHaveLength(0);
+  });
+
+  it("keeps the source open through a task-notification result before the human response", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-task-notification";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    turn.query.emit(init(providerThreadId));
+    turn.query.emit(rateLimit(providerThreadId));
+    turn.query.emit({
+      ...result(providerThreadId, ""),
+      origin: { kind: "task-notification" },
+    } as SDKMessage);
+    turn.query.emit(assistant(providerThreadId, "turn-a"));
+    turn.query.emit(result(providerThreadId));
+    await settle(bridge);
+    const pending = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
+    suggestionQueries[0]!.emit(result(providerThreadId, "ship it"));
+    await expect(pending).resolves.toMatchObject({
+      result: { sourceTurnId: "turn-a", text: "ship it" },
+    });
+  });
+
+  it("cancels a fork when the live stream ends, and a new session starts with no usage evidence", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const threadId = "thread-stream-ended";
+    const providerThreadId = await startThread(bridge, threadId);
+    const turn = await runTurn(bridge, { threadId, providerThreadId });
+    completeTurn(turn.query, providerThreadId, "turn-a");
+    await settle(bridge);
+
+    const pending = sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-a",
+    });
+    await vi.waitFor(() => expect(suggestionQueries).toHaveLength(1));
+    turn.query.close();
+    await settle(bridge);
+    suggestionQueries[0]!.emit(result(providerThreadId, "too late"));
+    const answer = await pending;
+    expect(answer.result).toBeUndefined();
+    expect(errorMessage(answer)).toMatch(/^canceled:/u);
+
+    const id = nextRequestId;
+    nextRequestId += 1;
+    bridge.sendRequest(id, "turn/start", {
+      threadId,
+      providerThreadId,
+      clientRequestId: "creq_bcdefghjkm",
+      input: [{ type: "text", text: "next step" }],
+      options: options(),
+    });
+    await vi.waitFor(() => expect(sessionQueries).toHaveLength(2));
+    const call = sessionCalls[1]!;
+    if (typeof call.prompt !== "string") {
+      await call.prompt[Symbol.asyncIterator]().next();
+    }
+    await bridge.waitForResponse(id);
+    const replacement = sessionQueries[1]!;
+    replacement.emit(assistant(providerThreadId, "turn-b"));
+    replacement.emit(result(providerThreadId));
+    await settle(bridge);
+    const refused = await sample(bridge, {
+      threadId,
+      providerThreadId,
+      turnId: "turn-b",
+    });
+    expect(errorMessage(refused)).toBe("usage: model-unknown");
+    expect(suggestionQueries).toHaveLength(1);
   });
 });

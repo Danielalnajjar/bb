@@ -113,6 +113,7 @@ import {
   UNOBSERVED_USAGE,
   type ClaudeUsageObservation,
 } from "./prompt-suggestion.js";
+import { strictMcpConfigUnlessManaged } from "./managed-mcp-config.js";
 import {
   getClaudeProviderHealth,
   getClaudeProviderInstallationRun,
@@ -308,6 +309,9 @@ interface ThreadSession {
     PermissionEscalation | null
   >;
   permissionEscalationByToolUseId: Map<string, PermissionEscalation | null>;
+  // What this resident session reported about its login and plan limits;
+  // a new resident session starts unobserved.
+  usage: ClaudeUsageObservation;
 }
 
 interface SuggestionState {
@@ -1326,6 +1330,7 @@ function createThreadSession(attachment: ThreadAttachment): ThreadSession {
     permissionEscalationByPromptId: new Map(),
     permissionEscalationBySubagentParentToolUseId: new Map(),
     permissionEscalationByToolUseId: new Map(),
+    usage: UNOBSERVED_USAGE,
   };
   seedModelContextWindowHint(
     threadSession,
@@ -1595,6 +1600,7 @@ function buildTrackedSessionOptions(
 
 function replaceThreadSession(args: ReplaceThreadSessionArgs): ThreadSession {
   args.threadSession.closing = true;
+  resetPromptSuggestionState(args.attachment);
   resolvePendingSessionWork(args.threadSession, args.restart.reason);
   emitSessionReplacement({
     providerThreadId: args.providerThreadId,
@@ -1699,21 +1705,6 @@ function getCurrentThreadSession(
   return threadSession;
 }
 
-const usageObservations = new Map<
-  string,
-  { envSignature: string; observation: ClaudeUsageObservation }
->();
-
-function usageObservation(
-  threadId: string,
-  envSignature: string,
-): ClaudeUsageObservation {
-  const entry = usageObservations.get(threadId);
-  return entry !== undefined && entry.envSignature === envSignature
-    ? entry.observation
-    : UNOBSERVED_USAGE;
-}
-
 function logPromptSuggestion(threadId: string, message: string): void {
   process.stderr.write(
     `claude bridge: prompt suggestion ${threadId}: ${message}\n`,
@@ -1734,25 +1725,32 @@ function startPromptSuggestionTurn(attachment: ThreadAttachment): void {
   attachment.suggestion.turnOpen = true;
 }
 
-function trackPromptSuggestionTurn(
-  attachment: ThreadAttachment,
+function observePromptSuggestionMessage(
+  threadSession: ThreadSession,
   message: SDKMessage,
 ): void {
-  const threadId = attachment.threadIdRef.current;
-  const current = usageObservation(threadId, attachment.envSignature);
-  const observed = observeClaudeUsage(current, message);
-  if (observed !== current) {
-    usageObservations.set(threadId, {
-      envSignature: attachment.envSignature,
-      observation: observed,
-    });
-  }
-  const state = attachment.suggestion;
+  threadSession.usage = observeClaudeUsage(threadSession.usage, message);
   if (message.type === "assistant" && message.parent_tool_use_id === null) {
-    state.lastAssistantUuid = message.uuid;
+    threadSession.attachment.suggestion.lastAssistantUuid = message.uuid;
+  }
+}
+
+// Runs after the translator has handled the message, so a result that does
+// not end the owner's turn (a recovered task notification, a queued prompt)
+// leaves the turn open as the translator does.
+function settlePromptSuggestionTurn(
+  threadSession: ThreadSession,
+  message: SDKMessage,
+): void {
+  const state = threadSession.attachment.suggestion;
+  if (message.type !== "result" || !state.turnOpen) return;
+  if (
+    threadSession.translator.hasOpenTurn(
+      threadSession.attachment.threadIdRef.current,
+    )
+  ) {
     return;
   }
-  if (message.type !== "result" || !state.turnOpen) return;
   state.turnOpen = false;
   state.completedProviderTurnId =
     message.subtype === "success" && !message.is_error
@@ -1806,13 +1804,18 @@ async function handlePromptSuggestionSample(
   const current = (): boolean =>
     threadAttachments.get(params.threadId) === attachment &&
     !attachment.closing &&
+    attachment.residentSession === threadSession &&
+    !threadSession.closing &&
+    !threadSession.streamEnded &&
     state.completedProviderTurnId === sourceTurnId;
-  const observation = usageObservation(
-    params.threadId,
-    attachment.envSignature,
+  const observation = threadSession.usage;
+  const configuredModel = attachment.liveSettings.model ?? null;
+  const model = configuredModel ?? observation.model;
+  const refusal = promptSuggestionRefusal(
+    observation,
+    configuredModel,
+    strictMcpConfigUnlessManaged().strictMcpConfig === true,
   );
-  const model = attachment.liveSettings.model ?? observation.model;
-  const refusal = promptSuggestionRefusal(observation, model);
   if (refusal !== null || model === null) {
     logPromptSuggestion(params.threadId, `sample refused: ${refusal}`);
     sendError(
@@ -1962,7 +1965,7 @@ function createOnSdkMessage(
       threadId: args.threadIdRef.current,
     });
     if (!threadSession) return;
-    trackPromptSuggestionTurn(threadSession.attachment, message);
+    observePromptSuggestionMessage(threadSession, message);
     if (
       message.type === "assistant" ||
       message.type === "user" ||
@@ -1996,6 +1999,7 @@ function createOnSdkMessage(
       threadId: args.threadIdRef.current,
       message,
     });
+    settlePromptSuggestionTurn(threadSession, message);
     if (message.type === "system" && message.subtype === "init") {
       announceClaudeMcpSignIns(
         threadSession,
@@ -2108,6 +2112,7 @@ function createOnSdkDone(
     if (!threadSession) return;
 
     threadSession.streamEnded = true;
+    resetPromptSuggestionState(threadSession.attachment);
     sendThreadDeltas(
       args.threadIdRef.current,
       threadSession.translator.buildBackgroundTaskSettlementDeltas(

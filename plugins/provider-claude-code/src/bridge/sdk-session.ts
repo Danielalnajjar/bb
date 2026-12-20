@@ -146,7 +146,7 @@ function spawnRecordedClaudeProcess(args: {
   return child as SpawnedProcess;
 }
 
-export function buildSdkPermissionOptions(
+function buildSdkPermissionOptions(
   args: BuildSdkPermissionOptionsArgs,
 ): SdkPermissionOptions {
   const permissionMode = args.permissionMode ?? "default";

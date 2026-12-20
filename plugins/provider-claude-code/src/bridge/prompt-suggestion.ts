@@ -5,10 +5,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { DynamicTool } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
-import {
-  buildSdkPermissionOptions,
-  type SdkSessionOptions,
-} from "./sdk-session.js";
+import type { SdkSessionOptions } from "./sdk-session.js";
 import { buildBridgeMcpServer } from "./tool-proxy-mcp.js";
 import { BB_BRIDGE_MCP_SERVER_NAME } from "../tool-classification.js";
 import { claudeModelFallbackSystemMessageSchema } from "../schemas.js";
@@ -52,21 +49,29 @@ export const UNOBSERVED_USAGE: ClaudeUsageObservation = {
   rateLimit: null,
 };
 
+// A usage message that cannot be read clears what it would have set, so an
+// earlier "allowed" never outlives a newer report the bridge cannot read.
 export function observeClaudeUsage(
   current: ClaudeUsageObservation,
   message: SDKMessage,
 ): ClaudeUsageObservation {
-  const init = initMessageSchema.safeParse(message);
-  if (init.success) {
+  const kind = message as { type?: unknown; subtype?: unknown };
+  if (kind.type === "system" && kind.subtype === "init") {
+    const init = initMessageSchema.safeParse(message);
+    return init.success
+      ? {
+          ...current,
+          apiKeySource: init.data.apiKeySource,
+          model: init.data.model ?? null,
+        }
+      : { ...current, apiKeySource: null, model: null };
+  }
+  if (kind.type === "rate_limit_event") {
+    const rateLimit = rateLimitEventSchema.safeParse(message);
     return {
       ...current,
-      apiKeySource: init.data.apiKeySource,
-      model: init.data.model ?? current.model,
+      rateLimit: rateLimit.success ? rateLimit.data.rate_limit_info : null,
     };
-  }
-  const rateLimit = rateLimitEventSchema.safeParse(message);
-  if (rateLimit.success) {
-    return { ...current, rateLimit: rateLimit.data.rate_limit_info };
   }
   return current;
 }
@@ -75,12 +80,23 @@ export function isFableModel(model: string): boolean {
   return /fable/iu.test(model);
 }
 
+// configuredModel is the thread's selected model (it may be an alias);
+// observation.model is the model the session's init reported. Both must be
+// known and neither may be Fable.
 export function promptSuggestionRefusal(
   observation: ClaudeUsageObservation,
-  model: string | null,
+  configuredModel: string | null,
+  mcpIsolated: boolean,
 ): string | null {
-  if (model === null) return "model-unknown";
-  if (isFableModel(model)) return "fable-model";
+  const observedModel = observation.model;
+  if (observedModel === null) return "model-unknown";
+  if (
+    isFableModel(observedModel) ||
+    (configuredModel !== null && isFableModel(configuredModel))
+  ) {
+    return "fable-model";
+  }
+  if (!mcpIsolated) return "mcp-not-isolated";
   if (observation.apiKeySource === null) return "auth-unknown";
   if (observation.apiKeySource !== "none") return "api-key";
   const rateLimit = observation.rateLimit;
@@ -169,10 +185,8 @@ export function buildPromptSuggestionOptions(args: {
     abortController: args.abortController,
     cwd: options.cwd,
     systemPrompt: options.systemPrompt,
-    ...buildSdkPermissionOptions({
-      allowBypassPermissions: options.allowBypassPermissions,
-      permissionMode: options.permissionMode,
-    }),
+    // Never inherit bypass or accept-edits: canUseTool (deny) must be asked.
+    permissionMode: "default",
     ...(options.disallowedTools
       ? { disallowedTools: options.disallowedTools }
       : {}),
@@ -183,7 +197,15 @@ export function buildPromptSuggestionOptions(args: {
     ...(options.pathToClaudeCodeExecutable
       ? { pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable }
       : {}),
-    ...(options.plugins ? { plugins: options.plugins } : {}),
+    // Plugins keep their skills and agents, but none may start an MCP server.
+    ...(options.plugins
+      ? {
+          plugins: options.plugins.map((plugin) => ({
+            ...plugin,
+            skipMcpDiscovery: true,
+          })),
+        }
+      : {}),
     ...(options.extraArgs ? { extraArgs: options.extraArgs } : {}),
     ...(options.additionalDirectories
       ? { additionalDirectories: [...options.additionalDirectories] }
@@ -197,6 +219,8 @@ export function buildPromptSuggestionOptions(args: {
     hooks: {
       PreToolUse: [
         {
+          // A failed callback blocks the tool instead of letting it run.
+          onFailure: "block",
           hooks: [
             async () => {
               args.onToolAttempt();
@@ -215,6 +239,9 @@ export function buildPromptSuggestionOptions(args: {
     resume: args.providerSessionId,
     forkSession: true,
     persistSession: false,
+    // Only the denying BB bridge server below may load; the caller refuses
+    // the sample when managed MCP configuration rules this out.
+    strictMcpConfig: true,
     promptSuggestions: false,
     maxTurns: 1,
     includePartialMessages: true,
@@ -273,8 +300,10 @@ export async function requestClaudePromptSuggestion(args: {
     abort();
   }, args.timeoutMs ?? PROMPT_SUGGESTION_REQUEST_TIMEOUT_MS);
   const runQuery = args.runQuery ?? query;
-  const session = runQuery({ prompt: args.prompt, options });
-  const consume = async (): Promise<ClaudePromptSuggestionResult> => {
+  let session: ReturnType<typeof query> | null = null;
+  const consume = async (
+    session: ReturnType<typeof query>,
+  ): Promise<ClaudePromptSuggestionResult> => {
     let outputLength = 0;
     for await (const message of session) {
       if (
@@ -317,7 +346,8 @@ export async function requestClaudePromptSuggestion(args: {
     throw new PromptSuggestionRequestError("provider", "stream ended early");
   };
   try {
-    const answer = await Promise.race([consume(), stopped]);
+    session = runQuery({ prompt: args.prompt, options });
+    const answer = await Promise.race([consume(session), stopped]);
     if (timedOut) {
       throw new PromptSuggestionRequestError("timeout", "request timed out");
     }
@@ -332,6 +362,6 @@ export async function requestClaudePromptSuggestion(args: {
     clearTimeout(timeout);
     args.signal.removeEventListener("abort", abort);
     controller.abort();
-    session.close();
+    session?.close();
   }
 }
