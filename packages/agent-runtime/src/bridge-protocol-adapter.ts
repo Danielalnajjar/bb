@@ -460,6 +460,17 @@ export function createBridgeProtocolAdapter(
               providerThreadId: command.providerThreadId,
             },
           });
+        case "thread/promptSuggestion/sample":
+          return {
+            kind: "request",
+            method: BRIDGE_REQUEST_METHODS.threadPromptSuggestionSample,
+            params: {
+              threadId: command.threadId,
+              providerThreadId: command.providerThreadId,
+              expectedProviderTurnId: command.expectedProviderTurnId,
+              prompt: command.prompt,
+            },
+          };
         case "thread/backgroundTask/stop":
           return {
             kind: "request",

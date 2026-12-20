@@ -29,6 +29,7 @@ import {
   threadForkParamsSchema,
   threadGoalClearParamsSchema,
   threadNameSetParamsSchema,
+  threadPromptSuggestionSampleParamsSchema,
   threadResumeParamsSchema,
   threadStartParamsSchema,
   threadStopParamsSchema,
@@ -199,6 +200,10 @@ const codexBridgeCommandSchema = z.discriminatedUnion("method", [
   z.object({
     method: z.literal("skills/configure"),
     params: skillsConfigureParamsSchema,
+  }),
+  z.object({
+    method: z.literal("thread/promptSuggestion/sample"),
+    params: threadPromptSuggestionSampleParamsSchema,
   }),
 ]);
 
@@ -2341,6 +2346,7 @@ async function handleTurnStart(
   id: string | number,
   params: TurnStartParamsShape,
 ): Promise<void> {
+  cancelPendingPromptSuggestionSample(params.threadId);
   let live: LiveSessionForTurn;
   try {
     live = await requireLiveSessionForTurn(params);
@@ -2488,6 +2494,7 @@ async function handleTurnSteer(
   id: string | number,
   params: TurnSteerParamsShape,
 ): Promise<void> {
+  cancelPendingPromptSuggestionSample(params.threadId);
   const session = sessionsByBbThreadId.get(params.threadId);
   if (
     !session ||
@@ -2600,6 +2607,7 @@ async function handleThreadStop(
   id: string | number,
   params: ThreadStopParamsShape,
 ): Promise<void> {
+  cancelPendingPromptSuggestionSample(params.threadId);
   const session = sessionsByBbThreadId.get(params.threadId);
   if (session && params.intent === "interrupt") {
     session.stopsRequested += 1;
@@ -2888,6 +2896,152 @@ async function handleThreadGoalClear(
     sendResult(id, result);
   } catch (error) {
     rejectWithCodexError(id, error);
+  }
+}
+
+const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
+
+interface PendingPromptSuggestionSample {
+  connection: CodexAppServerConnection;
+  requestId: number | null;
+  cancelSent: boolean;
+}
+
+// At most one sample per BB thread. A new owner turn, a steer or a stop
+// cancels it so a guess never delays or outlives the owner's next turn.
+const pendingPromptSuggestionSamples = new Map<
+  string,
+  PendingPromptSuggestionSample
+>();
+
+const codexThreadSampleResultSchema = z
+  .object({
+    sourceTurnId: z.string(),
+    text: z.string().nullable(),
+    inputTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+  })
+  .passthrough();
+
+function cancelPendingPromptSuggestionSample(bbThreadId: string): void {
+  const pending = pendingPromptSuggestionSamples.get(bbThreadId);
+  if (
+    pending === undefined ||
+    pending.requestId === null ||
+    pending.cancelSent ||
+    pending.connection.exited
+  ) {
+    return;
+  }
+  pending.cancelSent = true;
+  void pending.connection
+    .request({
+      method: "thread/sample/cancel",
+      params: { requestId: pending.requestId },
+      resultSchema: ignoredChildResultSchema,
+      timeoutMs: CHILD_REQUEST_TIMEOUT_MS,
+    })
+    .catch(() => undefined);
+}
+
+function promptSuggestionErrorCode(error: unknown): string {
+  if (error instanceof CodexAppServerRpcError) {
+    if (error.code === -32601) return "unsupported";
+    if (/latest finished turn/u.test(error.message)) return "stale";
+    if (/requires a loaded source/u.test(error.message)) return "not-loaded";
+    if (/sample canceled/u.test(error.message)) return "canceled";
+    return "provider";
+  }
+  if (isCodexTimeoutFailure(error)) return "timeout";
+  return "provider";
+}
+
+async function handlePromptSuggestionSample(
+  id: string | number,
+  params: z.infer<typeof threadPromptSuggestionSampleParamsSchema>,
+): Promise<void> {
+  const session = sessionsByBbThreadId.get(params.threadId);
+  const connection = session?.connection ?? null;
+  if (
+    session === undefined ||
+    session.closing ||
+    connection === null ||
+    connection.exited ||
+    session.codexThreadId === null ||
+    session.codexThreadId !== params.providerThreadId
+  ) {
+    sendError(
+      id,
+      BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+      `no-session: thread ${params.threadId} has no live Codex session`,
+    );
+    return;
+  }
+  if (
+    session.openCodexTurnIds.size > 0 ||
+    session.responseOpenedTurns.size > 0 ||
+    pendingPromptSuggestionSamples.has(params.threadId)
+  ) {
+    sendError(
+      id,
+      BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+      `busy: thread ${params.threadId} has an open turn or sample`,
+    );
+    return;
+  }
+  const pending: PendingPromptSuggestionSample = {
+    connection,
+    requestId: null,
+    cancelSent: false,
+  };
+  pendingPromptSuggestionSamples.set(params.threadId, pending);
+  const startedAt = Date.now();
+  try {
+    const result = await connection.request({
+      method: "thread/sample",
+      params: {
+        threadId: session.codexThreadId,
+        expectedTurnId: params.expectedProviderTurnId,
+        prompt: params.prompt,
+        turnTrigger: "automation",
+        effort: "low",
+      },
+      resultSchema: codexThreadSampleResultSchema,
+      timeoutMs: PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS,
+      onRequestId: (requestId) => {
+        pending.requestId = requestId;
+      },
+    });
+    if (result.sourceTurnId !== params.expectedProviderTurnId) {
+      sendError(
+        id,
+        BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+        "stale: sample answered for a different turn",
+      );
+      return;
+    }
+    sendResult(id, {
+      sourceTurnId: result.sourceTurnId,
+      text: result.text,
+      inputTokens: result.inputTokens,
+      cachedInputTokens: result.cachedInputTokens,
+      outputTokens: result.outputTokens,
+      latencyMs: Date.now() - startedAt,
+    });
+  } catch (error) {
+    const code = promptSuggestionErrorCode(error);
+    if (code === "timeout") cancelPendingPromptSuggestionSample(params.threadId);
+    // The message carries only the code: provider errors can echo text.
+    sendError(
+      id,
+      BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,
+      `${code}: prompt suggestion sample failed`,
+    );
+  } finally {
+    if (pendingPromptSuggestionSamples.get(params.threadId) === pending) {
+      pendingPromptSuggestionSamples.delete(params.threadId);
+    }
   }
 }
 
@@ -3190,6 +3344,9 @@ async function handleRequest(
       break;
     case "skills/configure":
       await handleSkillsConfigure(request.id, request.params);
+      break;
+    case "thread/promptSuggestion/sample":
+      await handlePromptSuggestionSample(request.id, request.params);
       break;
   }
 }

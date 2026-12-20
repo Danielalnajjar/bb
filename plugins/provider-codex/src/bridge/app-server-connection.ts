@@ -62,6 +62,8 @@ interface CodexAppServerRequestArgs<TResult> {
   params?: unknown;
   resultSchema: z.ZodType<TResult>;
   timeoutMs?: number;
+  /** Receives the JSON-RPC id before the request is written, e.g. to cancel it later. */
+  onRequestId?: (id: number) => void;
 }
 
 export interface CodexAppServerConnection {
@@ -382,7 +384,7 @@ export function createCodexAppServerConnection(
       return finalized || stdinFailure !== null;
     },
 
-    request({ method, params, resultSchema, timeoutMs }) {
+    request({ method, params, resultSchema, timeoutMs, onRequestId }) {
       if (finalized || killStarted) {
         return Promise.reject(
           new CodexAppServerExitedError("codex app-server is not running", {
@@ -420,6 +422,7 @@ export function createCodexAppServerConnection(
           entry.timeout.unref?.();
         }
         pending.set(id, entry);
+        onRequestId?.(id);
         writeLine({ jsonrpc: "2.0", id, method, params });
       });
     },

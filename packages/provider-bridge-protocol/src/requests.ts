@@ -26,6 +26,7 @@ export const BRIDGE_REQUEST_METHODS = {
   threadUnarchive: "thread/unarchive",
   threadGoalClear: "thread/goal/clear",
   threadBackgroundTaskStop: "thread/backgroundTask/stop",
+  threadPromptSuggestionSample: "thread/promptSuggestion/sample",
   turnStart: "turn/start",
   turnSteer: "turn/steer",
   skillsConfigure: "skills/configure",
@@ -120,6 +121,36 @@ export const threadBackgroundTaskStopParamsSchema = z
     familyId: z.string().min(1),
   })
   .passthrough();
+
+export const PROMPT_SUGGESTION_PROMPT_MAX_BYTES = 4_000;
+
+export const threadPromptSuggestionSampleParamsSchema = z
+  .object({
+    threadId: z.string().min(1),
+    providerThreadId: z.string().min(1),
+    expectedProviderTurnId: z.string().min(1),
+    prompt: z
+      .string()
+      .min(1)
+      .refine(
+        (prompt) =>
+          new TextEncoder().encode(prompt).length <=
+          PROMPT_SUGGESTION_PROMPT_MAX_BYTES,
+        "prompt is too long",
+      ),
+  })
+  .passthrough();
+
+export const threadPromptSuggestionSampleResultSchema = z
+  .object({
+    sourceTurnId: z.string().min(1),
+    text: z.string().nullable(),
+    inputTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    latencyMs: z.number().int().nonnegative(),
+  })
+  .strict();
 
 export const threadNameSetParamsSchema = z
   .object({

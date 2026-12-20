@@ -139,6 +139,13 @@ export type AdapterCommand =
       familyId: string;
     }
   | {
+      type: "thread/promptSuggestion/sample";
+      threadId: string;
+      providerThreadId: string;
+      expectedProviderTurnId: string;
+      prompt: string;
+    }
+  | {
       type: "thread/name/set";
       threadId: string;
       providerThreadId: string;

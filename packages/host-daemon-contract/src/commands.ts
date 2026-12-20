@@ -419,6 +419,14 @@ const threadBackgroundTaskStopCommandSchema = hostDaemonThreadTargetSchema
   })
   .strict();
 
+const threadPromptSuggestionSampleCommandSchema = hostDaemonThreadTargetSchema
+  .extend({
+    type: z.literal("thread.prompt_suggestion.sample"),
+    expectedProviderTurnId: z.string().min(1),
+    prompt: z.string().min(1).max(4_000),
+  })
+  .strict();
+
 const threadRenameCommandSchema = hostDaemonThreadTargetSchema
   .extend({
     type: z.literal("thread.rename"),
@@ -1619,6 +1627,24 @@ export const hostDaemonCommandRegistry = {
     transport: "settled",
     retryable: false,
     flushEventsBeforeResult: true,
+    envLane: null,
+  }),
+  "thread.prompt_suggestion.sample": defineHostDaemonCommandDescriptor({
+    type: "thread.prompt_suggestion.sample",
+    schema: threadPromptSuggestionSampleCommandSchema,
+    resultSchema: z
+      .object({
+        sourceTurnId: z.string().min(1),
+        text: z.string().nullable(),
+        inputTokens: z.number().int().nonnegative(),
+        cachedInputTokens: z.number().int().nonnegative(),
+        outputTokens: z.number().int().nonnegative(),
+        latencyMs: z.number().int().nonnegative(),
+      })
+      .strict(),
+    transport: "settled",
+    retryable: false,
+    flushEventsBeforeResult: false,
     envLane: null,
   }),
   "thread.rename": defineHostDaemonCommandDescriptor({

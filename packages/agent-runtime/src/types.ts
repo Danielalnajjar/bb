@@ -316,6 +316,21 @@ interface StopBackgroundTaskArgs {
   itemId: string;
 }
 
+interface SamplePromptSuggestionArgs {
+  threadId: string;
+  expectedProviderTurnId: string;
+  prompt: string;
+}
+
+export interface PromptSuggestionSampleResult {
+  sourceTurnId: string;
+  text: string | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+}
+
 interface ArchiveThreadArgs {
   bridgeLaunch: AgentRuntimeBridgeLaunch;
   providerId: string;
@@ -384,6 +399,11 @@ export interface AgentRuntime {
   stopBackgroundTask(
     args: StopBackgroundTaskArgs,
   ): Promise<{ stopped: boolean }>;
+
+  /** Samples the thread's live provider session; never starts or resumes one. */
+  samplePromptSuggestion(
+    args: SamplePromptSuggestionArgs,
+  ): Promise<PromptSuggestionSampleResult>;
 
   renameThread(args: RenameThreadArgs): Promise<void>;
 

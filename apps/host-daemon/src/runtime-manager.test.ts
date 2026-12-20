@@ -194,6 +194,7 @@ function createFakeRuntime() {
     })),
     clearThreadGoal: vi.fn(async () => ({ cleared: true })),
     stopBackgroundTask: vi.fn(async () => ({ stopped: true })),
+    samplePromptSuggestion: vi.fn(async () => ({ sourceTurnId: "turn-1", text: null, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, latencyMs: 0 })),
     renameThread: vi.fn(async (_args: RenameThreadArgs) => undefined),
     archiveThread: vi.fn(async () => undefined),
     unarchiveThread: vi.fn(async () => undefined),

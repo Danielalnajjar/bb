@@ -476,6 +476,16 @@ import {
 } from "./api/ui-preferences.js";
 import type { ApiError } from "./errors.js";
 import type { ThreadBackgroundTasksResponse } from "./api/thread-background-tasks.js";
+import {
+  promptSuggestionEventRequestSchema,
+  promptSuggestionModeRequestSchema,
+  promptSuggestionSampleRequestSchema,
+  type PromptSuggestionEventRequest,
+  type PromptSuggestionEventResponse,
+  type PromptSuggestionModeRequest,
+  type PromptSuggestionSampleRequest,
+  type PromptSuggestionState,
+} from "./api/thread-prompt-suggestion.js";
 
 type PathProjectSourceId = { param: { id: string; sourceId: string } };
 type PathProjectSourceFolderId = {
@@ -1840,6 +1850,37 @@ export const publicApiRoutes = {
       method: "post",
       request: noRequest<PathThreadBackgroundTaskId>(),
       response: jsonResponse<OperationResponse>(),
+    }),
+    /** Experimental trial: next-message suggestion state for one thread. */
+    promptSuggestion: defineRoute({
+      path: "/threads/:id/experimental/prompt-suggestion",
+      method: "get",
+      request: noRequest<PathId>(),
+      response: jsonResponse<PromptSuggestionState>(),
+    }),
+    setPromptSuggestionMode: defineRoute({
+      path: "/threads/:id/experimental/prompt-suggestion/mode",
+      method: "post",
+      request: jsonRequest<PathId, PromptSuggestionModeRequest>(
+        promptSuggestionModeRequestSchema,
+      ),
+      response: jsonResponse<PromptSuggestionState>(),
+    }),
+    samplePromptSuggestion: defineRoute({
+      path: "/threads/:id/experimental/prompt-suggestion/sample",
+      method: "post",
+      request: jsonRequest<PathId, PromptSuggestionSampleRequest>(
+        promptSuggestionSampleRequestSchema,
+      ),
+      response: jsonResponse<PromptSuggestionState>(),
+    }),
+    recordPromptSuggestionEvent: defineRoute({
+      path: "/threads/:id/experimental/prompt-suggestion/events",
+      method: "post",
+      request: jsonRequest<PathId, PromptSuggestionEventRequest>(
+        promptSuggestionEventRequestSchema,
+      ),
+      response: jsonResponse<PromptSuggestionEventResponse>(),
     }),
     open: defineRoute({
       path: "/threads/:id/open",

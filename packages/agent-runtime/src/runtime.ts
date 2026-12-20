@@ -17,6 +17,7 @@ import {
   requestCancelledNotificationSchema,
   ThreadEventGrammar,
   threadIdentityResultSchema,
+  threadPromptSuggestionSampleResultSchema,
 } from "@bb/provider-bridge-protocol";
 import {
   JsonRpcRequestTimeoutError,
@@ -2561,6 +2562,29 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
           });
           return { stopped: true };
         },
+      });
+    },
+
+    // Not a thread operation: an in-flight sample must not hold the thread's
+    // settle waiters, and the bridge cancels it when the next turn starts.
+    async samplePromptSuggestion({ threadId, expectedProviderTurnId, prompt }) {
+      const proc = requireProviderProcessForThread(threadId);
+      const adapterCommand: AdapterCommand = {
+        type: "thread/promptSuggestion/sample",
+        threadId,
+        providerThreadId: requireProviderThreadId(threadId),
+        expectedProviderTurnId,
+        prompt,
+      };
+      const cmd = requireProviderRequestPlan({
+        commandType: adapterCommand.type,
+        plan: proc.adapter.buildCommandPlan(adapterCommand),
+        providerId: threadIdentityRegistry.resolveProviderForThread(threadId),
+      });
+      return sendCommand({
+        proc,
+        message: cmd,
+        resultSchema: threadPromptSuggestionSampleResultSchema,
       });
     },
 

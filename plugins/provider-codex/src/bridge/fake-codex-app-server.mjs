@@ -197,6 +197,7 @@ function runScriptedTurn(threadId, presetTurnId) {
     turn: { id: turnId, status: "completed" },
   });
   openTurnIdsByThreadId.delete(threadId);
+  lastCompletedTurnIdByThreadId.set(threadId, turnId);
 }
 
 function scriptPathFromArgs(args) {
@@ -402,6 +403,89 @@ async function withdrawnRequestFromClient(method, params, withdrawAfterMs) {
 }
 
 const turnCursorPath = script?.turnCursorPath ?? null;
+
+// thread/sample: the latest finished turn per thread, the last owner input per
+// thread (so a JSON map can pick a suggestion per conversation), and samples
+// waiting out their delay so thread/sample/cancel can end them.
+const lastCompletedTurnIdByThreadId = new Map();
+const lastInputTextByThreadId = new Map();
+const pendingSamplesByRequestId = new Map();
+
+function fakeSampleSettings() {
+  const env = process.env;
+  const mapPath = script?.sampleMapPath ?? env.FAKE_CODEX_SAMPLE_MAP ?? null;
+  return {
+    text:
+      script && "sampleText" in script
+        ? script.sampleText
+        : (env.FAKE_CODEX_SAMPLE_TEXT ?? null),
+    map: mapPath ? JSON.parse(readFileSync(mapPath, "utf8")) : null,
+    delayMs: Number(script?.sampleDelayMs ?? env.FAKE_CODEX_SAMPLE_DELAY_MS ?? 0),
+    error: script?.sampleError ?? env.FAKE_CODEX_SAMPLE_ERROR ?? null,
+  };
+}
+
+function fakeSampleText(settings, threadId, prompt) {
+  let text = settings.text;
+  const lastInput = lastInputTextByThreadId.get(threadId) ?? "";
+  if (settings.map !== null) {
+    const match = Object.entries(settings.map).find(([marker]) =>
+      lastInput.toLowerCase().includes(marker.toLowerCase()),
+    );
+    text = match === undefined ? null : match[1];
+  }
+  if (/Return only JSON/u.test(prompt)) {
+    return JSON.stringify({ suggestion: text });
+  }
+  return text;
+}
+
+function handleThreadSample(id, params) {
+  const settings = fakeSampleSettings();
+  if (settings.error === "unsupported") {
+    respondError(id, -32601, 'Unknown method "thread/sample"');
+    return;
+  }
+  if (settings.error === "not-loaded") {
+    respondError(id, -32600, "thread/sample requires a loaded source");
+    return;
+  }
+  if (
+    lastCompletedTurnIdByThreadId.get(params.threadId) !==
+      params.expectedTurnId ||
+    openTurnIdsByThreadId.has(params.threadId)
+  ) {
+    respondError(
+      id,
+      -32600,
+      "sample source turn must be the latest finished turn",
+    );
+    return;
+  }
+  const answer = () => {
+    pendingSamplesByRequestId.delete(id);
+    respond(id, {
+      responseId: `resp-fx-${id}`,
+      sourceTurnId: params.expectedTurnId,
+      text: fakeSampleText(settings, params.threadId, params.prompt ?? ""),
+      inputTokens: 1200,
+      cachedInputTokens: 1100,
+      outputTokens: 12,
+    });
+  };
+  const timer = setTimeout(answer, settings.delayMs);
+  pendingSamplesByRequestId.set(id, timer);
+}
+
+function handleThreadSampleCancel(id, params) {
+  const timer = pendingSamplesByRequestId.get(params.requestId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pendingSamplesByRequestId.delete(params.requestId);
+    respondError(params.requestId, -32603, "sample canceled");
+  }
+  respond(id, {});
+}
 const goalsByThreadId = new Map();
 
 function setFakeGoalStatus(threadId, status) {
@@ -454,6 +538,7 @@ async function runScriptFileTurn(threadId) {
     }
     if (entry.method === "turn/completed") {
       openTurnIdsByThreadId.delete(threadId);
+      lastCompletedTurnIdByThreadId.set(threadId, params.turn.id);
     }
     notify(entry.method, params);
   }
@@ -638,7 +723,19 @@ async function handleRequest(message) {
       }
       return;
     }
+    case "thread/sample":
+      handleThreadSample(id, params);
+      return;
+    case "thread/sample/cancel":
+      handleThreadSampleCancel(id, params);
+      return;
     case "turn/start": {
+      if (typeof firstInputText(params.input) === "string") {
+        lastInputTextByThreadId.set(
+          params.threadId,
+          firstInputText(params.input),
+        );
+      }
       if (firstInputText(params.input) === ZERO_WORK_PROMPT_TEXT) {
         respond(id, {});
         return;

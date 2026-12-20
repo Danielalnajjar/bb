@@ -541,6 +541,25 @@ const commandHandlers: CommandHandlerMap = {
     }
     return { stopped: false };
   },
+  // Runs outside the thread lane (command-router.ts) so a sample never
+  // delays the owner's next turn; the runtime refuses without a live session.
+  "thread.prompt_suggestion.sample": async (command, options) => {
+    const owners = options.runtimeManager.listThreadOwnerEntries(
+      command.threadId,
+    );
+    const owner = owners[0];
+    if (owner === undefined) {
+      throw new ExpectedCommandDispatchError(
+        "unknown_thread_runtime",
+        `No provider runtime available for thread ${command.threadId}`,
+      );
+    }
+    return owner.runtime.samplePromptSuggestion({
+      threadId: command.threadId,
+      expectedProviderTurnId: command.expectedProviderTurnId,
+      prompt: command.prompt,
+    });
+  },
   "thread.rename": async (command, options) => {
     const entry = await options.runtimeManager.getOrAwait(
       command.environmentId,

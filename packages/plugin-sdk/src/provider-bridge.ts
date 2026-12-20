@@ -116,6 +116,8 @@ export {
   threadForkParamsSchema,
   threadGoalClearParamsSchema,
   threadNameSetParamsSchema,
+  threadPromptSuggestionSampleParamsSchema,
+  threadPromptSuggestionSampleResultSchema,
   threadResumeParamsSchema,
   threadStartParamsSchema,
   threadStopParamsSchema,
