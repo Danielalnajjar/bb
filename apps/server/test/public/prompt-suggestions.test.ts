@@ -99,7 +99,7 @@ function seedTurn(
 
 function seedOwnerThread(
   harness: TestAppHarness,
-  thread: Parameters<typeof seedThreadFixture>[1]["thread"] = {},
+  thread: NonNullable<Parameters<typeof seedThreadFixture>[1]>["thread"] = {},
   turn: OwnerTurn = {},
 ) {
   const fixture = seedThreadFixture(harness, { thread });
@@ -364,7 +364,7 @@ describe("experimental prompt suggestions", () => {
         const { thread, sourceTurnId } = seedOwnerThread(harness);
         seedQueuedMessage(harness.deps, {
           threadId: thread.id,
-          content: [{ type: "text", text: "next thing" }],
+          content: [{ type: "text", text: "next thing", mentions: [] }],
         });
         return { threadId: thread.id, sourceTurnId };
       },
@@ -646,7 +646,7 @@ describe("experimental prompt suggestions: review fixes", () => {
       });
       seedQueuedMessage(harness.deps, {
         threadId: thread.id,
-        content: [{ type: "text", text: "next thing" }],
+        content: [{ type: "text", text: "next thing", mentions: [] }],
       });
       expect(
         claimNextQueuedThreadMessageGroup(harness.db, harness.deps.hub, thread.id, () => true),
