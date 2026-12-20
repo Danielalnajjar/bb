@@ -47,6 +47,7 @@ import {
 import { resolveDispatchAuthor } from "./dispatch-author.js";
 import { resolvePermissionEscalation } from "./thread-runtime-config.js";
 import { resolveThreadRuntimeState } from "./thread-runtime-display.js";
+import { armsNativePromptSuggestion } from "./prompt-suggestions.js";
 import { recordAcceptedPromptHistoryEntry } from "../prompt-history.js";
 import { ensureHostSessionReadyForWork } from "../hosts/host-lifecycle.js";
 import {
@@ -642,6 +643,13 @@ async function sendThreadMessageWithoutContextClear(
   });
   const shouldCaptureUserMessageSent =
     args.trigger === "user" && initiator === "user" && input.length > 0;
+  const nativePromptSuggestion = armsNativePromptSuggestion(deps.db, thread, {
+    initiator,
+    senderThreadId,
+    originPluginId: args.originPluginId,
+    systemMessageKind: args.systemNotice?.kind,
+    input,
+  });
   const telemetryInitiator = resolveTelemetryInitiator({
     origin: args.payload.originPluginId === undefined ? null : "plugin",
     originPluginId: args.payload.originPluginId ?? null,
@@ -773,6 +781,7 @@ async function sendThreadMessageWithoutContextClear(
             !hasCommandMention(input)
               ? { interrupt }
               : null,
+          nativePromptSuggestion,
         });
     const queuedRequest = appendAndQueueSendThreadMessageInTransaction({
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
@@ -847,6 +856,7 @@ async function sendThreadMessageWithoutContextClear(
     ...(inputGroups !== undefined ? { inputGroups } : {}),
     execution,
     permissionEscalation,
+    nativePromptSuggestion,
     target: {
       mode,
       expectedTurnId: expectedSteerTurnId,

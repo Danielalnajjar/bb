@@ -12,6 +12,7 @@ import {
   threadResumeParamsSchema as canonicalThreadResumeParamsSchema,
   threadStartParamsSchema as canonicalThreadStartParamsSchema,
   threadStopParamsSchema as canonicalThreadStopParamsSchema,
+  threadPromptSuggestionSampleParamsSchema,
   turnStartParamsSchema as canonicalTurnStartParamsSchema,
   turnSteerParamsSchema as canonicalTurnSteerParamsSchema,
   skillsConfigureParamsSchema,
@@ -65,6 +66,7 @@ export const claudeThreadStartParamsSchema = z.object({
   commandDescriptionsEnabled: z.boolean().optional(),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
+  promptSuggestions: z.boolean().optional(),
   instructionMode: bridgeInstructionModeSchema,
   dynamicTools: z.array(dynamicToolSchema).optional(),
   mcpServers: z.array(bridgeMcpServerSchema).optional(),
@@ -99,6 +101,7 @@ export const claudeTurnStartParamsSchema = z.object({
   commandDescriptionsEnabled: z.boolean().optional(),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
+  promptSuggestions: z.boolean().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   permissionMode: claudePermissionModeSchema,
   permissionScope: bridgePermissionScopeSchema,
@@ -176,6 +179,10 @@ const claudeCodeCommandSchema = z.discriminatedUnion("method", [
     method: z.literal("skills/configure"),
     params: skillsConfigureParamsSchema,
   }),
+  z.object({
+    method: z.literal("thread/promptSuggestion/sample"),
+    params: threadPromptSuggestionSampleParamsSchema,
+  }),
 ]);
 
 type ClaudeCodeCommand = z.infer<typeof claudeCodeCommandSchema>;
@@ -196,6 +203,10 @@ export type TurnStartParams = z.infer<typeof claudeTurnStartParamsSchema>;
 export type TurnSteerParams = z.infer<typeof claudeTurnSteerParamsSchema>;
 
 export type ThreadStopParams = z.infer<typeof canonicalThreadStopParamsSchema>;
+
+export type ThreadPromptSuggestionSampleParams = z.infer<
+  typeof threadPromptSuggestionSampleParamsSchema
+>;
 
 export type ThreadBackgroundTaskStopParams = z.infer<
   typeof canonicalThreadBackgroundTaskStopParamsSchema

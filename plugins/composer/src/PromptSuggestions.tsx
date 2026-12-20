@@ -339,7 +339,7 @@ export function PromptSuggestionControls({
     draftEmpty,
   } = controller;
   if (state === null) return null;
-  const codexOnly = state.reason === "provider";
+  const unsupportedProvider = state.reason === "provider";
   const showSuggest =
     state.mode === "button" &&
     state.eligible &&
@@ -366,10 +366,10 @@ export function PromptSuggestionControls({
             type="button"
             size="icon"
             variant="ghost"
-            disabled={disabled || codexOnly}
+            disabled={disabled || unsupportedProvider}
             aria-label={
-              codexOnly
-                ? "Next-message suggestions: Codex only"
+              unsupportedProvider
+                ? "Next-message suggestions: Codex and Claude Code only"
                 : `Next-message suggestions: ${MODE_LABELS[state.mode]}`
             }
             className={cn(

@@ -388,6 +388,7 @@ export async function prepareReadyThreadTurnCommand(
   deps: LoggedWorkSessionDeps,
   args: Omit<ThreadStartCommandArgs, "fork"> & {
     joinRunningTurn: { interrupt: boolean } | null;
+    nativePromptSuggestion: boolean;
   },
 ): Promise<PreparedReadyThreadTurnCommand> {
   await ensureHostSessionReadyForWork(deps, {
@@ -406,6 +407,7 @@ export async function prepareReadyThreadTurnCommand(
         ? { inputGroups: args.inputGroups }
         : {}),
       permissionEscalation: args.permissionEscalation,
+      nativePromptSuggestion: args.nativePromptSuggestion,
       providerThreadId,
       target:
         args.joinRunningTurn === null

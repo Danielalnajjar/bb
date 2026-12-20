@@ -480,3 +480,72 @@ it("Button mode offers Suggest again after a failed sample, and says No suggesti
   ).toBeNull();
   expect(empty.getByText("No suggestion")).not.toBeNull();
 });
+
+it("a Claude Code thread asks once, shows the native suggestion, inserts it on Tab without sending, and hides it after a newer turn", async () => {
+  fake.set(
+    "thr_claude",
+    ready("x", { sourceTurnId: "claude-turn-a", status: "none", text: null }),
+  );
+  const slot = render("thr_claude");
+  expect(fake.samples).toEqual([
+    {
+      threadId: "thr_claude",
+      trigger: "automatic",
+      sourceTurnId: "claude-turn-a",
+    },
+  ]);
+  await act(async () => {
+    fake.set(
+      "thr_claude",
+      ready("run the migration next", { sourceTurnId: "claude-turn-a" }),
+    );
+  });
+  expect(slot.getByTestId("ghost").textContent).toBe("run the migration next");
+  await act(async () => {
+    fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), {
+      key: "Tab",
+    });
+  });
+  expect(slot.inspection.composer.text).toBe("run the migration next");
+  expect(slot.inspection.composer.submits).toEqual([]);
+
+  await slot.behavior.setComposerText("");
+  await act(async () => {
+    fake.set(
+      "thr_claude",
+      ready("x", {
+        sourceTurnId: "claude-turn-b",
+        status: "pending",
+        text: null,
+      }),
+    );
+  });
+  await slot.behavior.setComposerText("my own next step");
+  await act(async () => {
+    fake.set(
+      "thr_claude",
+      ready("a late native suggestion", { sourceTurnId: "claude-turn-b" }),
+    );
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  expect(slot.inspection.composer.text).toBe("my own next step");
+  expect(slot.inspection.composer.submits).toEqual([]);
+});
+
+it("a thread on a provider without suggestions shows the control disabled with Codex and Claude Code named", () => {
+  fake.set(
+    "thr_other",
+    ready("x", {
+      eligible: false,
+      reason: "provider",
+      status: "none",
+      text: null,
+    }),
+  );
+  const slot = render("thr_other");
+  const control = slot.getByRole("button", {
+    name: "Next-message suggestions: Codex and Claude Code only",
+  });
+  expect((control as HTMLButtonElement).disabled).toBe(true);
+  expect(fake.samples).toEqual([]);
+});

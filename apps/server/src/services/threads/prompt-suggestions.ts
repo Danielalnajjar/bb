@@ -67,6 +67,12 @@ const ineligible = (
   lastOwnerText: null,
 });
 
+const SUGGESTION_PROVIDERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claude-code",
+]);
+const NATIVE_SUGGESTION_PROVIDER = "claude-code";
+
 interface CompletedSource {
   sourceTurnId: string;
   expectedProviderTurnId: string;
@@ -143,7 +149,19 @@ function latestCompletedSource(
   };
 }
 
-function firstText(request: TurnRequestEventData): string | null {
+type OwnerRequestFields = Pick<
+  TurnRequestEventData,
+  | "source"
+  | "initiator"
+  | "senderThreadId"
+  | "originPluginId"
+  | "systemMessageKind"
+  | "input"
+>;
+
+function firstText(
+  request: Pick<TurnRequestEventData, "input">,
+): string | null {
   for (const input of request.input) {
     if (input.type === "text") return input.text;
   }
@@ -155,7 +173,7 @@ function firstText(request: TurnRequestEventData): string | null {
  * top-level threads. A thread's first turn never counts: an agent, a plugin or
  * a fork can create a thread with input that reads as the owner's.
  */
-function isOwnerRequest(request: TurnRequestEventData): boolean {
+function isOwnerRequest(request: OwnerRequestFields): boolean {
   const text = firstText(request);
   return (
     request.source === "tell" &&
@@ -167,11 +185,22 @@ function isOwnerRequest(request: TurnRequestEventData): boolean {
   );
 }
 
-export function promptSuggestionEligibility(
-  db: DbConnection,
-  thread: ThreadRow,
-): PromptSuggestionEligibility {
-  if (thread.providerId !== "codex") return ineligible("provider");
+type SuggestionThreadFields = Pick<
+  ThreadRow,
+  | "id"
+  | "providerId"
+  | "parentThreadId"
+  | "lifecycleOwnerThreadId"
+  | "originPluginId"
+  | "visibility"
+  | "archivedAt"
+  | "deletedAt"
+>;
+
+function threadIneligibility(
+  thread: SuggestionThreadFields,
+): PromptSuggestionIneligibleReason | null {
+  if (!SUGGESTION_PROVIDERS.has(thread.providerId)) return "provider";
   // An owner's fork is his conversation too; only his later sends to it
   // count, so a fork's source and origin kind do not exclude it.
   if (
@@ -182,8 +211,17 @@ export function promptSuggestionEligibility(
     thread.archivedAt !== null ||
     thread.deletedAt !== null
   ) {
-    return ineligible("thread");
+    return "thread";
   }
+  return null;
+}
+
+export function promptSuggestionEligibility(
+  db: DbConnection,
+  thread: ThreadRow,
+): PromptSuggestionEligibility {
+  const threadReason = threadIneligibility(thread);
+  if (threadReason !== null) return ineligible(threadReason);
   if (thread.status !== "idle") return ineligible("busy");
   if (
     listPendingInteractionsByThread(db, {
@@ -211,6 +249,34 @@ export function promptSuggestionEligibility(
     expectedProviderTurnId: source.expectedProviderTurnId,
     lastOwnerText: firstText(source.request),
   };
+}
+
+export interface PromptSuggestionSend {
+  initiator: TurnRequestEventData["initiator"];
+  senderThreadId: string | null;
+  originPluginId: string | null;
+  systemMessageKind: TurnRequestEventData["systemMessageKind"];
+  input: TurnRequestEventData["input"];
+}
+
+export function armsNativePromptSuggestion(
+  db: DbConnection,
+  thread: SuggestionThreadFields,
+  send: PromptSuggestionSend,
+): boolean {
+  return (
+    thread.providerId === NATIVE_SUGGESTION_PROVIDER &&
+    threadIneligibility(thread) === null &&
+    readPromptSuggestionMode(db, thread.id) === "automatic" &&
+    isOwnerRequest({
+      source: "tell",
+      initiator: send.initiator,
+      senderThreadId: send.senderThreadId,
+      originPluginId: send.originPluginId ?? undefined,
+      systemMessageKind: send.systemMessageKind,
+      input: send.input,
+    })
+  );
 }
 
 /** A plugin-metadata patch that would set or clear a thread's suggestion mode. */
@@ -345,11 +411,11 @@ export function setPromptSuggestionMode(
   mode: PromptSuggestionMode,
 ): PromptSuggestionState {
   const thread = requirePublicThread(deps.db, threadId);
-  if (thread.providerId !== "codex") {
+  if (!SUGGESTION_PROVIDERS.has(thread.providerId)) {
     throw new ApiError(
       409,
       "prompt_suggestion_ineligible",
-      "Suggestions are Codex only",
+      "Suggestions are Codex and Claude Code only",
       {
         details: { reason: "provider" },
       },
