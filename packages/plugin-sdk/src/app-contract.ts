@@ -39,6 +39,9 @@ import type {
 import type {
   CreateExecutionInputSources,
   CreateThreadEnvironmentArgs,
+  PromptSuggestionEventRequest,
+  PromptSuggestionMode,
+  PromptSuggestionState,
 } from "@bb/server-contract";
 import type {
   BbSdkAreas,
@@ -6887,6 +6890,14 @@ export interface PluginSdkApp {
    * connection can transition from `connecting` and is not a reconnection.
    */
   useRealtimeConnectionState(): PluginRealtimeConnectionState;
+  /**
+   * First-party composer only (trial): next-message suggestion
+   * state for one thread, plus the server actions that change it. Null for
+   * non-thread scopes.
+   */
+  internal_DO_NOT_USE_usePromptSuggestion(args: {
+    threadId: string | null;
+  }): InternalPromptSuggestionApi | null;
   useSettings(): PluginSettingsState;
   /**
    * Whether the bb experiment `key` is on (Settings → Experiments,
@@ -7757,4 +7768,20 @@ export interface PluginSdkApp {
   experimental_ThreadTitleText: ComponentType<ExperimentalThreadTitleTextProps>;
   /** @internal Superseded by `useComposer()`; kept for plugins built against older SDKs. */
   useComposerView(): ComposerView;
+}
+
+/** Trial, first-party composer only: one thread's next-message suggestion as the server reports it. */
+export type InternalPromptSuggestionState = PromptSuggestionState;
+
+/** Trial, first-party composer only: the composer's handle on one thread's suggestion. */
+export interface InternalPromptSuggestionApi {
+  readonly state: InternalPromptSuggestionState | null;
+  setMode(mode: PromptSuggestionMode): Promise<void>;
+  /** Asks the server to sample; resolves with the new state or throws on refusal. */
+  sample(args: {
+    trigger: "automatic" | "button";
+    sourceTurnId: string;
+  }): Promise<InternalPromptSuggestionState>;
+  /** Fire-and-forget trial metric (numbers only). */
+  recordEvent(event: PromptSuggestionEventRequest): void;
 }

@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type {
+  InternalPromptSuggestionApi,
+  InternalPromptSuggestionState,
+} from "@get-bb/plugin-sdk/app";
+import { useComposer } from "@get-bb/plugin-sdk/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+
+// A fake server: per-thread state the test drives, plus recorded calls.
+const fake = vi.hoisted(() => {
+  const states = new Map<string, InternalPromptSuggestionState>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  return {
+    states,
+    samples: [] as Array<{ threadId: string; trigger: string; sourceTurnId: string }>,
+    events: [] as Array<{ threadId: string; kind: string; [key: string]: unknown }>,
+    modes: [] as Array<{ threadId: string; mode: string }>,
+    set(threadId: string, state: InternalPromptSuggestionState) {
+      states.set(threadId, state);
+      version += 1;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    version: () => version,
+    reset() {
+      states.clear();
+      this.samples.length = 0;
+      this.events.length = 0;
+      this.modes.length = 0;
+    },
+  };
+});
+
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  return {
+    ...actual,
+    internal_DO_NOT_USE_usePromptSuggestion: ({
+      threadId,
+    }: {
+      threadId: string | null;
+    }): InternalPromptSuggestionApi | null => {
+      useSyncExternalStore(fake.subscribe, fake.version);
+      if (threadId === null) return null;
+      return {
+        state: fake.states.get(threadId) ?? null,
+        setMode: async (mode) => {
+          fake.modes.push({ threadId, mode });
+        },
+        sample: async (args) => {
+          fake.samples.push({ threadId, ...args });
+          return fake.states.get(threadId)!;
+        },
+        recordEvent: (event) => {
+          fake.events.push({ threadId, ...event });
+        },
+      };
+    },
+  };
+});
+
+const { PromptSuggestionControls, useComposerPromptSuggestion } = await import(
+  "./PromptSuggestions"
+);
+
+let blocked = false;
+
+function Fixture() {
+  const composer = useComposer();
+  const controller = useComposerPromptSuggestion({
+    composer,
+    blocked,
+    onInserted: () => undefined,
+  });
+  return (
+    <>
+      <textarea
+        aria-label="Draft"
+        value={composer.draft.text}
+        onChange={(event) =>
+          composer.replace({ text: event.target.value, mentions: [] })
+        }
+        onKeyDown={(event) => {
+          controller.handleKey(event.nativeEvent);
+        }}
+      />
+      {controller.ghost ? <p data-testid="ghost">{controller.ghost.text}</p> : null}
+      <button type="button" onClick={() => controller.noteSubmit(composer.draft.text)}>
+        Send
+      </button>
+      <PromptSuggestionControls controller={controller} disabled={false} />
+    </>
+  );
+}
+
+function ready(
+  text = "now add a test for it",
+  overrides: Partial<InternalPromptSuggestionState> = {},
+): InternalPromptSuggestionState {
+  return {
+    mode: "automatic",
+    eligible: true,
+    reason: null,
+    sourceTurnId: "turn-1",
+    status: "ready",
+    text,
+    ...overrides,
+  };
+}
+
+function render(threadId = "thr_owner") {
+  return renderSlot(
+    { component: Fixture },
+    {},
+    { composer: { scope: { kind: "thread", threadId } } },
+  );
+}
+
+beforeEach(() => {
+  fake.reset();
+  blocked = false;
+});
+afterEach(cleanup);
+
+it("Tab inserts the suggestion as an editable draft and never sends", async () => {
+  fake.set("thr_owner", ready());
+  const slot = render();
+  expect(slot.getByTestId("ghost").textContent).toBe("now add a test for it");
+  const box = slot.getByRole("textbox", { name: "Draft" });
+  await act(async () => {
+    fireEvent.keyDown(box, { key: "Tab" });
+  });
+  expect(slot.inspection.composer.text).toBe("now add a test for it");
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  fireEvent.change(box, { target: { value: "now add a test for it first" } });
+  expect(slot.inspection.composer.text).toBe("now add a test for it first");
+  expect(slot.inspection.composer.submits).toEqual([]);
+  expect(fake.events.map((event) => event.kind)).toEqual(["displayed", "inserted"]);
+});
+
+it("the Insert chip inserts on tap", async () => {
+  fake.set("thr_owner", ready());
+  const slot = render();
+  await act(async () => {
+    fireEvent.click(
+      slot.getByRole("button", {
+        name: "Insert the suggested message as an editable draft",
+      }),
+    );
+  });
+  expect(slot.inspection.composer.text).toBe("now add a test for it");
+  expect(slot.inspection.composer.submits).toEqual([]);
+});
+
+it("a result that lands after typing never replaces the typed draft", async () => {
+  fake.set("thr_owner", ready("x", { status: "pending", text: null }));
+  const slot = render();
+  await slot.behavior.setComposerText("my own words");
+  await act(async () => {
+    fake.set("thr_owner", ready());
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  const box = slot.getByRole("textbox", { name: "Draft" });
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  box.dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(false);
+  expect(slot.inspection.composer.text).toBe("my own words");
+});
+
+it("a result that lands during voice input never replaces the transcript", async () => {
+  blocked = true;
+  fake.set("thr_owner", ready("x", { status: "pending", text: null }));
+  const slot = render();
+  await act(async () => {
+    fake.set("thr_owner", ready());
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  await slot.behavior.setComposerText("transcribed voice note");
+  blocked = false;
+  await act(async () => {
+    fake.set("thr_owner", ready());
+  });
+  fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Tab" });
+  expect(slot.inspection.composer.text).toBe("transcribed voice note");
+  expect(slot.queryByTestId("ghost")).toBeNull();
+});
+
+it("another thread's late result never shows in or fills a switched-to thread", async () => {
+  fake.set("thr_other", ready("x", { status: "none", text: null, sourceTurnId: "turn-9" }));
+  const slot = render("thr_other");
+  await slot.behavior.setComposerText("");
+  await act(async () => {
+    fake.set("thr_owner", ready("meant for the first thread"));
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Tab" });
+  expect(slot.inspection.composer.text).toBe("");
+});
+
+it("a newer source turn hides the older suggestion", async () => {
+  fake.set("thr_owner", ready());
+  const slot = render();
+  expect(slot.queryByTestId("ghost")).not.toBeNull();
+  await act(async () => {
+    fake.set("thr_owner", ready("x", { sourceTurnId: "turn-2", status: "none", text: null }));
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+});
+
+it("Tab without a suggestion keeps its default behaviour", () => {
+  fake.set("thr_owner", ready("x", { status: "none", text: null, mode: "off" }));
+  const slot = render();
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  slot.getByRole("textbox", { name: "Draft" }).dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(false);
+  expect(fake.samples).toEqual([]);
+});
+
+it("Escape dismisses the suggestion", async () => {
+  fake.set("thr_owner", ready());
+  const slot = render();
+  await act(async () => {
+    fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Escape" });
+  });
+  expect(slot.queryByTestId("ghost")).toBeNull();
+  expect(slot.inspection.composer.text).toBe("");
+  expect(fake.events.at(-1)).toMatchObject({ kind: "dismissed" });
+});
+
+it("Automatic asks once per source turn; Button waits for Suggest; Off never asks", async () => {
+  fake.set("thr_auto", ready("x", { status: "none", text: null }));
+  const auto = render("thr_auto");
+  await act(async () => {
+    fake.set("thr_auto", ready("x", { status: "none", text: null }));
+  });
+  expect(fake.samples).toEqual([
+    { threadId: "thr_auto", trigger: "automatic", sourceTurnId: "turn-1" },
+  ]);
+  auto.unmount();
+
+  fake.set("thr_button", ready("x", { mode: "button", status: "none", text: null }));
+  const button = render("thr_button");
+  expect(fake.samples).toHaveLength(1);
+  await act(async () => {
+    fireEvent.click(button.getByRole("button", { name: "Suggest a next message" }));
+  });
+  expect(fake.samples.at(-1)).toEqual({
+    threadId: "thr_button",
+    trigger: "button",
+    sourceTurnId: "turn-1",
+  });
+  button.unmount();
+
+  fake.set("thr_off", ready("x", { mode: "off", status: "none", text: null }));
+  const off = render("thr_off");
+  expect(off.queryByRole("button", { name: "Suggest a next message" })).toBeNull();
+  expect(fake.samples).toHaveLength(2);
+});
+
+it("records the edit distance of what was sent after an insert", async () => {
+  fake.set("thr_owner", ready("ship it"));
+  const slot = render();
+  await act(async () => {
+    fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Tab" });
+  });
+  fireEvent.change(slot.getByRole("textbox", { name: "Draft" }), {
+    target: { value: "ship it now" },
+  });
+  fireEvent.click(slot.getByRole("button", { name: "Send" }));
+  expect(fake.events.at(-1)).toMatchObject({
+    kind: "sent",
+    insertedLength: 7,
+    sentLength: 11,
+    editDistance: 4,
+  });
+});

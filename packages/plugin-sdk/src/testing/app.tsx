@@ -2001,6 +2001,9 @@ const testPluginSdkApp = {
       };
     }, [env, channel]);
   },
+  internal_DO_NOT_USE_usePromptSuggestion() {
+    return null;
+  },
   useRealtimeConnectionState(): PluginRealtimeConnectionState {
     const connection = useSlotEnv(
       "useRealtimeConnectionState",

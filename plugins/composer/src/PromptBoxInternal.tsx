@@ -137,6 +137,10 @@ import {
 import { isModifierSubmitKeyEvent } from "./modifier-submit-key";
 
 import { ComposerSendMenu } from "./ComposerSendMenu";
+import {
+  PromptSuggestionControls,
+  useComposerPromptSuggestion,
+} from "./PromptSuggestions";
 import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
@@ -2399,6 +2403,36 @@ export function PromptBoxInternal({
     composerMenu.open &&
     popupContribution !== null;
   const composerMenuOpen = popupOpen || showTypeaheadMenu;
+  const focusEditorAfterSuggestion = useCallback(() => {
+    requestAnimationFrame(() => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor || currentEditor.isDestroyed) return;
+      focusEditorAtEnd(currentEditor);
+    });
+  }, []);
+  const promptSuggestion = useComposerPromptSuggestion({
+    composer,
+    blocked:
+      isSubmitting ||
+      composerInputLocked ||
+      showVoiceActionGroup ||
+      attachments.length > 0 ||
+      (pendingUploads?.length ?? 0) > 0 ||
+      composerMenuOpen,
+    onInserted: focusEditorAfterSuggestion,
+  });
+  const handleSuggestionKey = promptSuggestion.handleKey;
+  const promptSuggestionDescriptionId =
+    promptSuggestion.ghost?.descriptionId ?? null;
+  useEffect(() => {
+    const dom = editorRef.current?.view.dom;
+    if (!dom) return;
+    if (promptSuggestionDescriptionId === null) {
+      dom.removeAttribute("aria-describedby");
+      return;
+    }
+    dom.setAttribute("aria-describedby", promptSuggestionDescriptionId);
+  }, [promptSuggestionDescriptionId]);
   const typeaheadMenuState: TypeaheadMenuState =
     activeTrigger?.kind === "command"
       ? {
@@ -2942,10 +2976,12 @@ export function PromptBoxInternal({
       ? submitDisabledReason
       : submitTitle;
 
+  const noteSuggestionSubmit = promptSuggestion.noteSubmit;
   const dispatchSubmit = useCallback(() => {
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
+    noteSuggestionSubmit(value);
     onSubmit?.();
-  }, [onSubmit]);
+  }, [noteSuggestionSubmit, onSubmit, value]);
 
   const submitPrompt = useCallback(() => {
     const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
@@ -3020,8 +3056,9 @@ export function PromptBoxInternal({
   const submitModifierPrompt = useCallback(() => {
     if (!canModifierSubmit || !onModifierSubmit) return;
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
+    noteSuggestionSubmit(value);
     onModifierSubmit();
-  }, [canModifierSubmit, onModifierSubmit]);
+  }, [canModifierSubmit, noteSuggestionSubmit, onModifierSubmit, value]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
@@ -3085,6 +3122,9 @@ export function PromptBoxInternal({
         return false;
       }
       if (dispatchAppCommandKey(event) || handleComposerMenuKeyDown(event)) {
+        return true;
+      }
+      if (handleSuggestionKey(event)) {
         return true;
       }
       const canSubmitWithEnterKey =
@@ -3277,6 +3317,7 @@ export function PromptBoxInternal({
       onEscape,
       onModifierSubmit,
       postCompositionKeyDownEvents,
+      handleSuggestionKey,
       resetHistorySession,
       selectedIndex,
       showTypeaheadMenu,
@@ -3437,6 +3478,7 @@ export function PromptBoxInternal({
               minHeight={minHeight}
               layout={surface === "new-thread" ? "root-compose" : "thread"}
               resolveMentionLink={mentionResolveLink}
+              suggestion={promptSuggestion.ghost}
             />
           </div>
 
@@ -3558,6 +3600,10 @@ export function PromptBoxInternal({
                     onAction={applyPromptAction}
                   />
                   {executionControls}
+                  <PromptSuggestionControls
+                    controller={promptSuggestion}
+                    disabled={composerInputLocked || isSubmitting}
+                  />
                 </div>
               ) : null}
               <div

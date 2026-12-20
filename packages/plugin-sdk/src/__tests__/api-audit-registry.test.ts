@@ -21,7 +21,10 @@ const SURFACES_PATH = fileURLToPath(
     import.meta.url,
   ),
 );
-const GUIDE_EXEMPT_EXPORTS = new Set(["definePluginApp"]);
+const GUIDE_EXEMPT_EXPORTS = new Set([
+  "definePluginApp",
+  "internal_DO_NOT_USE_usePromptSuggestion",
+]);
 const PREFIXED = /^(experimental_|internal_DO_NOT_USE_)/u;
 const RETIRED_SECTION = /^(Retired |Compatibility windows|Scheduled removals)/u;
 

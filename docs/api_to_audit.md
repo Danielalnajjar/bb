@@ -2231,6 +2231,16 @@ Devices step, which renders `PluginSetupGuideSections` for `connect`.
 setup guide rows, which groups they may target, and whether the guide should
 own the row chrome instead of the plugin rendering `SetupOptionRow`.
 
+## `internal_DO_NOT_USE_usePromptSuggestion` (`@get-bb/plugin-sdk/app`)
+
+Internal to bb's bundled `composer` plugin: the `internal_DO_NOT_USE_` prefix marks members that are not part of the plugin API and may change or disappear in any release. They are left out of the Plugin Guide and the API index, but nothing enforces this at runtime: any plugin that calls one is accepted.
+
+`internal_DO_NOT_USE_usePromptSuggestion({ threadId })` returns `null` without a thread, else `{ state, setMode, sample, recordEvent }` for the thread's prompt-suggestion trial: `state` is `GET /threads/:id/experimental/prompt-suggestion` (mode, eligibility, reason, source turn, status and the in-memory suggestion text), `setMode` sets the per-thread Automatic/Button/Off mode, `sample({ trigger, sourceTurnId })` asks the thread's own Codex session for one suggestion, and `recordEvent` records a numeric-only trial metric. The query refetches when the thread's status, update time or queued count changes.
+
+Callers: the bundled `composer` plugin only (`PromptSuggestions.tsx`). Core caller: none besides the hook's registration in `apps/app/src/lib/plugin-sdk-app-impl.tsx`.
+
+**Audit before stabilizing.** Decide whether suggestions stay Codex-only, whether the mode belongs in thread plugin metadata, and whether the composer should own the request policy instead of the hook.
+
 ## `PluginProviderDeclaration.internal_DO_NOT_USE_guidedSignIn` and `SystemProviderState.internal_DO_NOT_USE_guidedSignIn`
 
 Internal to bb's own provider plugins: the `internal_DO_NOT_USE_` prefix marks members that are not part of the plugin API and may change or disappear in any release. They are left out of the Plugin Guide and the API index, but nothing enforces this at runtime: any plugin that calls one is accepted.

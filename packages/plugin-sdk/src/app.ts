@@ -430,3 +430,8 @@ export const experimental_getApplicationLinkApprovals = runtimeFunction(
 export const experimental_revokeApplicationLinkApproval = runtimeFunction(
   "experimental_revokeApplicationLinkApproval",
 );
+
+/** First-party composer only (next-message suggestion trial); not for other plugins. */
+export const internal_DO_NOT_USE_usePromptSuggestion = runtimeFunction(
+  "internal_DO_NOT_USE_usePromptSuggestion",
+);

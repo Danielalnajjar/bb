@@ -335,6 +335,7 @@
     "thread/fork",
     "thread/goal/clear",
     "thread/name/set",
+    "thread/promptSuggestion/sample",
     "thread/resume",
     "thread/start",
     "thread/stop",
