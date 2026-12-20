@@ -74,10 +74,3 @@ export const promptSuggestionEventRequestSchema = z
 export type PromptSuggestionEventRequest = z.infer<
   typeof promptSuggestionEventRequestSchema
 >;
-
-export const promptSuggestionEventResponseSchema = z
-  .object({ ok: z.literal(true) })
-  .strict();
-export type PromptSuggestionEventResponse = z.infer<
-  typeof promptSuggestionEventResponseSchema
->;

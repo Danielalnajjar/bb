@@ -63,6 +63,6 @@ export function registerThreadPromptSuggestionRoutes(
 
   post(routes.recordPromptSuggestionEvent, (context, payload) => {
     recordPromptSuggestionEvent(deps, context.req.param("id"), payload);
-    return context.json({ ok: true as const });
+    return context.json({ ok: true as const, progress: "complete" as const });
   });
 }

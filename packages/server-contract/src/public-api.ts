@@ -481,7 +481,6 @@ import {
   promptSuggestionModeRequestSchema,
   promptSuggestionSampleRequestSchema,
   type PromptSuggestionEventRequest,
-  type PromptSuggestionEventResponse,
   type PromptSuggestionModeRequest,
   type PromptSuggestionSampleRequest,
   type PromptSuggestionState,
@@ -1880,7 +1879,7 @@ export const publicApiRoutes = {
       request: jsonRequest<PathId, PromptSuggestionEventRequest>(
         promptSuggestionEventRequestSchema,
       ),
-      response: jsonResponse<PromptSuggestionEventResponse>(),
+      response: jsonResponse<OperationResponse>(),
     }),
     open: defineRoute({
       path: "/threads/:id/open",
