@@ -49,8 +49,6 @@ export const UNOBSERVED_USAGE: ClaudeUsageObservation = {
   rateLimit: null,
 };
 
-// A usage message that cannot be read clears what it would have set, so an
-// earlier "allowed" never outlives a newer report the bridge cannot read.
 export function observeClaudeUsage(
   current: ClaudeUsageObservation,
   message: SDKMessage,
@@ -81,9 +79,6 @@ export function isFableModel(model: string): boolean {
   return /fable/iu.test(model);
 }
 
-// configuredModel is the thread's selected model (it may be an alias);
-// observation.model is the model the session's init reported. Both must be
-// known and neither may be Fable.
 export function promptSuggestionRefusal(
   observation: ClaudeUsageObservation,
   configuredModel: string | null,
@@ -186,7 +181,6 @@ export function buildPromptSuggestionOptions(args: {
     abortController: args.abortController,
     cwd: options.cwd,
     systemPrompt: options.systemPrompt,
-    // Never inherit bypass or accept-edits: canUseTool (deny) must be asked.
     permissionMode: "default",
     ...(options.disallowedTools
       ? { disallowedTools: options.disallowedTools }
@@ -198,7 +192,6 @@ export function buildPromptSuggestionOptions(args: {
     ...(options.pathToClaudeCodeExecutable
       ? { pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable }
       : {}),
-    // Plugins keep their skills and agents, but none may start an MCP server.
     ...(options.plugins
       ? {
           plugins: options.plugins.map((plugin) => ({
@@ -220,7 +213,6 @@ export function buildPromptSuggestionOptions(args: {
     hooks: {
       PreToolUse: [
         {
-          // A failed callback blocks the tool instead of letting it run.
           onFailure: "block",
           hooks: [
             async () => {
@@ -240,8 +232,6 @@ export function buildPromptSuggestionOptions(args: {
     resume: args.providerSessionId,
     forkSession: true,
     persistSession: false,
-    // Only the denying BB bridge server below may load; the caller refuses
-    // the sample when managed MCP configuration rules this out.
     strictMcpConfig: true,
     promptSuggestions: false,
     maxTurns: 1,
@@ -321,7 +311,6 @@ export async function requestClaudePromptSuggestion(args: {
         throw new PromptSuggestionRequestError("provider", "output too long");
       }
       if (message.type !== "result") continue;
-      // A recovered background-task result is not the answer to this prompt.
       if (
         (message as { origin?: { kind?: unknown } }).origin?.kind ===
         "task-notification"

@@ -309,11 +309,7 @@ interface ThreadSession {
     PermissionEscalation | null
   >;
   permissionEscalationByToolUseId: Map<string, PermissionEscalation | null>;
-  // What this resident session reported about its login and plan limits;
-  // a new resident session starts unobserved.
   usage: ClaudeUsageObservation;
-  // The environment this session was launched with; its usage evidence
-  // says nothing about any other.
   launchEnvSignature: string;
 }
 
@@ -1739,9 +1735,6 @@ function observePromptSuggestionMessage(
   }
 }
 
-// Runs after the translator has handled the message, so a result that does
-// not end the owner's turn (a recovered task notification, a queued prompt)
-// leaves the turn open as the translator does.
 function settlePromptSuggestionTurn(
   threadSession: ThreadSession,
   message: SDKMessage,
@@ -1805,8 +1798,6 @@ async function handlePromptSuggestionSample(
     );
     return;
   }
-  // A pending rebuild or a changed environment means the fork would run
-  // with settings this session's usage evidence never covered.
   const unchanged = (): boolean =>
     threadSession.restartBeforeNextTurn === null &&
     threadSession.launchEnvSignature === attachment.envSignature;

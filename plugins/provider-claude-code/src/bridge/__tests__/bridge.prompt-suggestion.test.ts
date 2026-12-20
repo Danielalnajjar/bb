@@ -702,30 +702,19 @@ it("skips a task-notification result in the fork and answers with the prompt's o
     });
   });
 
-  it("refuses while a changed environment waits for the session rebuild", async () => {
+  it("refuses while the live session waits to be rebuilt", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
-    const threadId = "thread-env-changed";
+    const threadId = "thread-rebuild-pending";
     const providerThreadId = await startThread(bridge, threadId);
     const turn = await runTurn(bridge, { threadId, providerThreadId });
-    completeTurn(turn.query, providerThreadId, "turn-a");
+    turn.query.emit(init(providerThreadId));
+    turn.query.emit(rateLimit(providerThreadId));
+    turn.query.emit({
+      ...assistant(providerThreadId, "turn-a"),
+      error: "authentication_failed",
+    } as SDKMessage);
+    turn.query.emit(result(providerThreadId));
     await settle(bridge);
-
-    const applyFlagSettings = turn.query.applyFlagSettings as ReturnType<
-      typeof vi.fn
-    >;
-    applyFlagSettings.mockRejectedValueOnce(new Error("settings refused"));
-    const failed = await request(bridge, "turn/start", {
-      threadId,
-      providerThreadId,
-      clientRequestId: "creq_cdefghjkmn",
-      input: [{ type: "text", text: "next step" }],
-      options: options(),
-      additionalWorkspaceWriteRoots: ["/tmp/other-root"],
-      config: { envVars: { ANTHROPIC_API_KEY: "test-placeholder" } },
-    });
-    expect(failed.error).toBeDefined();
-    expect(sessionQueries).toHaveLength(1);
-
     const refused = await sample(bridge, {
       threadId,
       providerThreadId,
