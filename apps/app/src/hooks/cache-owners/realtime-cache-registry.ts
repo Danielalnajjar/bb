@@ -76,6 +76,7 @@ import {
   allHostProviderCliStatusQueryKeyPrefix,
   hostProviderCliInstallJobsQueryKey,
   hostProviderCliStatusQueryKey,
+  promptSuggestionQueryKeyPrefix,
 } from "../queries/query-keys";
 import { systemEnvironmentProvidersQueryKey } from "../queries/environment-provider-queries";
 import { schedulePluginFrontendReconcile } from "../../lib/plugin-frontend-lazy";
@@ -392,6 +393,7 @@ export const REALTIME_THREAD_CHANGE_REGISTRY = {
     dirty: [
       dirtyThreadSearchQueries,
       getThreadPendingInteractionInvalidationQueryKeys,
+      dirtyThreadPromptSuggestionQueries,
     ],
   },
   "status-changed": {
@@ -409,6 +411,7 @@ export const REALTIME_THREAD_CHANGE_REGISTRY = {
       getThreadQueueContentInvalidationQueryKeys,
       dirtyActiveThreadListQueries,
       dirtyFailedThreadDetailQueries,
+      dirtyThreadPromptSuggestionQueries,
     ],
   },
   "archived-changed": {
@@ -804,6 +807,13 @@ function dirtyThreadDetailQueriesForBackgroundActivity(
     return [];
   }
   return dirtyThreadDetailQueries(context);
+}
+
+/** Queue and interaction changes decide suggestion eligibility (trial). */
+function dirtyThreadPromptSuggestionQueries({
+  threadId,
+}: ThreadRealtimeDirtyContext): QueryKey[] {
+  return threadId ? [promptSuggestionQueryKeyPrefix(threadId)] : [];
 }
 
 function dirtyThreadDetailQueries({

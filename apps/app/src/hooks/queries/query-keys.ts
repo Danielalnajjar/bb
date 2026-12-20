@@ -1300,3 +1300,7 @@ export function systemProviderCatalogQueryKey() {
 export function pluginUpdateJobsQueryKey() {
   return ["plugin-update-jobs"] as const;
 }
+
+/** Every cached next-message suggestion state for a thread (trial). */
+export const promptSuggestionQueryKeyPrefix = (threadId: string | null) =>
+  ["thread", threadId, "prompt-suggestion"] as const;

@@ -153,16 +153,34 @@ export function useComposerPromptSuggestion({
     latest.current.api?.recordEvent({ kind: "displayed", sourceTurnId });
   }, [ghostText, key, sourceTurnId]);
 
-  const accept = useCallback((): boolean => {
-    const current = latest.current;
+  /**
+   * Inserts the offered suggestion after re-reading the server state: it must
+   * still be eligible, ready, and the same text for the same source turn.
+   */
+  const accept = useCallback(async (): Promise<boolean> => {
+    const offered = latest.current;
     if (
-      current.ghostText === null ||
-      current.key === null ||
-      current.sourceTurnId === null
+      offered.api === null ||
+      offered.ghostText === null ||
+      offered.key === null ||
+      offered.sourceTurnId === null
     ) {
       return false;
     }
-    const text = current.ghostText;
+    const text = offered.ghostText;
+    const fresh = await offered.api.revalidate().catch(() => null);
+    const current = latest.current;
+    if (
+      fresh === null ||
+      !fresh.eligible ||
+      fresh.mode === "off" ||
+      fresh.status !== "ready" ||
+      fresh.sourceTurnId !== offered.sourceTurnId ||
+      fresh.text !== text ||
+      current.key !== offered.key
+    ) {
+      return false;
+    }
     let didInsert = false;
     current.composer.replace((draft) => {
       const accepted = isDraftEmpty(draft)
@@ -173,11 +191,11 @@ export function useComposerPromptSuggestion({
       return { text: accepted, mentions: [] };
     });
     if (!didInsert) return false;
-    inserted.current = { key: current.key, sourceTurnId: current.sourceTurnId, text };
-    setDismissedKey(current.key);
+    inserted.current = { key: offered.key, sourceTurnId: offered.sourceTurnId, text };
+    setDismissedKey(offered.key);
     current.api?.recordEvent({
       kind: "inserted",
-      sourceTurnId: current.sourceTurnId,
+      sourceTurnId: offered.sourceTurnId,
       insertedLength: text.length,
     });
     onInserted();
@@ -239,26 +257,41 @@ export function useComposerPromptSuggestion({
       }
       if (event.key !== "Tab" && event.key !== "ArrowRight") return false;
       event.preventDefault();
-      accept();
+      void accept();
       return true;
     },
     [accept, dismiss, hasGhost],
   );
 
-  /** Called with the draft text just before the composer submits it. */
-  const noteSubmit = useCallback((sentText: string) => {
-    const current = latest.current;
-    const last = inserted.current;
-    inserted.current = null;
-    if (last === null || last.key !== current.key) return;
-    current.api?.recordEvent({
-      kind: "sent",
-      sourceTurnId: last.sourceTurnId,
-      insertedLength: last.text.length,
-      sentLength: sentText.length,
-      editDistance: levenshtein(last.text, sentText),
-    });
-  }, []);
+  /**
+   * Runs the composer's submit and records "sent" only once it succeeds; a
+   * failed submit keeps the insertion so a retry is still attributed.
+   */
+  const submitWithAttribution = useCallback(
+    async (sentText: string, submit: () => Promise<boolean>): Promise<void> => {
+      const last = inserted.current;
+      const keyAtSubmit = latest.current.key;
+      const api = latest.current.api;
+      const succeeded = await submit();
+      if (
+        !succeeded ||
+        last === null ||
+        last.key !== keyAtSubmit ||
+        inserted.current !== last
+      ) {
+        return;
+      }
+      inserted.current = null;
+      api?.recordEvent({
+        kind: "sent",
+        sourceTurnId: last.sourceTurnId,
+        insertedLength: last.text.length,
+        sentLength: sentText.length,
+        editDistance: levenshtein(last.text, sentText),
+      });
+    },
+    [],
+  );
 
   return {
     state,
@@ -266,7 +299,7 @@ export function useComposerPromptSuggestion({
     accept,
     dismiss,
     handleKey,
-    noteSubmit,
+    submitWithAttribution,
     requestSuggestion,
     setMode,
     buttonPending: key !== null && buttonPendingKey === key,
@@ -361,7 +394,7 @@ export function PromptSuggestionControls({
           size="sm"
           variant="ghost"
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => accept()}
+          onClick={() => void accept()}
           aria-label="Insert the suggested message as an editable draft"
           className="text-muted-foreground"
         >

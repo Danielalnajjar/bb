@@ -218,8 +218,6 @@ export type ComposerBoxProps = Omit<
 
 const COMPOSER_SLOT_KIND = "composer";
 
-const ignoreReportedSubmitError = () => {};
-
 const ENTER_SHORTCUT = { label: "Enter", ariaKeyshortcuts: "Enter" };
 
 function composerSubmission(
@@ -233,11 +231,15 @@ function composerSubmission(
     showModifierSubmitAction = false,
     ...state
   } = submission ?? {};
+  // The handler reports its own failure (toast, restored draft); run only
+  // says whether it completed.
   const runReported =
     (handler: () => void | Promise<void>): ExperimentalComposerAction["run"] =>
-    () => {
-      void Promise.resolve(handler()).catch(ignoreReportedSubmitError);
-    };
+    () =>
+      Promise.resolve(handler()).then(
+        () => true,
+        () => false,
+      );
   const draft = {
     kind: queuesDraft || swapSubmitActions ? "queue" : "send",
     requiresInput: true,

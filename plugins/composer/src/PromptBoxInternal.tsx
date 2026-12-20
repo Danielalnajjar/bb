@@ -2976,12 +2976,12 @@ export function PromptBoxInternal({
       ? submitDisabledReason
       : submitTitle;
 
-  const noteSuggestionSubmit = promptSuggestion.noteSubmit;
+  const submitWithSuggestionAttribution =
+    promptSuggestion.submitWithAttribution;
   const dispatchSubmit = useCallback(() => {
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
-    noteSuggestionSubmit(value);
-    onSubmit?.();
-  }, [noteSuggestionSubmit, onSubmit, value]);
+    if (onSubmit) void submitWithSuggestionAttribution(value, onSubmit);
+  }, [onSubmit, submitWithSuggestionAttribution, value]);
 
   const submitPrompt = useCallback(() => {
     const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
@@ -3056,9 +3056,13 @@ export function PromptBoxInternal({
   const submitModifierPrompt = useCallback(() => {
     if (!canModifierSubmit || !onModifierSubmit) return;
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
-    noteSuggestionSubmit(value);
-    onModifierSubmit();
-  }, [canModifierSubmit, noteSuggestionSubmit, onModifierSubmit, value]);
+    void submitWithSuggestionAttribution(value, onModifierSubmit);
+  }, [
+    canModifierSubmit,
+    onModifierSubmit,
+    submitWithSuggestionAttribution,
+    value,
+  ]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {

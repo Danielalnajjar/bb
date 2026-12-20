@@ -12,10 +12,14 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 // A fake server: per-thread state the test drives, plus recorded calls.
 const fake = vi.hoisted(() => {
   const states = new Map<string, InternalPromptSuggestionState>();
+  // What the server answers to a re-read when it differs from the cached state.
+  const server = new Map<string, InternalPromptSuggestionState>();
   const listeners = new Set<() => void>();
   let version = 0;
   return {
     states,
+    server,
+    submitOk: true,
     samples: [] as Array<{ threadId: string; trigger: string; sourceTurnId: string }>,
     events: [] as Array<{ threadId: string; kind: string; [key: string]: unknown }>,
     modes: [] as Array<{ threadId: string; mode: string }>,
@@ -31,6 +35,8 @@ const fake = vi.hoisted(() => {
     version: () => version,
     reset() {
       states.clear();
+      server.clear();
+      this.submitOk = true;
       this.samples.length = 0;
       this.events.length = 0;
       this.modes.length = 0;
@@ -58,6 +64,8 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
           fake.samples.push({ threadId, ...args });
           return fake.states.get(threadId)!;
         },
+        revalidate: async () =>
+          fake.server.get(threadId) ?? fake.states.get(threadId) ?? null,
         recordEvent: (event) => {
           fake.events.push({ threadId, ...event });
         },
@@ -92,7 +100,12 @@ function Fixture() {
         }}
       />
       {controller.ghost ? <p data-testid="ghost">{controller.ghost.text}</p> : null}
-      <button type="button" onClick={() => controller.noteSubmit(composer.draft.text)}>
+      <button
+        type="button"
+        onClick={() =>
+          void controller.submitWithAttribution(composer.draft.text, async () => fake.submitOk)
+        }
+      >
         Send
       </button>
       <PromptSuggestionControls controller={controller} disabled={false} />
@@ -119,7 +132,11 @@ function render(threadId = "thr_owner") {
   return renderSlot(
     { component: Fixture },
     {},
-    { composer: { scope: { kind: "thread", threadId } } },
+    {
+      composer: {
+        scope: { kind: "thread", threadId, projectId: "proj_1", environmentId: "env_1" },
+      },
+    },
   );
 }
 
@@ -273,11 +290,57 @@ it("records the edit distance of what was sent after an insert", async () => {
   fireEvent.change(slot.getByRole("textbox", { name: "Draft" }), {
     target: { value: "ship it now" },
   });
-  fireEvent.click(slot.getByRole("button", { name: "Send" }));
+  await act(async () => {
+    fireEvent.click(slot.getByRole("button", { name: "Send" }));
+  });
   expect(fake.events.at(-1)).toMatchObject({
     kind: "sent",
     insertedLength: 7,
     sentLength: 11,
     editDistance: 4,
   });
+});
+
+it("Tab re-reads the server and inserts nothing once the thread is no longer eligible", async () => {
+  fake.set("thr_owner", ready());
+  fake.server.set("thr_owner", ready("now add a test for it", { eligible: false, reason: "queued", status: "none", text: null }));
+  const slot = render();
+  expect(slot.queryByTestId("ghost")).not.toBeNull();
+  await act(async () => {
+    fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Tab" });
+  });
+  expect(slot.inspection.composer.text).toBe("");
+  expect(fake.events.map((event) => event.kind)).toEqual(["displayed"]);
+});
+
+it("Tab inserts nothing when the server's current source turn is newer than the offer", async () => {
+  fake.set("thr_owner", ready("meant for turn one"));
+  fake.server.set("thr_owner", ready("meant for turn two", { sourceTurnId: "turn-2" }));
+  const slot = render();
+  await act(async () => {
+    fireEvent.click(
+      slot.getByRole("button", { name: "Insert the suggested message as an editable draft" }),
+    );
+  });
+  expect(slot.inspection.composer.text).toBe("");
+});
+
+it("records sent only after a submit succeeds and keeps the insert for a retry", async () => {
+  fake.set("thr_owner", ready("ship it"));
+  const slot = render();
+  await act(async () => {
+    fireEvent.keyDown(slot.getByRole("textbox", { name: "Draft" }), { key: "Tab" });
+  });
+  fake.submitOk = false;
+  await act(async () => {
+    fireEvent.click(slot.getByRole("button", { name: "Send" }));
+  });
+  expect(fake.events.map((event) => event.kind)).toEqual(["displayed", "inserted"]);
+  fake.submitOk = true;
+  await act(async () => {
+    fireEvent.click(slot.getByRole("button", { name: "Send" }));
+  });
+  expect(fake.events.filter((event) => event.kind === "sent")).toEqual([
+    expect.objectContaining({ kind: "sent", insertedLength: 7, sentLength: 7, editDistance: 0 }),
+  ]);
 });

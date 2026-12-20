@@ -3398,9 +3398,10 @@ export interface ExperimentalComposerAction {
   /**
    * Run it without the checks `useComposer().submit()` applies: the box has
    * already decided it may. A failed send shows bb's error toast and restores
-   * the draft.
+   * the draft. Resolves true once the host's submit completed and false when
+   * it failed; it never rejects.
    */
-  run(): void;
+  run(): Promise<boolean>;
 }
 
 /** Submit-button state and actions the host computes for a composer. */
@@ -7782,6 +7783,8 @@ export interface InternalPromptSuggestionApi {
     trigger: "automatic" | "button";
     sourceTurnId: string;
   }): Promise<InternalPromptSuggestionState>;
+  /** Re-reads the server state now, e.g. right before accepting a suggestion. */
+  revalidate(): Promise<InternalPromptSuggestionState | null>;
   /** Fire-and-forget trial metric (numbers only). */
   recordEvent(event: PromptSuggestionEventRequest): void;
 }
