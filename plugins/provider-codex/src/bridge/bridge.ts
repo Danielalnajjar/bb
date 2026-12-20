@@ -520,7 +520,6 @@ interface CodexBridgeSession {
   turnRateLimits: ProviderRateLimitState | null;
   quotaRecoveryAttempted: boolean;
   quotaRecoveryAllowed: boolean;
-  /** The session bills through bb's account pool, not this host's sign-in. */
   accountPooled: boolean;
   rebuildBeforeNextTurnReason: string | null;
   daybreakEnabled: boolean | null;
@@ -2927,7 +2926,6 @@ async function handleThreadGoalClear(
 
 const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
 const PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS = 10_000;
-/** A sample needs every plan window below this share of its included usage. */
 const PROMPT_SUGGESTION_MAX_USED_PERCENT = 60;
 
 const promptSuggestionUsageWindowSchema = z
@@ -2962,9 +2960,6 @@ const promptSuggestionUsageSchema = z
   .passthrough();
 type PromptSuggestionUsage = z.infer<typeof promptSuggestionUsageSchema>;
 
-// The credits each app-server showed at its first readable usage read. A
-// later read with other credits means paid credits moved, so that connection
-// never samples again.
 const promptSuggestionCreditBaselines = new WeakMap<
   CodexAppServerConnection,
   string
@@ -2977,11 +2972,6 @@ function promptSuggestionSnapshots(
   return [usage.rateLimits, ...Object.values(usage.rateLimitsByLimitId ?? {})];
 }
 
-/**
- * The account's credits as one comparable value, or why they cannot be
- * trusted: the account must report its credits, and must either have none or
- * a finite balance.
- */
 function promptSuggestionCredits(
   usage: PromptSuggestionUsage,
 ): { ok: true; credits: string } | { ok: false; refusal: string } {
@@ -2989,7 +2979,8 @@ function promptSuggestionCredits(
   if (credits === null || credits === undefined) {
     return { ok: false, refusal: "credits unreadable" };
   }
-  if (credits.unlimited === true) return { ok: false, refusal: "unlimited credits" };
+  if (credits.unlimited === true)
+    return { ok: false, refusal: "unlimited credits" };
   if (credits.hasCredits !== false && typeof credits.balance !== "string") {
     return { ok: false, refusal: "credits unreadable" };
   }
@@ -2998,19 +2989,19 @@ function promptSuggestionCredits(
     credits: JSON.stringify(
       promptSuggestionSnapshots(usage).map((snapshot) =>
         snapshot.credits
-          ? [snapshot.credits.hasCredits ?? null, snapshot.credits.balance ?? null]
+          ? [
+              snapshot.credits.hasCredits ?? null,
+              snapshot.credits.balance ?? null,
+            ]
           : null,
       ),
     ),
   };
 }
 
-/**
- * Why included plan usage would not cover a sample, or null when it would:
- * every window must report its usage and sit below the cap, and no limit or
- * spend control may be reached, nor ordinary usage refused.
- */
-function promptSuggestionPlanRefusal(usage: PromptSuggestionUsage): string | null {
+function promptSuggestionPlanRefusal(
+  usage: PromptSuggestionUsage,
+): string | null {
   const snapshots = promptSuggestionSnapshots(usage);
   const windows = snapshots.flatMap((snapshot) =>
     [snapshot.primary, snapshot.secondary].flatMap((window) =>
@@ -3025,7 +3016,11 @@ function promptSuggestionPlanRefusal(usage: PromptSuggestionUsage): string | nul
   ) {
     return "plan usage at or above the cap";
   }
-  if (snapshots.some((snapshot) => (snapshot.rateLimitReachedType ?? null) !== null)) {
+  if (
+    snapshots.some(
+      (snapshot) => (snapshot.rateLimitReachedType ?? null) !== null,
+    )
+  ) {
     return "plan limit reached";
   }
   if (snapshots.some((snapshot) => snapshot.spendControlReached === true)) {
@@ -3035,15 +3030,11 @@ function promptSuggestionPlanRefusal(usage: PromptSuggestionUsage): string | nul
   return null;
 }
 
-/**
- * Reads the account's usage: why a sample may not run, or null. The credits
- * check runs first, so a moved balance stops the connection even when the
- * plan windows would refuse anyway.
- */
 async function readPromptSuggestionUsageRefusal(
   connection: CodexAppServerConnection,
 ): Promise<string | null> {
-  if (promptSuggestionCreditStops.has(connection)) return "credits balance changed";
+  if (promptSuggestionCreditStops.has(connection))
+    return "credits balance changed";
   let usage: PromptSuggestionUsage;
   try {
     usage = await connection.request({
@@ -3055,7 +3046,8 @@ async function readPromptSuggestionUsageRefusal(
   } catch {
     return "plan usage unreadable";
   }
-  if (promptSuggestionCreditStops.has(connection)) return "credits balance changed";
+  if (promptSuggestionCreditStops.has(connection))
+    return "credits balance changed";
   const credits = promptSuggestionCredits(usage);
   if (!credits.ok) return credits.refusal;
   const baseline = promptSuggestionCreditBaselines.get(connection);
@@ -3071,14 +3063,10 @@ async function readPromptSuggestionUsageRefusal(
 interface PendingPromptSuggestionSample {
   connection: CodexAppServerConnection;
   requestId: number | null;
-  /** Answers the BB caller once; a cancel answers "canceled" at once. */
   canceled: boolean;
   answerCanceled: () => void;
 }
 
-// Threads whose owner turn or steer is between its arrival here and the
-// provider opening (or refusing) it. A sample is refused for that window so it
-// can never slip in after the start's own cancel ran.
 const turnsStartingByThreadId = new Map<string, number>();
 
 function markTurnStarting(bbThreadId: string): () => void {
@@ -3097,8 +3085,6 @@ function markTurnStarting(bbThreadId: string): () => void {
   };
 }
 
-// At most one sample per BB thread. A new owner turn, a steer or a stop
-// cancels it so a guess never delays or outlives the owner's next turn.
 const pendingPromptSuggestionSamples = new Map<
   string,
   PendingPromptSuggestionSample
@@ -3114,11 +3100,6 @@ const codexThreadSampleResultSchema = z
   })
   .passthrough();
 
-/**
- * Ends the thread's pending sample now: the caller gets "canceled", the slot
- * is freed for the next sample, and any later provider answer is discarded.
- * The provider cancel is best effort.
- */
 function cancelPendingPromptSuggestionSample(bbThreadId: string): void {
   const pending = pendingPromptSuggestionSamples.get(bbThreadId);
   if (pending === undefined) return;
@@ -3196,9 +3177,6 @@ async function handlePromptSuggestionSample(
   pendingPromptSuggestionSamples.set(params.threadId, pending);
   const startedAt = Date.now();
   try {
-    // Never spend paid credits on a guess: read the plan usage first, on the
-    // same account, and refuse unless included usage covers the sample. A
-    // pooled session bills another account than the one this read reports.
     const usageRefusal = session.accountPooled
       ? "pooled account"
       : await readPromptSuggestionUsageRefusal(connection);
@@ -3247,11 +3225,9 @@ async function handlePromptSuggestionSample(
     if (pending.canceled) return;
     const code = promptSuggestionErrorCode(error);
     if (code === "timeout") {
-      // Free the slot and tell the provider; this caller gets "timeout".
       pending.answerCanceled = () => undefined;
       cancelPendingPromptSuggestionSample(params.threadId);
     }
-    // The message carries only the code: provider errors can echo text.
     sendError(
       id,
       BRIDGE_JSON_RPC_ERRORS.BRIDGE_ERROR,

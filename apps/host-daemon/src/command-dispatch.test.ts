@@ -153,7 +153,14 @@ function createRuntime(): FakeDispatchRuntime {
     }),
     clearThreadGoal: vi.fn(async () => ({ cleared: true })),
     stopBackgroundTask: vi.fn(async () => ({ stopped: true })),
-    samplePromptSuggestion: vi.fn(async () => ({ sourceTurnId: "turn-1", text: null, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, latencyMs: 0 })),
+    samplePromptSuggestion: vi.fn(async () => ({
+      sourceTurnId: "turn-1",
+      text: null,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+    })),
     renameThread: vi.fn(async () => undefined),
     archiveThread: vi.fn(async () => undefined),
     unarchiveThread: vi.fn(async () => undefined),
@@ -1122,8 +1129,14 @@ describe("dispatchCommand", () => {
       createRuntime: () => runtimes.shift()!,
       provisionWorkspace: async () => createWorkspace(),
     });
-    await manager.ensureEnvironment({ environmentId: "env-old", workspacePath: WORKSPACE_PATH });
-    await manager.ensureEnvironment({ environmentId: "env-new", workspacePath: WORKSPACE_PATH });
+    await manager.ensureEnvironment({
+      environmentId: "env-old",
+      workspacePath: WORKSPACE_PATH,
+    });
+    await manager.ensureEnvironment({
+      environmentId: "env-new",
+      workspacePath: WORKSPACE_PATH,
+    });
     oldRuntime.setIdle("thread-1");
     const options = {
       dataDir: "/tmp/bb-data",

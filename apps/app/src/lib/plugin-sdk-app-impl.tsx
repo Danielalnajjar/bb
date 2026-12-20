@@ -107,7 +107,7 @@ import {
 import { useSidebarSplitLayout } from "./plugin-split-layout";
 import { useSidebarThreadSplit } from "./plugin-sidebar-split";
 import { useThreadState } from "./thread-state";
-import { internal_DO_NOT_USE_usePromptSuggestion } from "@/hooks/queries/prompt-suggestion";
+import { usePromptSuggestion } from "@/hooks/queries/prompt-suggestion";
 import { useEnvironmentState } from "./environment-state";
 import { useThreadStorageFilesState } from "./thread-storage-files-state";
 import { useExperiment } from "./plugin-experiments";
@@ -229,7 +229,7 @@ export const pluginSdkAppImplementation = {
   useComposerView,
   useRealtime,
   useRealtimeConnectionState,
-  internal_DO_NOT_USE_usePromptSuggestion,
+  internal_DO_NOT_USE_usePromptSuggestion: usePromptSuggestion,
   useRpc,
   experimental_useRpcQuery,
   experimental_useRpcKeyedQuery,

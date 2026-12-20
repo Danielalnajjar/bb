@@ -231,8 +231,6 @@ function composerSubmission(
     showModifierSubmitAction = false,
     ...state
   } = submission ?? {};
-  // The handler reports its own failure (toast, restored draft); run only
-  // says whether it completed.
   const runReported =
     (handler: () => void | Promise<void>): ExperimentalComposerAction["run"] =>
     () =>

@@ -2565,8 +2565,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       });
     },
 
-    // Not a thread operation: an in-flight sample must not hold the thread's
-    // settle waiters, and the bridge cancels it when the next turn starts.
     async samplePromptSuggestion({ threadId, expectedProviderTurnId, prompt }) {
       const proc = requireProviderProcessForThread(threadId);
       const adapterCommand: AdapterCommand = {

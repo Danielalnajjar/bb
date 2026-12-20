@@ -100,7 +100,9 @@ describe("caller attribution", () => {
             "content-type": "application/json",
             "x-bb-cli": "1",
             "x-bb-caller-thread": agent.id,
-            "x-bb-caller-thread-token": harness.deps.threadTokens.issue(agent.id),
+            "x-bb-caller-thread-token": harness.deps.threadTokens.issue(
+              agent.id,
+            ),
           },
           body: JSON.stringify({
             input: textInput("From another thread, unattributed"),
@@ -121,22 +123,42 @@ describe("caller attribution", () => {
   it("fills only omitted provenance, and leaves a thread's send to itself unattributed", () => {
     const none = { senderThreadId: undefined, originPluginId: undefined };
     expect(
-      fillOmittedCallerAttribution({ kind: "plugin", pluginId: "side-chat" }, "thr_t", none),
+      fillOmittedCallerAttribution(
+        { kind: "plugin", pluginId: "side-chat" },
+        "thr_t",
+        none,
+      ),
     ).toEqual({ senderThreadId: undefined, originPluginId: "side-chat" });
     expect(
-      fillOmittedCallerAttribution({ kind: "agent", threadId: "thr_t" }, "thr_t", none),
+      fillOmittedCallerAttribution(
+        { kind: "agent", threadId: "thr_t" },
+        "thr_t",
+        none,
+      ),
     ).toEqual(none);
     expect(
-      fillOmittedCallerAttribution({ kind: "agent", threadId: "thr_a" }, "thr_t", {
-        senderThreadId: "thr_a",
-        originPluginId: undefined,
-      }),
+      fillOmittedCallerAttribution(
+        { kind: "agent", threadId: "thr_a" },
+        "thr_t",
+        {
+          senderThreadId: "thr_a",
+          originPluginId: undefined,
+        },
+      ),
     ).toEqual({ senderThreadId: "thr_a", originPluginId: undefined });
     expect(
-      fillOmittedCallerAttribution({ kind: "app", surface: "web" }, "thr_t", none),
+      fillOmittedCallerAttribution(
+        { kind: "app", surface: "web" },
+        "thr_t",
+        none,
+      ),
     ).toEqual(none);
     expect(
-      fillOmittedCallerAttribution({ kind: "cli", unverifiedThreadId: null }, "thr_t", none),
+      fillOmittedCallerAttribution(
+        { kind: "cli", unverifiedThreadId: null },
+        "thr_t",
+        none,
+      ),
     ).toEqual(none);
   });
 

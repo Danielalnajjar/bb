@@ -1,4 +1,4 @@
-/*
+/* @license
  * promptSuggestionToAccept is copied from T3 Code
  * (https://github.com/pingdotgg/t3code, commit d50e17d4cb,
  * apps/web/src/components/chat/usePromptSuggestion.ts).
@@ -43,6 +43,7 @@ import {
 import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@/components/ui/coarse-pointer-sizing";
 import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@/components/ui/chrome-style-tokens";
 import { cn } from "@/lib/utils";
+import { isNonImeKey } from "@/lib/ime-keyboard";
 import { isDraftEmpty } from "./composer-draft";
 
 type SuggestionMode = "automatic" | "button" | "off";
@@ -53,11 +54,6 @@ const MODE_LABELS: Record<SuggestionMode, string> = {
   off: "Off",
 };
 
-/**
- * The suggestion to insert when Tab or the chip accepts it. The chip can
- * outlive the first keystroke by a render, so a late accept must not prepend
- * the suggestion to a draft that already has text.
- */
 export function promptSuggestionToAccept(
   suggestion: string | null,
   draft: string,
@@ -65,7 +61,6 @@ export function promptSuggestionToAccept(
   return draft.length === 0 ? suggestion : null;
 }
 
-/** Edit distance between the inserted suggestion and what was sent. */
 export function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
@@ -89,9 +84,7 @@ export function useComposerPromptSuggestion({
   onInserted,
 }: {
   composer: PluginComposerApi;
-  /** Voice, submitting, locked input, uploads, attachments or an open menu. */
   blocked: boolean;
-  /** Moves the caret to the end of the inserted draft. */
   onInserted: () => void;
 }) {
   const threadId =
@@ -103,9 +96,11 @@ export function useComposerPromptSuggestion({
   const [buttonPendingKey, setButtonPendingKey] = useState<string | null>(null);
   const requestedKeys = useRef(new Set<string>());
   const displayedKeys = useRef(new Set<string>());
-  const inserted = useRef<{ key: string; sourceTurnId: string; text: string } | null>(
-    null,
-  );
+  const inserted = useRef<{
+    key: string;
+    sourceTurnId: string;
+    text: string;
+  } | null>(null);
 
   const sourceTurnId = state?.sourceTurnId ?? null;
   const key =
@@ -134,8 +129,6 @@ export function useComposerPromptSuggestion({
     };
   }, []);
 
-  // Automatic: one request per source turn per client while the thread is
-  // open. The server refuses it unless the stored mode is Automatic.
   useEffect(() => {
     if (
       api === null ||
@@ -150,7 +143,9 @@ export function useComposerPromptSuggestion({
       return;
     }
     requestedKeys.current.add(key);
-    void api.sample({ trigger: "automatic", sourceTurnId }).catch(() => undefined);
+    void api
+      .sample({ trigger: "automatic", sourceTurnId })
+      .catch(() => undefined);
   }, [api, key, sourceTurnId, state]);
 
   useEffect(() => {
@@ -160,11 +155,6 @@ export function useComposerPromptSuggestion({
     latest.current.api?.recordEvent({ kind: "displayed", sourceTurnId });
   }, [ghostText, key, sourceTurnId]);
 
-  /**
-   * Inserts the offered suggestion after re-reading the server state: it must
-   * still be eligible, ready, and the same text for the same source turn, and
-   * still offered here (not dismissed, typed over, voiced or unmounted).
-   */
   const accept = useCallback(async (): Promise<boolean> => {
     const offered = latest.current;
     if (
@@ -201,7 +191,11 @@ export function useComposerPromptSuggestion({
       return { text: accepted, mentions: [] };
     });
     if (!didInsert) return false;
-    inserted.current = { key: offered.key, sourceTurnId: offered.sourceTurnId, text };
+    inserted.current = {
+      key: offered.key,
+      sourceTurnId: offered.sourceTurnId,
+      text,
+    };
     setDismissedKey(offered.key);
     current.api?.recordEvent({
       kind: "inserted",
@@ -224,7 +218,11 @@ export function useComposerPromptSuggestion({
 
   const requestSuggestion = useCallback(async () => {
     const current = latest.current;
-    if (current.api === null || current.key === null || current.sourceTurnId === null) {
+    if (
+      current.api === null ||
+      current.key === null ||
+      current.sourceTurnId === null
+    ) {
       return;
     }
     const requestKey = current.key;
@@ -236,9 +234,10 @@ export function useComposerPromptSuggestion({
         sourceTurnId: current.sourceTurnId,
       });
     } catch {
-      // The server state (refetched on the next thread change) says why.
     } finally {
-      setButtonPendingKey((pending) => (pending === requestKey ? null : pending));
+      setButtonPendingKey((pending) =>
+        pending === requestKey ? null : pending,
+      );
     }
   }, []);
 
@@ -260,7 +259,7 @@ export function useComposerPromptSuggestion({
       ) {
         return false;
       }
-      if (event.key === "Escape") {
+      if (isNonImeKey(event, "Escape")) {
         event.preventDefault();
         dismiss();
         return true;
@@ -273,10 +272,6 @@ export function useComposerPromptSuggestion({
     [accept, dismiss, hasGhost],
   );
 
-  /**
-   * Runs the composer's submit and records "sent" only once it succeeds; a
-   * failed submit keeps the insertion so a retry is still attributed.
-   */
   const submitWithAttribution = useCallback(
     async (sentText: string, submit: () => Promise<boolean>): Promise<void> => {
       const last = inserted.current;
@@ -328,8 +323,15 @@ export function PromptSuggestionControls({
   controller: ComposerPromptSuggestion;
   disabled: boolean;
 }) {
-  const { state, ghost, accept, requestSuggestion, setMode, buttonPending, draftEmpty } =
-    controller;
+  const {
+    state,
+    ghost,
+    accept,
+    requestSuggestion,
+    setMode,
+    buttonPending,
+    draftEmpty,
+  } = controller;
   if (state === null) return null;
   const codexOnly = state.reason === "provider";
   const showSuggest =
@@ -348,7 +350,10 @@ export function PromptSuggestionControls({
     !buttonPending &&
     state.status === "empty";
   return (
-    <div className="flex min-w-0 items-center gap-0.5" data-prompt-suggestion-controls="">
+    <div
+      className="flex min-w-0 items-center gap-0.5"
+      data-prompt-suggestion-controls=""
+    >
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
@@ -398,7 +403,9 @@ export function PromptSuggestionControls({
           onClick={() => void requestSuggestion()}
           aria-label="Suggest a next message"
         >
-          {buttonPending || state.status === "pending" ? "Suggesting…" : "Suggest"}
+          {buttonPending || state.status === "pending"
+            ? "Suggesting…"
+            : "Suggest"}
         </Button>
       ) : null}
       {ghost !== null ? (
@@ -415,7 +422,10 @@ export function PromptSuggestionControls({
         </Button>
       ) : null}
       {showNoSuggestion ? (
-        <span className="truncate px-1 text-xs text-muted-foreground" role="status">
+        <span
+          className="truncate px-1 text-xs text-muted-foreground"
+          role="status"
+        >
           No suggestion
         </span>
       ) : null}

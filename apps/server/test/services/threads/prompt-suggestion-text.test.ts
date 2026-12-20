@@ -19,16 +19,22 @@ describe("offerablePromptSuggestion", () => {
   });
 
   it("drops an echo of the owner's own last message", () => {
-    expect(offerablePromptSuggestion("Run the tests ", "run the tests")).toBeNull();
+    expect(
+      offerablePromptSuggestion("Run the tests ", "run the tests"),
+    ).toBeNull();
   });
 
   it("strips one pair of outer quotes", () => {
     expect(offerablePromptSuggestion('"ship it"', null)).toBe("ship it");
-    expect(offerablePromptSuggestion("\u201cship it\u201d", null)).toBe("ship it");
+    expect(offerablePromptSuggestion("\u201cship it\u201d", null)).toBe(
+      "ship it",
+    );
     expect(offerablePromptSuggestion(null, null)).toBeNull();
   });
 
   it("offers an approval-like reply as an editable suggestion", () => {
-    expect(offerablePromptSuggestion("Yes, go ahead", null)).toBe("Yes, go ahead");
+    expect(offerablePromptSuggestion("Yes, go ahead", null)).toBe(
+      "Yes, go ahead",
+    );
   });
 });

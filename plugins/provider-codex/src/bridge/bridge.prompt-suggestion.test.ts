@@ -73,7 +73,9 @@ function loggedMethods(): string[] {
   return readFileSync(requestLogPath, "utf8")
     .trim()
     .split("\n")
-    .map((line) => z.object({ method: z.string() }).parse(JSON.parse(line)).method);
+    .map(
+      (line) => z.object({ method: z.string() }).parse(JSON.parse(line)).method,
+    );
 }
 
 function turnBoundaries(): string[] {
@@ -87,7 +89,10 @@ function turnBoundaries(): string[] {
     })
     .flatMap((delta) => {
       const parsed = z
-        .object({ kind: z.literal("turn.boundary"), providerTurnId: z.string() })
+        .object({
+          kind: z.literal("turn.boundary"),
+          providerTurnId: z.string(),
+        })
         .safeParse(delta);
       return parsed.success ? [parsed.data.providerTurnId] : [];
     });
@@ -96,13 +101,16 @@ function turnBoundaries(): string[] {
 async function waitFor(check: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+    if (Date.now() > deadline)
+      throw new Error(`Timed out waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
 async function startThread(
-  options: typeof FULL_ACCESS_SESSION_OPTIONS & { envVars?: Record<string, string> } = FULL_ACCESS_SESSION_OPTIONS,
+  options: typeof FULL_ACCESS_SESSION_OPTIONS & {
+    envVars?: Record<string, string>;
+  } = FULL_ACCESS_SESSION_OPTIONS,
 ): Promise<void> {
   harness.sendRequest(1, "thread/start", {
     threadId: THREAD_ID,
@@ -115,7 +123,10 @@ async function startThread(
     .parse((await harness.waitForResponse(1)).result).providerThreadId;
 }
 
-async function completeTurn(id: number, text = "rename the config loader"): Promise<string> {
+async function completeTurn(
+  id: number,
+  text = "rename the config loader",
+): Promise<string> {
   const before = turnBoundaries().length;
   harness.sendRequest(id, "turn/start", {
     threadId: THREAD_ID,
@@ -129,7 +140,11 @@ async function completeTurn(id: number, text = "rename the config loader"): Prom
   return turnBoundaries().at(-1)!;
 }
 
-function sample(id: number, expectedProviderTurnId: string, threadId = THREAD_ID) {
+function sample(
+  id: number,
+  expectedProviderTurnId: string,
+  threadId = THREAD_ID,
+) {
   harness.sendRequest(id, "thread/promptSuggestion/sample", {
     threadId,
     providerThreadId: providerThreadId ?? "codex-missing",
@@ -157,9 +172,10 @@ it("samples the thread's own live Codex session for the latest finished turn", a
     .split("\n")
     .map((line): unknown => JSON.parse(line));
   const sampleRequest = requests.find(
-    (request) => z.object({ method: z.literal("thread/sample") }).safeParse(request).success,
+    (request) =>
+      z.object({ method: z.literal("thread/sample") }).safeParse(request)
+        .success,
   );
-  // Same session, inherited model: no model or stream override is sent.
   expect(sampleRequest).toEqual({
     method: "thread/sample",
     params: {
@@ -170,8 +186,9 @@ it("samples the thread's own live Codex session for the latest finished turn", a
       effort: "low",
     },
   });
-  expect(loggedMethods().filter((method) => method === "thread/start")).toHaveLength(1);
-  // The plan usage is read on the same account before the sample is sent.
+  expect(
+    loggedMethods().filter((method) => method === "thread/start"),
+  ).toHaveLength(1);
   expect(loggedMethods().indexOf("account/rateLimits/read")).toBeLessThan(
     loggedMethods().indexOf("thread/sample"),
   );
@@ -185,21 +202,39 @@ it.each([
     "refused ordinary usage",
     { result: { ...usage().result, ordinaryUsageAllowed: false } },
   ],
-  ["no plan windows", { result: { ...usage().result, rateLimits: { credits: usage().result.rateLimits.credits }, rateLimitsByLimitId: null } }],
+  [
+    "no plan windows",
+    {
+      result: {
+        ...usage().result,
+        rateLimits: { credits: usage().result.rateLimits.credits },
+        rateLimitsByLimitId: null,
+      },
+    },
+  ],
   ["an unreadable usage", { error: true }],
   ["missing credits", usage({ credits: null })],
   ["a credits balance it cannot read", usage({ balance: null })],
-  ["unlimited credits", usage({ credits: { hasCredits: true, unlimited: true, balance: null } })],
-])("refuses to sample on %s and sends no sample", async (_label, read) => {
-  startFakeCodex({ sampleText: "x", rateLimitReads: [read] });
-  await startThread();
-  const turnId = await completeTurn(2);
+  [
+    "unlimited credits",
+    usage({ credits: { hasCredits: true, unlimited: true, balance: null } }),
+  ],
+])(
+  "refuses to sample on %s and sends no sample",
+  async (_label, read) => {
+    startFakeCodex({ sampleText: "x", rateLimitReads: [read] });
+    await startThread();
+    const turnId = await completeTurn(2);
 
-  sample(3, turnId);
-  expect((await harness.waitForResponse(3)).error?.message).toMatch(/^usage:/u);
-  expect(loggedMethods()).toContain("account/rateLimits/read");
-  expect(loggedMethods()).not.toContain("thread/sample");
-}, 30_000);
+    sample(3, turnId);
+    expect((await harness.waitForResponse(3)).error?.message).toMatch(
+      /^usage:/u,
+    );
+    expect(loggedMethods()).toContain("account/rateLimits/read");
+    expect(loggedMethods()).not.toContain("thread/sample");
+  },
+  30_000,
+);
 
 it("stops sampling on a connection once its credits balance moves", async () => {
   startFakeCodex({
@@ -216,17 +251,22 @@ it("stops sampling on a connection once its credits balance moves", async () => 
   expect((await harness.waitForResponse(5)).error?.message).toMatch(
     /^usage: credits balance changed/u,
   );
-  // The original balance coming back does not lift the stop.
   const third = await completeTurn(6, "and the docs");
   sample(7, third);
   expect((await harness.waitForResponse(7)).error?.message).toMatch(/^usage:/u);
-  expect(loggedMethods().filter((method) => method === "thread/sample")).toHaveLength(1);
+  expect(
+    loggedMethods().filter((method) => method === "thread/sample"),
+  ).toHaveLength(1);
 }, 30_000);
 
 it("samples an account without credits", async () => {
   startFakeCodex({
     sampleText: "now run the tests",
-    rateLimitReads: [usage({ credits: { hasCredits: false, unlimited: false, balance: null } })],
+    rateLimitReads: [
+      usage({
+        credits: { hasCredits: false, unlimited: false, balance: null },
+      }),
+    ],
   });
   await startThread();
   const turnId = await completeTurn(2);
@@ -334,7 +374,11 @@ it("cancels a pending sample when the owner starts the next turn, without delayi
 }, 30_000);
 
 it("answers canceled at once and frees the slot when the provider ignores the cancel", async () => {
-  startFakeCodex({ sampleText: "late guess", sampleDelayMs: 4_000, sampleIgnoreCancel: true });
+  startFakeCodex({
+    sampleText: "late guess",
+    sampleDelayMs: 4_000,
+    sampleIgnoreCancel: true,
+  });
   await startThread();
   const turnId = await completeTurn(2);
 
@@ -347,17 +391,22 @@ it("answers canceled at once and frees the slot when the provider ignores the ca
   expect(canceled.error?.message).toMatch(/^canceled:/u);
   expect(canceled.result).toBeUndefined();
 
-  // The first RPC is still hung at the provider; a new sample is not blocked.
   sample(5, nextTurnId);
   await waitFor(
-    () => loggedMethods().filter((method) => method === "thread/sample").length === 2,
+    () =>
+      loggedMethods().filter((method) => method === "thread/sample").length ===
+      2,
     "second sample sent",
   );
   const second = await harness.waitForResponse(5);
   expect(second.error).toBeUndefined();
-  expect(second.result).toMatchObject({ sourceTurnId: nextTurnId, text: "late guess" });
-  // The first answer arrived meanwhile and was discarded: one reply per id.
-  expect(harness.messages.filter((message) => message.id === 3)).toHaveLength(1);
+  expect(second.result).toMatchObject({
+    sourceTurnId: nextTurnId,
+    text: "late guess",
+  });
+  expect(harness.messages.filter((message) => message.id === 3)).toHaveLength(
+    1,
+  );
 }, 30_000);
 
 it("refuses a sample that arrives while the next turn is starting", async () => {

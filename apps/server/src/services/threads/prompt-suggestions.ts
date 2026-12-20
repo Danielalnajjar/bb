@@ -101,7 +101,9 @@ function latestCompletedSource(
   });
   if (!requested) return null;
   const acceptedData = acceptedDataSchema.safeParse(JSON.parse(accepted.data));
-  const request = turnRequestEventDataSchema.safeParse(JSON.parse(requested.data));
+  const request = turnRequestEventDataSchema.safeParse(
+    JSON.parse(requested.data),
+  );
   if (
     !acceptedData.success ||
     !request.success ||
@@ -119,7 +121,11 @@ function latestCompletedSource(
     ],
     afterSequence: accepted.sequence,
   });
-  if (!latest || latest.type !== "turn/completed" || latest.turnId !== accepted.turnId) {
+  if (
+    !latest ||
+    latest.type !== "turn/completed" ||
+    latest.turnId !== accepted.turnId
+  ) {
     return null;
   }
   // A context clear after the turn finished leaves nothing to follow.
@@ -219,8 +225,11 @@ export function readPromptSuggestionMode(
   db: DbConnection,
   threadId: string,
 ): PromptSuggestionMode {
-  const stored = getThreadPluginMetadata(db, threadId, PROMPT_SUGGESTION_PLUGIN_ID)
-    .metadata[MODE_KEY];
+  const stored = getThreadPluginMetadata(
+    db,
+    threadId,
+    PROMPT_SUGGESTION_PLUGIN_ID,
+  ).metadata[MODE_KEY];
   const parsed = promptSuggestionModeSchema.safeParse(stored);
   return parsed.success ? parsed.data : DEFAULT_MODE;
 }
@@ -247,7 +256,11 @@ function entries(db: DbConnection): Map<string, SuggestionEntry> {
   return map;
 }
 
-function rememberEntry(db: DbConnection, threadId: string, entry: SuggestionEntry): void {
+function rememberEntry(
+  db: DbConnection,
+  threadId: string,
+  entry: SuggestionEntry,
+): void {
   const map = entries(db);
   map.delete(threadId);
   map.set(threadId, entry);
@@ -299,10 +312,7 @@ function writeMetrics(deps: MetricsDeps, line: MetricsLine): void {
 
 // --- Routes' service functions ----------------------------------------------
 
-function stateFor(
-  db: DbConnection,
-  thread: ThreadRow,
-): PromptSuggestionState {
+function stateFor(db: DbConnection, thread: ThreadRow): PromptSuggestionState {
   const mode = readPromptSuggestionMode(db, thread.id);
   const eligibility = promptSuggestionEligibility(db, thread);
   const entry = currentEntry(db, thread, eligibility.sourceTurnId);
@@ -331,9 +341,14 @@ export function setPromptSuggestionMode(
 ): PromptSuggestionState {
   const thread = requirePublicThread(deps.db, threadId);
   if (thread.providerId !== "codex") {
-    throw new ApiError(409, "prompt_suggestion_ineligible", "Suggestions are Codex only", {
-      details: { reason: "provider" },
-    });
+    throw new ApiError(
+      409,
+      "prompt_suggestion_ineligible",
+      "Suggestions are Codex only",
+      {
+        details: { reason: "provider" },
+      },
+    );
   }
   const result = patchThreadPluginMetadata(deps.db, {
     threadId,
@@ -342,7 +357,11 @@ export function setPromptSuggestionMode(
     remove: [],
   });
   if (!result.ok) {
-    throw new ApiError(409, "invalid_request", "Could not store the suggestion mode");
+    throw new ApiError(
+      409,
+      "invalid_request",
+      "Could not store the suggestion mode",
+    );
   }
   return stateFor(deps.db, thread);
 }
@@ -354,7 +373,11 @@ function failureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const code = BRIDGE_ERROR_CODE_PATTERN.exec(message)?.[1];
   if (code !== undefined) return code;
-  if (/no live provider session|unknown_thread_runtime|No provider runtime/u.test(message)) {
+  if (
+    /no live provider session|unknown_thread_runtime|No provider runtime/u.test(
+      message,
+    )
+  ) {
     return "no-session";
   }
   if (error instanceof ApiError) return error.body.code;
@@ -474,7 +497,11 @@ function isStillCurrent(
 }
 
 /** Forget this entry only; a newer turn's entry for the thread stays. */
-function forgetEntry(db: DbConnection, threadId: string, entry: SuggestionEntry): void {
+function forgetEntry(
+  db: DbConnection,
+  threadId: string,
+  entry: SuggestionEntry,
+): void {
   const map = entries(db);
   if (map.get(threadId) === entry) map.delete(threadId);
 }
@@ -500,7 +527,10 @@ async function runSample(
     mode: args.mode,
   };
   try {
-    const environment = requireThreadHostCommandEnvironment({ db: deps.db, thread });
+    const environment = requireThreadHostCommandEnvironment({
+      db: deps.db,
+      thread,
+    });
     // The live-command path can wait for a reconnecting daemon; do that wait
     // first so the owner's mode and the source turn are rechecked right
     // before provider work starts.
@@ -520,13 +550,22 @@ async function runSample(
       timeoutMs: SAMPLE_COMMAND_TIMEOUT_MS,
     });
     const offered = offerablePromptSuggestion(result.text, args.lastOwnerText);
-    const stillCurrent = isStillCurrent(deps.db, thread.id, entry, args.trigger);
+    const stillCurrent = isStillCurrent(
+      deps.db,
+      thread.id,
+      entry,
+      args.trigger,
+    );
     entry.status = offered === null ? "empty" : "ready";
     entry.text = offered;
     if (!stillCurrent) forgetEntry(deps.db, thread.id, entry);
     writeMetrics(deps, {
       ...base,
-      outcome: stillCurrent ? (offered === null ? "empty" : "ready") : "dropped",
+      outcome: stillCurrent
+        ? offered === null
+          ? "empty"
+          : "ready"
+        : "dropped",
       latencyMs: Date.now() - startedAt,
       inputTokens: result.inputTokens,
       cachedInputTokens: result.cachedInputTokens,
@@ -541,7 +580,9 @@ async function runSample(
     writeMetrics(deps, {
       ...base,
       outcome: dropped ? "dropped" : "failed",
-      ...(dropped ? { reason: "before-dispatch" } : { reason: failureReason(error) }),
+      ...(dropped
+        ? { reason: "before-dispatch" }
+        : { reason: failureReason(error) }),
       latencyMs: Date.now() - startedAt,
     });
   } finally {
@@ -560,8 +601,12 @@ export function recordPromptSuggestionEvent(
     sourceTurnId: event.sourceTurnId,
     event: event.kind,
     mode: readPromptSuggestionMode(deps.db, thread.id),
-    ...(event.insertedLength !== undefined ? { insertedLength: event.insertedLength } : {}),
+    ...(event.insertedLength !== undefined
+      ? { insertedLength: event.insertedLength }
+      : {}),
     ...(event.sentLength !== undefined ? { sentLength: event.sentLength } : {}),
-    ...(event.editDistance !== undefined ? { editDistance: event.editDistance } : {}),
+    ...(event.editDistance !== undefined
+      ? { editDistance: event.editDistance }
+      : {}),
   });
 }

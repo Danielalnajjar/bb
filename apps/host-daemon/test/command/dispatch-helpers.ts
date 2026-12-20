@@ -300,7 +300,14 @@ export function createFakeRuntime() {
       return { stopped: true };
     },
     async samplePromptSuggestion() {
-      return { sourceTurnId: "turn-1", text: null, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, latencyMs: 0 };
+      return {
+        sourceTurnId: "turn-1",
+        text: null,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+      };
     },
     async renameThread(args) {
       state.renamedTitle = args.title;

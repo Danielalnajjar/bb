@@ -405,9 +405,6 @@ async function withdrawnRequestFromClient(method, params, withdrawAfterMs) {
 const turnCursorPath = script?.turnCursorPath ?? null;
 let rateLimitReadCount = 0;
 
-// thread/sample: the latest finished turn per thread, the last owner input per
-// thread (so a JSON map can pick a suggestion per conversation), and samples
-// waiting out their delay so thread/sample/cancel can end them.
 const lastCompletedTurnIdByThreadId = new Map();
 const lastInputTextByThreadId = new Map();
 const pendingSamplesByRequestId = new Map();
@@ -421,9 +418,10 @@ function fakeSampleSettings() {
         ? script.sampleText
         : (env.FAKE_CODEX_SAMPLE_TEXT ?? null),
     map: mapPath ? JSON.parse(readFileSync(mapPath, "utf8")) : null,
-    delayMs: Number(script?.sampleDelayMs ?? env.FAKE_CODEX_SAMPLE_DELAY_MS ?? 0),
+    delayMs: Number(
+      script?.sampleDelayMs ?? env.FAKE_CODEX_SAMPLE_DELAY_MS ?? 0,
+    ),
     error: script?.sampleError ?? env.FAKE_CODEX_SAMPLE_ERROR ?? null,
-    // A provider that acknowledges a cancel but still answers later.
     ignoreCancel: script?.sampleIgnoreCancel === true,
   };
 }
@@ -567,7 +565,6 @@ async function handleRequest(message) {
       return;
     case "account/rateLimits/read":
       if (Array.isArray(script?.rateLimitReads)) {
-        // Successive reads take successive entries; the last one repeats.
         const reads = script.rateLimitReads;
         const entry = reads[Math.min(rateLimitReadCount, reads.length - 1)];
         rateLimitReadCount += 1;

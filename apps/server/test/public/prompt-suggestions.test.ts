@@ -139,11 +139,14 @@ const PLUGIN_TOKEN = "test-plugin-caller-token";
 
 /** Requests carrying PLUGIN_TOKEN resolve as the verified plugin "side-chat". */
 function verifyTestPluginCaller(harness: TestAppHarness): void {
-  const resolve = harness.pluginService.resolveRpcCaller.bind(harness.pluginService);
-  vi.spyOn(harness.pluginService, "resolveRpcCaller").mockImplementation((token) =>
-    token === PLUGIN_TOKEN
-      ? { ok: true, caller: { kind: "plugin", pluginId: "side-chat" } }
-      : resolve(token),
+  const resolve = harness.pluginService.resolveRpcCaller.bind(
+    harness.pluginService,
+  );
+  vi.spyOn(harness.pluginService, "resolveRpcCaller").mockImplementation(
+    (token) =>
+      token === PLUGIN_TOKEN
+        ? { ok: true, caller: { kind: "plugin", pluginId: "side-chat" } }
+        : resolve(token),
   );
 }
 
@@ -163,8 +166,12 @@ function metricLines(
   info: ReturnType<typeof vi.spyOn>,
 ): Array<Record<string, unknown>> {
   return info.mock.calls.flatMap((call: unknown[]) => {
-    const fields = call[0] as { promptSuggestion?: Record<string, unknown> } | undefined;
-    return fields?.promptSuggestion === undefined ? [] : [fields.promptSuggestion];
+    const fields = call[0] as
+      | { promptSuggestion?: Record<string, unknown> }
+      | undefined;
+    return fields?.promptSuggestion === undefined
+      ? []
+      : [fields.promptSuggestion];
   });
 }
 
@@ -199,7 +206,9 @@ describe("experimental prompt suggestions", () => {
             environmentId: environment.id,
             threadId: thread.id,
             expectedProviderTurnId: "codex-turn-1",
-            prompt: expect.stringContaining("Predict the human user's next message"),
+            prompt: expect.stringContaining(
+              "Predict the human user's next message",
+            ),
           });
           return { ok: true, result: sampleResult("now add a test for it") };
         },
@@ -221,13 +230,17 @@ describe("experimental prompt suggestions", () => {
         sourceTurnId,
       });
       await expect(readJson(again)).resolves.toMatchObject({ status: "ready" });
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         text: "now add a test for it",
       });
       expect(responder.requests).toHaveLength(1);
 
       const metrics = metricLines(info);
-      expect(JSON.stringify(info.mock.calls)).not.toContain("now add a test for it");
+      expect(JSON.stringify(info.mock.calls)).not.toContain(
+        "now add a test for it",
+      );
       const sample = metrics.find((line) => line.event === "sample");
       expect(sample).toMatchObject({
         event: "sample",
@@ -250,7 +263,8 @@ describe("experimental prompt suggestions", () => {
     "refuses a $trigger trigger in $mode mode without contacting the host",
     async ({ mode, trigger }) => {
       await withTestHarness(async (harness) => {
-        const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+        const { thread, host, session, sourceTurnId } =
+          seedOwnerThread(harness);
         const responder = registerHostRpcResponder(harness, {
           hostId: host.id,
           sessionId: session.id,
@@ -273,7 +287,10 @@ describe("experimental prompt suggestions", () => {
   type Case = {
     label: string;
     reason: string;
-    setup: (harness: TestAppHarness) => { threadId: string; sourceTurnId: string };
+    setup: (harness: TestAppHarness) => {
+      threadId: string;
+      sourceTurnId: string;
+    };
   };
   const cases: Case[] = [
     {
@@ -427,7 +444,11 @@ describe("experimental prompt suggestions", () => {
         label: `a thread with ${field} (child or managed)`,
         reason: "thread",
         setup: (harness) => {
-          const { thread: owner, project, environment } = seedThreadFixture(harness);
+          const {
+            thread: owner,
+            project,
+            environment,
+          } = seedThreadFixture(harness);
           const child = seedThread(harness.deps, {
             projectId: project.id,
             environmentId: environment.id,
@@ -523,11 +544,19 @@ describe("experimental prompt suggestions", () => {
       });
       release();
       const state = await readJson(await pending);
-      expect(state).toMatchObject({ sourceTurnId: "turn-2", status: "none", text: null });
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      expect(state).toMatchObject({
+        sourceTurnId: "turn-2",
+        status: "none",
         text: null,
       });
-      expect(JSON.stringify(metricLines(info))).toContain('"outcome":"dropped"');
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
+        text: null,
+      });
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"outcome":"dropped"',
+      );
     });
   });
 
@@ -553,7 +582,9 @@ describe("experimental prompt suggestions", () => {
         status: "failed",
         text: null,
       });
-      expect(JSON.stringify(metricLines(info))).toContain('"reason":"no-session"');
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"reason":"no-session"',
+      );
     });
   });
 });
@@ -561,7 +592,8 @@ describe("experimental prompt suggestions", () => {
 describe("experimental prompt suggestions: review fixes", () => {
   it("refuses mode and sample requests from plugins and agents but serves their reads", async () => {
     await withTestHarness(async (harness) => {
-      const { thread, project, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const { thread, project, host, session, sourceTurnId } =
+        seedOwnerThread(harness);
       const responder = registerHostRpcResponder(harness, {
         hostId: host.id,
         sessionId: session.id,
@@ -578,7 +610,13 @@ describe("experimental prompt suggestions: review fixes", () => {
         },
       };
       for (const headers of Object.values(callers)) {
-        const mode = await api(harness, thread.id, "/mode", { mode: "off" }, headers);
+        const mode = await api(
+          harness,
+          thread.id,
+          "/mode",
+          { mode: "off" },
+          headers,
+        );
         expect(mode.status).toBe(403);
         const sample = await api(
           harness,
@@ -588,16 +626,21 @@ describe("experimental prompt suggestions: review fixes", () => {
           headers,
         );
         expect(sample.status).toBe(403);
-        expect((await api(harness, thread.id, "", undefined, headers)).status).toBe(200);
+        expect(
+          (await api(harness, thread.id, "", undefined, headers)).status,
+        ).toBe(200);
       }
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         mode: "automatic",
       });
       expect(responder.requests).toHaveLength(0);
 
       const app = { "x-bb-app-surface": "web" };
       expect(
-        (await api(harness, thread.id, "/mode", { mode: "button" }, app)).status,
+        (await api(harness, thread.id, "/mode", { mode: "button" }, app))
+          .status,
       ).toBe(200);
       expect(
         (
@@ -622,9 +665,13 @@ describe("experimental prompt suggestions: review fixes", () => {
         harness.app.request(`/api/v1/threads/${thread.id}/queued-messages`, {
           method: "POST",
           headers: { "content-type": "application/json", ...headers },
-          body: JSON.stringify({ input: [{ type: "text", text: "from a plugin" }] }),
+          body: JSON.stringify({
+            input: [{ type: "text", text: "from a plugin" }],
+          }),
         });
-      expect((await queue({ "x-bb-plugin-caller": PLUGIN_TOKEN })).status).toBe(201);
+      expect((await queue({ "x-bb-plugin-caller": PLUGIN_TOKEN })).status).toBe(
+        201,
+      );
       expect((await queue({ "x-bb-app-surface": "web" })).status).toBe(201);
       expect(
         listQueuedThreadMessages(harness.db, thread.id).map((row) => ({
@@ -655,7 +702,9 @@ describe("experimental prompt suggestions: review fixes", () => {
           message: "Fresh context",
         },
       });
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         eligible: false,
         reason: "no-completed-turn",
       });
@@ -664,7 +713,11 @@ describe("experimental prompt suggestions: review fixes", () => {
 
   it("serves the owner's own fork of a thread", async () => {
     await withTestHarness(async (harness) => {
-      const { thread: owner, project, environment } = seedThreadFixture(harness);
+      const {
+        thread: owner,
+        project,
+        environment,
+      } = seedThreadFixture(harness);
       const fork = seedThread(harness.deps, {
         projectId: project.id,
         environmentId: environment.id,
@@ -676,7 +729,9 @@ describe("experimental prompt suggestions: review fixes", () => {
         environmentId: environment.id,
         index: 1,
       });
-      await expect(readJson(await api(harness, fork.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, fork.id)),
+      ).resolves.toMatchObject({
         eligible: true,
         sourceTurnId,
       });
@@ -694,8 +749,14 @@ describe("experimental prompt suggestions: review fixes", () => {
           headers: { "content-type": "application/json", ...headers },
           body: JSON.stringify(body),
         });
-      const setMode = { pluginId: "bb--composer", set: { promptSuggestionMode: "off" } };
-      const clearMode = { pluginId: "bb--composer", remove: ["promptSuggestionMode"] };
+      const setMode = {
+        pluginId: "bb--composer",
+        set: { promptSuggestionMode: "off" },
+      };
+      const clearMode = {
+        pluginId: "bb--composer",
+        remove: ["promptSuggestionMode"],
+      };
       const callers: Array<Record<string, string>> = [
         { "x-bb-plugin-caller": PLUGIN_TOKEN },
         {
@@ -709,16 +770,25 @@ describe("experimental prompt suggestions: review fixes", () => {
         expect((await patch(headers, clearMode)).status).toBe(403);
         // Other keys and namespaces stay open to them.
         expect(
-          (await patch(headers, { pluginId: "bb--composer", set: { other: 1 } })).status,
+          (
+            await patch(headers, {
+              pluginId: "bb--composer",
+              set: { other: 1 },
+            })
+          ).status,
         ).toBe(200);
       }
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         mode: "automatic",
       });
-      expect(
-        (await patch({ "x-bb-app-surface": "web" }, setMode)).status,
-      ).toBe(200);
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      expect((await patch({ "x-bb-app-surface": "web" }, setMode)).status).toBe(
+        200,
+      );
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         mode: "off",
       });
     });
@@ -733,20 +803,28 @@ describe("experimental prompt suggestions: review fixes", () => {
         sessionId: session.id,
         handle: () =>
           fail
-            ? { ok: false, errorCode: "command_failed", errorMessage: "timeout: slow" }
+            ? {
+                ok: false,
+                errorCode: "command_failed",
+                errorMessage: "timeout: slow",
+              }
             : { ok: true, result: sampleResult("now add a test for it") },
       });
       const first = await api(harness, thread.id, "/sample", {
         trigger: "automatic",
         sourceTurnId,
       });
-      await expect(readJson(first)).resolves.toMatchObject({ status: "failed" });
+      await expect(readJson(first)).resolves.toMatchObject({
+        status: "failed",
+      });
       fail = false;
       const automatic = await api(harness, thread.id, "/sample", {
         trigger: "automatic",
         sourceTurnId,
       });
-      await expect(readJson(automatic)).resolves.toMatchObject({ status: "failed" });
+      await expect(readJson(automatic)).resolves.toMatchObject({
+        status: "failed",
+      });
       expect(responder.requests).toHaveLength(1);
       const button = await api(harness, thread.id, "/sample", {
         trigger: "button",
@@ -763,7 +841,8 @@ describe("experimental prompt suggestions: review fixes", () => {
   it("drops a sample when the thread moves to another environment", async () => {
     await withTestHarness(async (harness) => {
       const info = vi.spyOn(harness.deps.logger, "info");
-      const { thread, project, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const { thread, project, host, session, sourceTurnId } =
+        seedOwnerThread(harness);
       const responder = registerHostRpcResponder(harness, {
         hostId: host.id,
         sessionId: session.id,
@@ -793,9 +872,13 @@ describe("experimental prompt suggestions: review fixes", () => {
         .where(eq(threads.id, thread.id))
         .run();
       reconnect();
-      await expect(readJson(await pending)).resolves.toMatchObject({ status: "none" });
+      await expect(readJson(await pending)).resolves.toMatchObject({
+        status: "none",
+      });
       expect(responder.requests).toHaveLength(0);
-      expect(JSON.stringify(metricLines(info))).toContain('"reason":"before-dispatch"');
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"reason":"before-dispatch"',
+      );
     });
   });
 
@@ -812,10 +895,17 @@ describe("experimental prompt suggestions: review fixes", () => {
         content: [{ type: "text", text: "next thing", mentions: [] }],
       });
       expect(
-        claimNextQueuedThreadMessageGroup(harness.db, harness.deps.hub, thread.id, () => true),
+        claimNextQueuedThreadMessageGroup(
+          harness.db,
+          harness.deps.hub,
+          thread.id,
+          () => true,
+        ),
       ).toHaveLength(1);
       expect(listQueuedThreadMessages(harness.db, thread.id)).toHaveLength(0);
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         eligible: false,
         reason: "queued",
       });
@@ -865,7 +955,9 @@ describe("experimental prompt suggestions: review fixes", () => {
       await vi.waitFor(() => expect(releases).toHaveLength(2));
       releases[0]!();
       await first;
-      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({
         sourceTurnId: latest,
         status: "pending",
       });
@@ -907,7 +999,9 @@ describe("experimental prompt suggestions: review fixes", () => {
         status: "none",
         text: null,
       });
-      expect(JSON.stringify(metricLines(info))).toContain('"outcome":"dropped"');
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"outcome":"dropped"',
+      );
     });
   });
 
@@ -941,7 +1035,9 @@ describe("experimental prompt suggestions: review fixes", () => {
         status: "none",
       });
       expect(responder.requests).toHaveLength(0);
-      expect(JSON.stringify(metricLines(info))).toContain('"reason":"before-dispatch"');
+      expect(JSON.stringify(metricLines(info))).toContain(
+        '"reason":"before-dispatch"',
+      );
     });
   });
 });

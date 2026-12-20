@@ -3,7 +3,11 @@ import { z } from "zod";
 // Experimental API: next-message suggestions for owner-facing Codex
 // threads. The server decides eligibility and mode; the composer only asks.
 
-export const promptSuggestionModeValues = ["automatic", "button", "off"] as const;
+export const promptSuggestionModeValues = [
+  "automatic",
+  "button",
+  "off",
+] as const;
 export const promptSuggestionModeSchema = z.enum(promptSuggestionModeValues);
 export type PromptSuggestionMode = z.infer<typeof promptSuggestionModeSchema>;
 

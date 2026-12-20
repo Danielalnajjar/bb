@@ -400,7 +400,6 @@ export interface AgentRuntime {
     args: StopBackgroundTaskArgs,
   ): Promise<{ stopped: boolean }>;
 
-  /** Samples the thread's live provider session; never starts or resumes one. */
   samplePromptSuggestion(
     args: SamplePromptSuggestionArgs,
   ): Promise<PromptSuggestionSampleResult>;

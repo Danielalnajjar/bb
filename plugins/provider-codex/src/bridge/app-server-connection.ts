@@ -62,7 +62,6 @@ interface CodexAppServerRequestArgs<TResult> {
   params?: unknown;
   resultSchema: z.ZodType<TResult>;
   timeoutMs?: number;
-  /** Receives the JSON-RPC id before the request is written, e.g. to cancel it later. */
   onRequestId?: (id: number) => void;
 }
 
