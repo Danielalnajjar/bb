@@ -2412,7 +2412,9 @@ export function PromptBoxInternal({
   }, []);
   const promptSuggestion = useComposerPromptSuggestion({
     composer,
+    // The compact layout has no Insert or mode controls, so it shows no ghost.
     blocked:
+      showCompactLayout ||
       isSubmitting ||
       composerInputLocked ||
       showVoiceActionGroup ||

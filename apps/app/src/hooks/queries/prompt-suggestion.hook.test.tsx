@@ -179,6 +179,31 @@ describe("internal_DO_NOT_USE_usePromptSuggestion", () => {
     ])).toMatchObject({ status: "ready", text: "next" });
   });
 
+  it("keeps a sample answer stored while an earlier read was still in flight", async () => {
+    answers.GET = [() => state()];
+    const view = renderSuggestion();
+    await waitFor(() => expect(view.result.current?.state).not.toBeNull());
+    const slowRead = deferred();
+    answers.GET = [() => slowRead.promise];
+    let refetched!: Promise<unknown>;
+    act(() => {
+      refetched = view.queryClient.refetchQueries({
+        queryKey: ["thread", "thr_1", "prompt-suggestion"],
+      });
+    });
+    await waitFor(() => expect(calls.filter((call) => call === "GET")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    answers.sample = [() => state({ status: "ready", text: "next" })];
+    await act(async () => {
+      await view.result.current!.sample({ trigger: "button", sourceTurnId: "turn-1" });
+    });
+    await act(async () => {
+      slowRead.resolve(state({ status: "none" }));
+      await refetched;
+    });
+    expect(view.result.current?.state).toMatchObject({ status: "ready", text: "next" });
+  });
+
   it("offers nothing inside a sent-message or queued-message editor", async () => {
     answers.GET = [() => state({ status: "ready", text: "next" })];
     for (const textEffectKey of ["sent-message:thr_1:op_1", "queued-message:thr_1:q_1:s_1"]) {

@@ -20,6 +20,8 @@ const fake = vi.hoisted(() => {
     states,
     server,
     submitOk: true,
+    // When set, a re-read waits for it, as a slow server would.
+    revalidateGate: null as Promise<void> | null,
     samples: [] as Array<{ threadId: string; trigger: string; sourceTurnId: string }>,
     events: [] as Array<{ threadId: string; kind: string; [key: string]: unknown }>,
     modes: [] as Array<{ threadId: string; mode: string }>,
@@ -37,6 +39,7 @@ const fake = vi.hoisted(() => {
       states.clear();
       server.clear();
       this.submitOk = true;
+      this.revalidateGate = null;
       this.samples.length = 0;
       this.events.length = 0;
       this.modes.length = 0;
@@ -64,8 +67,10 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
           fake.samples.push({ threadId, ...args });
           return fake.states.get(threadId)!;
         },
-        revalidate: async () =>
-          fake.server.get(threadId) ?? fake.states.get(threadId) ?? null,
+        revalidate: async () => {
+          if (fake.revalidateGate !== null) await fake.revalidateGate;
+          return fake.server.get(threadId) ?? fake.states.get(threadId) ?? null;
+        },
         recordEvent: (event) => {
           fake.events.push({ threadId, ...event });
         },
@@ -343,4 +348,49 @@ it("records sent only after a submit succeeds and keeps the insert for a retry",
   expect(fake.events.filter((event) => event.kind === "sent")).toEqual([
     expect.objectContaining({ kind: "sent", insertedLength: 7, sentLength: 7, editDistance: 0 }),
   ]);
+});
+
+it("Escape or voice during Tab's re-read cancels the insert", async () => {
+  for (const interrupt of ["escape", "voice"] as const) {
+    fake.reset();
+    blocked = false;
+    let release!: () => void;
+    fake.revalidateGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.set("thr_owner", ready());
+    const slot = render();
+    const box = slot.getByRole("textbox", { name: "Draft" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    if (interrupt === "escape") {
+      await act(async () => {
+        fireEvent.keyDown(box, { key: "Escape" });
+      });
+    } else {
+      blocked = true;
+      await act(async () => {
+        fake.set("thr_owner", ready());
+      });
+    }
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    expect(slot.inspection.composer.text).toBe("");
+    expect(fake.events.map((event) => event.kind)).not.toContain("inserted");
+    slot.unmount();
+  }
+});
+
+it("Button mode offers Suggest again after a failed sample, and says No suggestion when empty", () => {
+  fake.set("thr_failed", ready("x", { mode: "button", status: "failed", text: null }));
+  const failed = render("thr_failed");
+  expect(failed.getByRole("button", { name: "Suggest a next message" })).not.toBeNull();
+  expect(failed.queryByText("No suggestion")).toBeNull();
+  failed.unmount();
+
+  fake.set("thr_empty", ready("x", { mode: "button", status: "empty", text: null }));
+  const empty = render("thr_empty");
+  expect(empty.queryByRole("button", { name: "Suggest a next message" })).toBeNull();
+  expect(empty.getByText("No suggestion")).not.toBeNull();
 });

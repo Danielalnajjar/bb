@@ -46,7 +46,8 @@ const MODE_KEY = "promptSuggestionMode";
  * bridge refuses a sample unless its usage read shows included headroom.
  */
 const DEFAULT_MODE: PromptSuggestionMode = "automatic";
-const SAMPLE_COMMAND_TIMEOUT_MS = 35_000;
+// Outlasts the bridge's own budget: a 10 s usage read, then a 30 s sample.
+const SAMPLE_COMMAND_TIMEOUT_MS = 45_000;
 const MAX_ENTRIES = 256;
 
 export interface PromptSuggestionEligibility {
@@ -182,11 +183,11 @@ export function promptSuggestionEligibility(
   thread: ThreadRow,
 ): PromptSuggestionEligibility {
   if (thread.providerId !== "codex") return ineligible("provider");
+  // An owner's fork is his conversation too; who sent each turn is checked
+  // below, so a fork's source and origin kind do not exclude it.
   if (
     thread.parentThreadId !== null ||
     thread.lifecycleOwnerThreadId !== null ||
-    thread.sourceThreadId !== null ||
-    thread.originKind !== null ||
     thread.originPluginId !== null ||
     thread.visibility !== "visible" ||
     thread.archivedAt !== null ||
@@ -223,6 +224,19 @@ export function promptSuggestionEligibility(
   };
 }
 
+/** A plugin-metadata patch that would set or clear a thread's suggestion mode. */
+export function patchesPromptSuggestionMode(patch: {
+  pluginId: string;
+  set?: Record<string, unknown>;
+  remove?: readonly string[];
+}): boolean {
+  return (
+    patch.pluginId === PROMPT_SUGGESTION_PLUGIN_ID &&
+    (Object.hasOwn(patch.set ?? {}, MODE_KEY) ||
+      (patch.remove ?? []).includes(MODE_KEY))
+  );
+}
+
 export function readPromptSuggestionMode(
   db: DbConnection,
   threadId: string,
@@ -237,6 +251,8 @@ export function readPromptSuggestionMode(
 
 interface SuggestionEntry {
   sourceTurnId: string;
+  /** The environment whose session answered; a moved thread drops it. */
+  environmentId: string | null;
   status: "pending" | "ready" | "empty" | "failed";
   text: string | null;
   promise: Promise<void> | null;
@@ -266,12 +282,15 @@ function rememberEntry(db: DbConnection, threadId: string, entry: SuggestionEntr
 
 function currentEntry(
   db: DbConnection,
-  threadId: string,
+  thread: ThreadRow,
   sourceTurnId: string | null,
 ): SuggestionEntry | null {
-  const entry = entries(db).get(threadId);
+  const entry = entries(db).get(thread.id);
   if (entry === undefined || sourceTurnId === null) return null;
-  return entry.sourceTurnId === sourceTurnId ? entry : null;
+  return entry.sourceTurnId === sourceTurnId &&
+    entry.environmentId === thread.environmentId
+    ? entry
+    : null;
 }
 
 // --- Metrics: numbers only, never suggestion or draft text ------------------
@@ -308,7 +327,7 @@ function stateFor(
 ): PromptSuggestionState {
   const mode = readPromptSuggestionMode(db, thread.id);
   const eligibility = promptSuggestionEligibility(db, thread);
-  const entry = currentEntry(db, thread.id, eligibility.sourceTurnId);
+  const entry = currentEntry(db, thread, eligibility.sourceTurnId);
   const visible = eligibility.eligible && mode !== "off";
   return {
     mode,
@@ -424,13 +443,19 @@ export async function samplePromptSuggestion(
       "A newer turn replaced this suggestion's source",
     );
   }
-  const existing = currentEntry(deps.db, threadId, eligibility.sourceTurnId);
-  if (existing !== null) {
+  const existing = currentEntry(deps.db, thread, eligibility.sourceTurnId);
+  // A failed sample stays failed for Automatic; the owner's Suggest may retry it.
+  const retry =
+    existing?.status === "failed" &&
+    existing.promise === null &&
+    request.trigger === "button";
+  if (existing !== null && !retry) {
     if (existing.promise !== null) await existing.promise;
     return stateFor(deps.db, requirePublicThread(deps.db, threadId));
   }
   const entry: SuggestionEntry = {
     sourceTurnId: request.sourceTurnId,
+    environmentId: thread.environmentId,
     status: "pending",
     text: null,
     promise: null,
@@ -450,17 +475,22 @@ export async function samplePromptSuggestion(
 
 class PromptSuggestionDroppedError extends Error {}
 
-/** The entry still answers the thread's latest owner turn in a mode that wants it. */
+/**
+ * The entry still answers the thread's latest owner turn, in the environment
+ * it started in, in a mode that wants it.
+ */
 function isStillCurrent(
   db: DbConnection,
   threadId: string,
   entry: SuggestionEntry,
   trigger: PromptSuggestionSampleRequest["trigger"],
 ): boolean {
-  const eligibility = promptSuggestionEligibility(db, requirePublicThread(db, threadId));
+  const thread = requirePublicThread(db, threadId);
+  const eligibility = promptSuggestionEligibility(db, thread);
   return (
     eligibility.eligible &&
     eligibility.sourceTurnId === entry.sourceTurnId &&
+    thread.environmentId === entry.environmentId &&
     modeAllows(readPromptSuggestionMode(db, threadId), trigger)
   );
 }

@@ -126,6 +126,13 @@ export function useComposerPromptSuggestion({
 
   const latest = useRef({ api, composer, ghostText, key, sourceTurnId });
   latest.current = { api, composer, ghostText, key, sourceTurnId };
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Automatic: one request per source turn per client while the thread is
   // open. The server refuses it unless the stored mode is Automatic.
@@ -155,7 +162,8 @@ export function useComposerPromptSuggestion({
 
   /**
    * Inserts the offered suggestion after re-reading the server state: it must
-   * still be eligible, ready, and the same text for the same source turn.
+   * still be eligible, ready, and the same text for the same source turn, and
+   * still offered here (not dismissed, typed over, voiced or unmounted).
    */
   const accept = useCallback(async (): Promise<boolean> => {
     const offered = latest.current;
@@ -171,6 +179,8 @@ export function useComposerPromptSuggestion({
     const fresh = await offered.api.revalidate().catch(() => null);
     const current = latest.current;
     if (
+      !mounted.current ||
+      current.ghostText !== text ||
       fresh === null ||
       !fresh.eligible ||
       fresh.mode === "off" ||
@@ -327,13 +337,16 @@ export function PromptSuggestionControls({
     state.eligible &&
     draftEmpty &&
     ghost === null &&
-    (state.status === "none" || state.status === "pending" || buttonPending);
+    (state.status === "none" ||
+      state.status === "pending" ||
+      state.status === "failed" ||
+      buttonPending);
   const showNoSuggestion =
     state.mode === "button" &&
     state.eligible &&
     draftEmpty &&
     !buttonPending &&
-    (state.status === "empty" || state.status === "failed");
+    state.status === "empty";
   return (
     <div className="flex min-w-0 items-center gap-0.5" data-prompt-suggestion-controls="">
       <DropdownMenu modal={false}>

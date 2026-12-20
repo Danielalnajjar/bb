@@ -2,7 +2,9 @@ import {
   claimNextQueuedThreadMessageGroup,
   createPendingInteraction,
   listQueuedThreadMessages,
+  threads,
 } from "@bb/db";
+import { eq } from "drizzle-orm";
 import {
   encodeClientTurnRequestIdNumber,
   threadScope,
@@ -12,6 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerHostRpcResponder } from "../helpers/host-rpc.js";
 import { readJson } from "../helpers/json.js";
 import {
+  seedEnvironment,
   seedEvent,
   seedQueuedMessage,
   seedThread,
@@ -418,9 +421,9 @@ describe("experimental prompt suggestions", () => {
         return { threadId: thread.id, sourceTurnId };
       },
     },
-    ...(["parentThreadId", "lifecycleOwnerThreadId", "sourceThreadId"] as const).map(
+    ...(["parentThreadId", "lifecycleOwnerThreadId"] as const).map(
       (field): Case => ({
-        label: `a thread with ${field} (child, managed or fork)`,
+        label: `a thread with ${field} (child or managed)`,
         reason: "thread",
         setup: (harness) => {
           const { thread: owner, project, environment } = seedThreadFixture(harness);
@@ -428,7 +431,6 @@ describe("experimental prompt suggestions", () => {
             projectId: project.id,
             environmentId: environment.id,
             [field]: owner.id,
-            ...(field === "sourceThreadId" ? { originKind: "fork" as const } : {}),
           });
           const sourceTurnId = seedTurn(harness, {
             threadId: child.id,
@@ -632,6 +634,143 @@ describe("experimental prompt suggestions: review fixes", () => {
         { origin: "plugin", originPluginId: "side-chat" },
         { origin: null, originPluginId: null },
       ]);
+    });
+  });
+
+  it("serves the owner's own fork of a thread", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread: owner, project, environment } = seedThreadFixture(harness);
+      const fork = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        sourceThreadId: owner.id,
+        originKind: "fork",
+      });
+      const sourceTurnId = seedTurn(harness, {
+        threadId: fork.id,
+        environmentId: environment.id,
+        index: 1,
+      });
+      await expect(readJson(await api(harness, fork.id))).resolves.toMatchObject({
+        eligible: true,
+        sourceTurnId,
+      });
+    });
+  });
+
+  it("refuses a plugin or agent setting the mode through generic plugin metadata", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, project } = seedOwnerThread(harness);
+      verifyTestPluginCaller(harness);
+      const agent = seedThread(harness.deps, { projectId: project.id });
+      const patch = (headers: Record<string, string>, body: unknown) =>
+        harness.app.request(`/api/v1/threads/${thread.id}/plugin-metadata`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      const setMode = { pluginId: "bb--composer", set: { promptSuggestionMode: "off" } };
+      const clearMode = { pluginId: "bb--composer", remove: ["promptSuggestionMode"] };
+      const callers: Array<Record<string, string>> = [
+        { "x-bb-plugin-caller": PLUGIN_TOKEN },
+        {
+          "x-bb-cli": "1",
+          "x-bb-caller-thread": agent.id,
+          "x-bb-caller-thread-token": harness.deps.threadTokens.issue(agent.id),
+        },
+      ];
+      for (const headers of callers) {
+        expect((await patch(headers, setMode)).status).toBe(403);
+        expect((await patch(headers, clearMode)).status).toBe(403);
+        // Other keys and namespaces stay open to them.
+        expect(
+          (await patch(headers, { pluginId: "bb--composer", set: { other: 1 } })).status,
+        ).toBe(200);
+      }
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        mode: "automatic",
+      });
+      expect(
+        (await patch({ "x-bb-app-surface": "web" }, setMode)).status,
+      ).toBe(200);
+      await expect(readJson(await api(harness, thread.id))).resolves.toMatchObject({
+        mode: "off",
+      });
+    });
+  });
+
+  it("lets the owner's Suggest retry a failed sample, but not an automatic request", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, host, session, sourceTurnId } = seedOwnerThread(harness);
+      let fail = true;
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () =>
+          fail
+            ? { ok: false, errorCode: "command_failed", errorMessage: "timeout: slow" }
+            : { ok: true, result: sampleResult("now add a test for it") },
+      });
+      const first = await api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await expect(readJson(first)).resolves.toMatchObject({ status: "failed" });
+      fail = false;
+      const automatic = await api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await expect(readJson(automatic)).resolves.toMatchObject({ status: "failed" });
+      expect(responder.requests).toHaveLength(1);
+      const button = await api(harness, thread.id, "/sample", {
+        trigger: "button",
+        sourceTurnId,
+      });
+      await expect(readJson(button)).resolves.toMatchObject({
+        status: "ready",
+        text: "now add a test for it",
+      });
+      expect(responder.requests).toHaveLength(2);
+    });
+  });
+
+  it("drops a sample when the thread moves to another environment", async () => {
+    await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
+      const { thread, project, host, session, sourceTurnId } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("x") }),
+      });
+      const moved = seedEnvironment(harness.deps, {
+        hostId: host.id,
+        projectId: project.id,
+        path: "/tmp/prompt-suggestion-moved",
+      });
+      let reconnect!: () => void;
+      const reconnected = new Promise<void>((resolve) => {
+        reconnect = resolve;
+      });
+      vi.spyOn(harness.deps.hub, "hasDaemonForHost").mockReturnValueOnce(false);
+      const wait = vi
+        .spyOn(harness.deps.hub, "waitForDaemonForHost")
+        .mockImplementationOnce(() => reconnected.then(() => true));
+      const pending = api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId,
+      });
+      await vi.waitFor(() => expect(wait).toHaveBeenCalled());
+      harness.db
+        .update(threads)
+        .set({ environmentId: moved.id })
+        .where(eq(threads.id, thread.id))
+        .run();
+      reconnect();
+      await expect(readJson(await pending)).resolves.toMatchObject({ status: "none" });
+      expect(responder.requests).toHaveLength(0);
+      expect(JSON.stringify(metricLines(info))).toContain('"reason":"before-dispatch"');
     });
   });
 

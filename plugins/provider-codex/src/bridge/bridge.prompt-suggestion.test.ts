@@ -101,12 +101,14 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function startThread(): Promise<void> {
+async function startThread(
+  options: typeof FULL_ACCESS_SESSION_OPTIONS & { envVars?: Record<string, string> } = FULL_ACCESS_SESSION_OPTIONS,
+): Promise<void> {
   harness.sendRequest(1, "thread/start", {
     threadId: THREAD_ID,
     cwd: workspaceDir,
     instructionMode: "append",
-    options: { ...FULL_ACCESS_SESSION_OPTIONS },
+    options: { ...options },
   });
   providerThreadId = z
     .object({ providerThreadId: z.string() })
@@ -183,8 +185,11 @@ it.each([
     "refused ordinary usage",
     { result: { ...usage().result, ordinaryUsageAllowed: false } },
   ],
-  ["no plan windows", { result: { rateLimits: {} } }],
+  ["no plan windows", { result: { ...usage().result, rateLimits: { credits: usage().result.rateLimits.credits }, rateLimitsByLimitId: null } }],
   ["an unreadable usage", { error: true }],
+  ["missing credits", usage({ credits: null })],
+  ["a credits balance it cannot read", usage({ balance: null })],
+  ["unlimited credits", usage({ credits: { hasCredits: true, unlimited: true, balance: null } })],
 ])("refuses to sample on %s and sends no sample", async (_label, read) => {
   startFakeCodex({ sampleText: "x", rateLimitReads: [read] });
   await startThread();
@@ -216,6 +221,63 @@ it("stops sampling on a connection once its credits balance moves", async () => 
   sample(7, third);
   expect((await harness.waitForResponse(7)).error?.message).toMatch(/^usage:/u);
   expect(loggedMethods().filter((method) => method === "thread/sample")).toHaveLength(1);
+}, 30_000);
+
+it("samples an account without credits", async () => {
+  startFakeCodex({
+    sampleText: "now run the tests",
+    rateLimitReads: [usage({ credits: { hasCredits: false, unlimited: false, balance: null } })],
+  });
+  await startThread();
+  const turnId = await completeTurn(2);
+  sample(3, turnId);
+  expect((await harness.waitForResponse(3)).error).toBeUndefined();
+}, 30_000);
+
+it("keeps the first read's credits even when that read refuses", async () => {
+  startFakeCodex({
+    sampleText: "now run the tests",
+    rateLimitReads: [
+      usage({ usedPercent: 60 }),
+      usage({ usedPercent: 70, balance: "4720.0000000000" }),
+      usage(),
+    ],
+  });
+  await startThread();
+  const first = await completeTurn(2);
+  sample(3, first);
+  expect((await harness.waitForResponse(3)).error?.message).toMatch(
+    /^usage: plan usage at or above the cap/u,
+  );
+  const second = await completeTurn(4, "and the lint");
+  sample(5, second);
+  expect((await harness.waitForResponse(5)).error?.message).toMatch(
+    /^usage: credits balance changed/u,
+  );
+  const third = await completeTurn(6, "and the docs");
+  sample(7, third);
+  expect((await harness.waitForResponse(7)).error?.message).toMatch(
+    /^usage: credits balance changed/u,
+  );
+  expect(loggedMethods()).not.toContain("thread/sample");
+}, 30_000);
+
+it("refuses a pooled session, whose usage this host cannot read", async () => {
+  startFakeCodex({ sampleText: "x" });
+  await startThread({
+    ...FULL_ACCESS_SESSION_OPTIONS,
+    envVars: {
+      CODEX_OPENAI_BASE_URL: "http://127.0.0.1:9/v1",
+      CODEX_POOL_AUTH_TOKEN: "pool-token-for-test",
+    },
+  });
+  const turnId = await completeTurn(2);
+  sample(3, turnId);
+  expect((await harness.waitForResponse(3)).error?.message).toMatch(
+    /^usage: pooled account/u,
+  );
+  expect(loggedMethods()).not.toContain("account/rateLimits/read");
+  expect(loggedMethods()).not.toContain("thread/sample");
 }, 30_000);
 
 it("refuses without a live session and never starts one", async () => {

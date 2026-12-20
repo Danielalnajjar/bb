@@ -22,7 +22,7 @@ import { useThread } from "./thread-queries";
 // in memory (react-query is not persisted).
 
 const PENDING_POLL_MS = 1_500;
-const PENDING_POLL_LIMIT_MS = 40_000;
+const PENDING_POLL_LIMIT_MS = 50_000;
 // Queued-message and sent-message editors share the thread's scope but edit
 // an existing message; a next-message suggestion never belongs in them.
 const MESSAGE_EDITOR_KEY_PATTERN = /^(?:sent|queued)-message:/u;
@@ -85,15 +85,21 @@ export function internal_DO_NOT_USE_usePromptSuggestion({
 
   const query = useQuery({
     queryKey,
-    queryFn: async ({ signal }) =>
-      mergePromptSuggestionState(
-        queryClient.getQueryData<PromptSuggestionState>(queryKey),
-        await fetchPromptSuggestionState(threadId!, signal),
-      ),
+    // A sample or mode answer stored while this read was in flight is newer
+    // than the read, so it stays.
+    queryFn: async ({ signal }) => {
+      const startedAt = Date.now();
+      const next = await fetchPromptSuggestionState(threadId!, signal);
+      const cached = queryClient.getQueryState<PromptSuggestionState>(queryKey);
+      if (cached?.data !== undefined && cached.dataUpdatedAt > startedAt) {
+        return cached.data;
+      }
+      return mergePromptSuggestionState(cached?.data, next);
+    },
     enabled: threadId !== null && thread !== undefined,
     staleTime: 0,
     // Another client's sample (or this one's, seen first as pending) settles
-    // on the server only; poll until it does, for at most 40 s.
+    // on the server only; poll until it does, for at most 50 s.
     refetchInterval: (current) => {
       const state = current.state.data;
       if (state?.status !== "pending" || state.sourceTurnId === null) return false;

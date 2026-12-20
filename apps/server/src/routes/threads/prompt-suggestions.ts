@@ -20,7 +20,7 @@ import type { AppDeps } from "../../types.js";
  * plugins authenticate as the owner, and agents run the CLI, so both are
  * refused here even though the read route serves them.
  */
-function requireOwnerGesture(source: RequestSource): void {
+export function requireOwnerGesture(source: RequestSource): void {
   const owner =
     source.kind === "app" ||
     source.kind === "api" ||
