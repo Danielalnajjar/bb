@@ -18,8 +18,23 @@ const allowed: ClaudeUsageObservation = {
 
 describe("promptSuggestionRefusal", () => {
   it("allows a subscription session within its plan limits", () => {
-    expect(promptSuggestionRefusal(allowed, "claude-opus-5-5", true)).toBeNull();
+    expect(
+      promptSuggestionRefusal(allowed, "claude-opus-5-5", true),
+    ).toBeNull();
     expect(promptSuggestionRefusal(allowed, null, true)).toBeNull();
+  });
+
+  it("allows a warning while the limiting window is under 90% used", () => {
+    const warning: ClaudeUsageObservation = {
+      ...allowed,
+      rateLimit: {
+        status: "allowed_warning",
+        rateLimitType: "seven_day",
+        utilization: 0.89,
+        overageStatus: "rejected",
+      },
+    };
+    expect(promptSuggestionRefusal(warning, null, true)).toBeNull();
   });
 
   it.each([
@@ -73,10 +88,32 @@ describe("promptSuggestionRefusal", () => {
       reason: "rate-limit-unknown",
     },
     {
-      label: "a near-limit warning",
+      label: "a warning without utilization",
       observation: { ...allowed, rateLimit: { status: "allowed_warning" } },
       model: "claude-opus-5-5",
-      reason: "rate-limit-allowed_warning",
+      reason: "rate-limit-warning-utilization-unknown",
+    },
+    {
+      label: "a warning at 90% utilization",
+      observation: {
+        ...allowed,
+        rateLimit: { status: "allowed_warning", utilization: 0.9 },
+      },
+      model: "claude-opus-5-5",
+      reason: "rate-limit-warning-at-90%",
+    },
+    {
+      label: "a warning while overage is in use",
+      observation: {
+        ...allowed,
+        rateLimit: {
+          status: "allowed_warning",
+          utilization: 0.5,
+          isUsingOverage: true,
+        },
+      },
+      model: "claude-opus-5-5",
+      reason: "overage-in-use",
     },
     {
       label: "a rejected rate limit",
@@ -139,9 +176,9 @@ describe("observeClaudeUsage", () => {
       model: "claude-opus-5-5",
       rateLimit: { status: "allowed", isUsingOverage: true },
     });
-    expect(
-      promptSuggestionRefusal(afterSecond, "claude-opus-5-5", true),
-    ).toBe("overage-in-use");
+    expect(promptSuggestionRefusal(afterSecond, "claude-opus-5-5", true)).toBe(
+      "overage-in-use",
+    );
   });
 
   it("clears an earlier allowed state when a usage message cannot be read", () => {

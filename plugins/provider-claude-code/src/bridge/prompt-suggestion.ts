@@ -18,6 +18,7 @@ const rateLimitInfoSchema = z
   .object({
     status: z.string(),
     rateLimitType: z.string().optional(),
+    utilization: z.number().optional(),
     isUsingOverage: z.boolean().optional(),
     overageInUse: z.boolean().optional(),
   })
@@ -75,6 +76,8 @@ export function observeClaudeUsage(
   return current;
 }
 
+const WARNING_UTILIZATION_CAP = 0.9;
+
 export function isFableModel(model: string): boolean {
   return /fable/iu.test(model);
 }
@@ -97,7 +100,17 @@ export function promptSuggestionRefusal(
   if (observation.apiKeySource !== "none") return "api-key";
   const rateLimit = observation.rateLimit;
   if (rateLimit === null) return "rate-limit-unknown";
-  if (rateLimit.status !== "allowed") return `rate-limit-${rateLimit.status}`;
+  if (rateLimit.status === "allowed_warning") {
+    const utilization = rateLimit.utilization;
+    if (utilization === undefined || !Number.isFinite(utilization)) {
+      return "rate-limit-warning-utilization-unknown";
+    }
+    if (utilization >= WARNING_UTILIZATION_CAP) {
+      return `rate-limit-warning-at-${Math.round(utilization * 100)}%`;
+    }
+  } else if (rateLimit.status !== "allowed") {
+    return `rate-limit-${rateLimit.status}`;
+  }
   if (
     rateLimit.isUsingOverage === true ||
     rateLimit.overageInUse === true ||
