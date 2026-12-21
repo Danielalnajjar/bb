@@ -20,6 +20,10 @@ import type { AppDeps } from "../../types.js";
  * plugins authenticate as the owner, and agents run the CLI, so both are
  * refused here even though the read route serves them.
  */
+function readerOf(source: RequestSource): string {
+  return source.kind === "app" ? `app:${source.surface}` : source.kind;
+}
+
 export function requireOwnerGesture(source: RequestSource): void {
   const owner =
     source.kind === "app" ||
@@ -44,7 +48,13 @@ export function registerThreadPromptSuggestionRoutes(
   const routes = publicApiRoutes.threads;
 
   get(routes.promptSuggestion, (context) =>
-    context.json(getPromptSuggestionState(deps, context.req.param("id"))),
+    context.json(
+      getPromptSuggestionState(
+        deps,
+        context.req.param("id"),
+        readerOf(getRequestSource(context)),
+      ),
+    ),
   );
 
   post(routes.setPromptSuggestionMode, (context, payload) => {
@@ -62,7 +72,12 @@ export function registerThreadPromptSuggestionRoutes(
   });
 
   post(routes.recordPromptSuggestionEvent, (context, payload) => {
-    recordPromptSuggestionEvent(deps, context.req.param("id"), payload);
+    recordPromptSuggestionEvent(
+      deps,
+      context.req.param("id"),
+      readerOf(getRequestSource(context)),
+      payload,
+    );
     return context.json({ ok: true as const, progress: "complete" as const });
   });
 }

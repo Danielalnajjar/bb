@@ -39,6 +39,9 @@ function Fixture() {
 afterEach(cleanup);
 
 it("renders without suggestions when the host app predates them", () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(null, { status: 200 }));
   const slot = renderSlot(
     { component: Fixture },
     {},
@@ -60,4 +63,27 @@ it("renders without suggestions when the host app predates them", () => {
   expect(
     slot.queryByRole("button", { name: /Next-message suggestions/u }),
   ).toBeNull();
+  slot.unmount();
+  renderSlot(
+    { component: Fixture },
+    {},
+    {
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_other",
+          projectId: "proj_1",
+          environmentId: "env_1",
+        },
+      },
+    },
+  );
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchSpy.mock.calls[0]!;
+  expect(url).toBe(
+    "/api/v1/threads/thr_owner/experimental/prompt-suggestion/events",
+  );
+  expect(init).toMatchObject({ method: "POST", credentials: "same-origin" });
+  expect(JSON.parse(String(init?.body))).toEqual({ kind: "unavailable" });
+  fetchSpy.mockRestore();
 });

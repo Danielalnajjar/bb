@@ -78,10 +78,32 @@ export function levenshtein(a: string, b: string): number {
   return previous[b.length]!;
 }
 
+function hostHasSuggestions(): boolean {
+  return typeof hostUsePromptSuggestion === "function";
+}
+
 function usePromptSuggestion(args: { threadId: string | null }) {
-  return typeof hostUsePromptSuggestion === "function"
-    ? hostUsePromptSuggestion(args)
-    : null;
+  return hostHasSuggestions() ? hostUsePromptSuggestion(args) : null;
+}
+
+let reportedUnavailable = false;
+
+function reportUnavailable(threadId: string): void {
+  if (reportedUnavailable) return;
+  reportedUnavailable = true;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if ("bbDesktop" in window) headers["x-bb-app-surface"] = "desktop";
+  void fetch(
+    `/api/v1/threads/${encodeURIComponent(threadId)}/experimental/prompt-suggestion/events`,
+    {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify({ kind: "unavailable" }),
+    },
+  ).catch(() => undefined);
 }
 
 export function useComposerPromptSuggestion({
@@ -124,6 +146,10 @@ export function useComposerPromptSuggestion({
     isDraftEmpty(composer.draft)
       ? state.text
       : null;
+
+  useEffect(() => {
+    if (!hostHasSuggestions() && threadId !== null) reportUnavailable(threadId);
+  }, [threadId]);
 
   const latest = useRef({ api, composer, ghostText, key, sourceTurnId });
   latest.current = { api, composer, ghostText, key, sourceTurnId };

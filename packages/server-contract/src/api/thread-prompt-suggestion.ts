@@ -66,15 +66,18 @@ export type PromptSuggestionSampleRequest = z.infer<
 
 const metricLength = z.number().int().nonnegative().max(100_000);
 
-export const promptSuggestionEventRequestSchema = z
-  .object({
-    kind: z.enum(["displayed", "inserted", "dismissed", "sent"]),
-    sourceTurnId: z.string().min(1),
-    insertedLength: metricLength.optional(),
-    sentLength: metricLength.optional(),
-    editDistance: metricLength.optional(),
-  })
-  .strict();
+export const promptSuggestionEventRequestSchema = z.union([
+  z
+    .object({
+      kind: z.enum(["displayed", "inserted", "dismissed", "sent"]),
+      sourceTurnId: z.string().min(1),
+      insertedLength: metricLength.optional(),
+      sentLength: metricLength.optional(),
+      editDistance: metricLength.optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("unavailable") }).strict(),
+]);
 export type PromptSuggestionEventRequest = z.infer<
   typeof promptSuggestionEventRequestSchema
 >;

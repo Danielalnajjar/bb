@@ -313,6 +313,7 @@ interface MetricsLine {
   cachedInputTokens?: number;
   outputTokens?: number;
   textLength?: number;
+  reader?: string;
   insertedLength?: number;
   sentLength?: number;
   editDistance?: number;
@@ -340,10 +341,48 @@ function stateFor(db: DbConnection, thread: ThreadRow): PromptSuggestionState {
 }
 
 export function getPromptSuggestionState(
-  deps: Pick<AppDeps, "db">,
+  deps: Pick<AppDeps, "db" | "logger">,
   threadId: string,
+  reader: string,
 ): PromptSuggestionState {
-  return stateFor(deps.db, requirePublicThread(deps.db, threadId));
+  const state = stateFor(deps.db, requirePublicThread(deps.db, threadId));
+  noteStateRead(deps, threadId, reader, state);
+  return state;
+}
+
+const readsByDb = new WeakMap<DbConnection, Map<string, string>>();
+
+function noteStateRead(
+  deps: Pick<AppDeps, "db" | "logger">,
+  threadId: string,
+  reader: string,
+  state: PromptSuggestionState,
+): void {
+  let reads = readsByDb.get(deps.db);
+  if (reads === undefined) {
+    reads = new Map();
+    readsByDb.set(deps.db, reads);
+  }
+  const outcome = state.eligible ? state.status : "ineligible";
+  const key = `${threadId}|${reader}`;
+  const told = `${state.sourceTurnId}|${state.mode}|${outcome}|${state.reason}`;
+  if (reads.get(key) === told) return;
+  reads.delete(key);
+  reads.set(key, told);
+  while (reads.size > MAX_ENTRIES) {
+    const oldest = reads.keys().next().value;
+    if (oldest === undefined) break;
+    reads.delete(oldest);
+  }
+  writeMetrics(deps, {
+    threadId,
+    sourceTurnId: state.sourceTurnId,
+    event: "state",
+    mode: state.mode,
+    outcome,
+    reason: state.reason,
+    reader,
+  });
 }
 
 export function setPromptSuggestionMode(
@@ -608,13 +647,25 @@ async function runSample(
 export function recordPromptSuggestionEvent(
   deps: Pick<AppDeps, "db" | "logger">,
   threadId: string,
+  reader: string,
   event: PromptSuggestionEventRequest,
 ): void {
   const thread = requirePublicThread(deps.db, threadId);
+  if (event.kind === "unavailable") {
+    writeMetrics(deps, {
+      threadId: thread.id,
+      sourceTurnId: null,
+      event: event.kind,
+      reason: "app-runtime-predates-suggestions",
+      reader,
+    });
+    return;
+  }
   writeMetrics(deps, {
     threadId: thread.id,
     sourceTurnId: event.sourceTurnId,
     event: event.kind,
+    reader,
     mode: readPromptSuggestionMode(deps.db, thread.id),
     ...(event.insertedLength !== undefined
       ? { insertedLength: event.insertedLength }

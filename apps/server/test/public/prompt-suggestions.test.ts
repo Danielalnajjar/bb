@@ -603,6 +603,72 @@ describe("experimental prompt suggestions", () => {
   });
 });
 
+describe("experimental prompt suggestions: observability", () => {
+  it("logs what each reader was told once per change, never per poll", async () => {
+    await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
+      const { thread, environment, sourceTurnId } = seedOwnerThread(harness);
+      const desktop = { "x-bb-app-surface": "desktop" };
+      await api(harness, thread.id, "", undefined, desktop);
+      await api(harness, thread.id, "", undefined, desktop);
+      await api(harness, thread.id);
+      seedTurn(harness, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        index: 2,
+        initiator: "agent",
+        senderThreadId: "thr_worker",
+      });
+      await api(harness, thread.id, "", undefined, desktop);
+      const states = metricLines(info).filter((line) => line.event === "state");
+      expect(states).toEqual([
+        {
+          threadId: thread.id,
+          sourceTurnId,
+          event: "state",
+          mode: "automatic",
+          outcome: "none",
+          reason: null,
+          reader: "app:desktop",
+        },
+        expect.objectContaining({ outcome: "none", reader: "api" }),
+        expect.objectContaining({
+          outcome: "ineligible",
+          reason: "not-owner-turn",
+          reader: "app:desktop",
+        }),
+      ]);
+    });
+  });
+
+  it("records a window whose app runtime predates suggestions", async () => {
+    await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
+      const { thread } = seedOwnerThread(harness);
+      const response = await api(
+        harness,
+        thread.id,
+        "/events",
+        { kind: "unavailable" },
+        { "x-bb-app-surface": "desktop" },
+      );
+      expect(response.status).toBe(200);
+      expect(metricLines(info)).toContainEqual({
+        threadId: thread.id,
+        sourceTurnId: null,
+        event: "unavailable",
+        reason: "app-runtime-predates-suggestions",
+        reader: "app:desktop",
+      });
+      const extra = await api(harness, thread.id, "/events", {
+        kind: "unavailable",
+        sourceTurnId: "turn-1",
+      });
+      expect(extra.status).toBe(400);
+    });
+  });
+});
+
 describe("experimental prompt suggestions: review fixes", () => {
   it("refuses mode and sample requests from plugins and agents but serves their reads", async () => {
     await withTestHarness(async (harness) => {
