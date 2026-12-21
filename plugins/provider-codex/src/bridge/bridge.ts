@@ -2926,7 +2926,7 @@ async function handleThreadGoalClear(
 
 const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 30_000;
 const PROMPT_SUGGESTION_USAGE_READ_TIMEOUT_MS = 10_000;
-const PROMPT_SUGGESTION_MAX_USED_PERCENT = 60;
+const PROMPT_SUGGESTION_MAX_USED_PERCENT = 90;
 
 const promptSuggestionCreditsSchema = z
   .object({

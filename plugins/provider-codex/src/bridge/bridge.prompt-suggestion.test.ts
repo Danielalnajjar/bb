@@ -195,7 +195,7 @@ it("samples the thread's own live Codex session for the latest finished turn", a
 }, 30_000);
 
 it.each([
-  ["usage at the cap", usage({ usedPercent: 60 })],
+  ["usage at the cap", usage({ usedPercent: 90 })],
   ["a reached limit", usage({ rateLimitReachedType: "rate_limit_reached" })],
   ["reached spend control", usage({ spendControlReached: true })],
   [
@@ -308,11 +308,22 @@ it("samples an account without credits", async () => {
   expect((await harness.waitForResponse(3)).error).toBeUndefined();
 }, 30_000);
 
+it("samples while plan usage is under the 90% cap", async () => {
+  startFakeCodex({
+    sampleText: "now run the tests",
+    rateLimitReads: [usage({ usedPercent: 89 })],
+  });
+  await startThread();
+  const turnId = await completeTurn(2);
+  sample(3, turnId);
+  expect((await harness.waitForResponse(3)).error).toBeUndefined();
+}, 30_000);
+
 it("keeps the first read's credits even when that read refuses", async () => {
   startFakeCodex({
     sampleText: "now run the tests",
     rateLimitReads: [
-      usage({ usedPercent: 60 }),
+      usage({ usedPercent: 90 }),
       usage({ usedPercent: 70, balance: "4720.0000000000" }),
       usage(),
     ],
