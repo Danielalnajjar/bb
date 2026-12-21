@@ -49,8 +49,9 @@ export const FOLLOWS_KEY = "promptSuggestionFollows";
  * bridge refuses a sample unless its usage read shows included headroom.
  */
 const DEFAULT_MODE: PromptSuggestionMode = "automatic";
-// Outlasts the bridge's own budget: a 10 s usage read, then a 30 s sample.
-const SAMPLE_COMMAND_TIMEOUT_MS = 45_000;
+// Outlasts the host runtime's 105 s wait for the bridge's 10 s usage read and
+// 90 s sample.
+const SAMPLE_COMMAND_TIMEOUT_MS = 110_000;
 const MAX_ENTRIES = 256;
 
 export interface PromptSuggestionEligibility {

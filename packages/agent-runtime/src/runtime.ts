@@ -210,6 +210,7 @@ const threadGoalClearResultSchema = z.object({ cleared: z.boolean() }).strict();
 const THREAD_GOAL_CLEAR_EVENT_TIMEOUT_MS = 5_000;
 const PREPARED_THREAD_REWIND_TTL_MS = 5 * 60_000;
 const PREPARED_THREAD_REWIND_RETRY_MS = 30_000;
+const PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS = 105_000;
 
 interface ThreadRuntimeConfig {
   additionalDirectories: readonly string[];
@@ -2583,6 +2584,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         proc,
         message: cmd,
         resultSchema: threadPromptSuggestionSampleResultSchema,
+        timeoutMs: PROMPT_SUGGESTION_SAMPLE_TIMEOUT_MS,
       });
     },
 
