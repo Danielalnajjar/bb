@@ -49,6 +49,7 @@ import {
   isCommandTimeoutError,
   runtimeErrorLogFields,
 } from "../lib/error-log-fields.js";
+import { samplePromptSuggestionAtTurnEnd } from "./prompt-suggestions.js";
 
 interface TurnKey {
   threadId: string;
@@ -90,9 +91,15 @@ interface EnvironmentDirectoryContinuationFollowUp {
   threadId: string;
 }
 
+interface PromptSuggestionFollowUp {
+  kind: "prompt-suggestion";
+  threadId: string;
+}
+
 export type TurnEndFollowUp =
   | EnvironmentDirectoryContinuationFollowUp
   | ParentTurnNotificationFollowUp
+  | PromptSuggestionFollowUp
   | QueuedMessageDispatchFollowUp;
 
 function wasTurnManuallyStopped(
@@ -187,6 +194,9 @@ export async function executeTurnEndFollowUpBestEffort(
         return;
       case "queued-message-dispatch":
         await runQueuedMessageDispatch(deps, followUp.wake);
+        return;
+      case "prompt-suggestion":
+        await samplePromptSuggestionAtTurnEnd(deps, followUp.threadId);
         return;
       case "environment-directory-continuation": {
         await runQueuedMessageDispatch(deps, {

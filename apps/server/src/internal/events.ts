@@ -431,6 +431,9 @@ async function applyEventEffects(
         await finishLifecycleFromEvents(deps, completed.outcome, followUps);
         announceParentNoticeWrites(deps, completed.parentNoticeWrites);
         followUps.push(...completed.followUps);
+        if (event.status === "completed") {
+          followUps.push({ kind: "prompt-suggestion", threadId: thread.id });
+        }
         continue;
       }
 

@@ -23,7 +23,10 @@ import {
 } from "@bb/server-contract";
 import { z } from "zod";
 import { ApiError } from "../../errors.js";
-import type { AppDeps } from "../../types.js";
+import type {
+  AppDeps,
+  LoggedPendingInteractionWorkSessionDeps,
+} from "../../types.js";
 import { runLiveHostCommand } from "../hosts/live-command.js";
 import { waitForReconnectingDaemon } from "../hosts/online-rpc.js";
 import { requirePublicThread } from "../lib/entity-lookup.js";
@@ -332,6 +335,7 @@ interface MetricsLine {
   mode?: PromptSuggestionMode;
   outcome?: string;
   reason?: string | null;
+  detail?: string;
   latencyMs?: number;
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -444,17 +448,27 @@ export function setPromptSuggestionMode(
 const BRIDGE_ERROR_CODE_PATTERN =
   /\b(no-session|busy|stale|not-loaded|canceled|unsupported|timeout|provider|usage):/u;
 
+const NO_SESSION_PATTERN =
+  /no live provider session|unknown_thread_runtime|No provider runtime/u;
+const MAX_FAILURE_DETAIL_LENGTH = 160;
+
+function failureDetail(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  const match = BRIDGE_ERROR_CODE_PATTERN.exec(message);
+  const detail =
+    match !== null
+      ? message.slice(match.index + match[0].length).trim()
+      : NO_SESSION_PATTERN.test(message)
+        ? message.trim()
+        : "";
+  return detail.length > 0 ? detail.slice(0, MAX_FAILURE_DETAIL_LENGTH) : null;
+}
+
 function failureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const code = BRIDGE_ERROR_CODE_PATTERN.exec(message)?.[1];
   if (code !== undefined) return code;
-  if (
-    /no live provider session|unknown_thread_runtime|No provider runtime/u.test(
-      message,
-    )
-  ) {
-    return "no-session";
-  }
+  if (NO_SESSION_PATTERN.test(message)) return "no-session";
   if (error instanceof ApiError) return error.body.code;
   return "error";
 }
@@ -471,7 +485,7 @@ function modeAllows(
 }
 
 export async function samplePromptSuggestion(
-  deps: AppDeps,
+  deps: LoggedPendingInteractionWorkSessionDeps,
   threadId: string,
   request: PromptSuggestionSampleRequest,
 ): Promise<PromptSuggestionState> {
@@ -549,6 +563,26 @@ export async function samplePromptSuggestion(
   return stateFor(deps.db, requirePublicThread(deps.db, threadId));
 }
 
+export async function samplePromptSuggestionAtTurnEnd(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+  threadId: string,
+): Promise<void> {
+  const thread = getThread(deps.db, threadId);
+  if (
+    thread === null ||
+    !followsAnyTurn(deps.db, threadId) ||
+    readPromptSuggestionMode(deps.db, threadId) !== "automatic"
+  ) {
+    return;
+  }
+  const eligibility = promptSuggestionEligibility(deps.db, thread);
+  if (!eligibility.eligible || eligibility.sourceTurnId === null) return;
+  await samplePromptSuggestion(deps, threadId, {
+    trigger: "automatic",
+    sourceTurnId: eligibility.sourceTurnId,
+  });
+}
+
 class PromptSuggestionDroppedError extends Error {}
 
 /**
@@ -582,7 +616,7 @@ function forgetEntry(
 }
 
 async function runSample(
-  deps: AppDeps,
+  deps: LoggedPendingInteractionWorkSessionDeps,
   args: {
     thread: ThreadRow;
     entry: SuggestionEntry;
@@ -655,12 +689,14 @@ async function runSample(
     entry.text = null;
     const dropped = error instanceof PromptSuggestionDroppedError;
     if (dropped) forgetEntry(deps.db, thread.id, entry);
+    const detail = dropped ? null : failureDetail(error);
     writeMetrics(deps, {
       ...base,
       outcome: dropped ? "dropped" : "failed",
       ...(dropped
         ? { reason: "before-dispatch" }
         : { reason: failureReason(error) }),
+      ...(detail === null ? {} : { detail }),
       latencyMs: Date.now() - startedAt,
     });
   } finally {

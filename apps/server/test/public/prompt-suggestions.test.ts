@@ -12,6 +12,11 @@ import {
   turnScope,
 } from "@bb/domain";
 import { describe, expect, it, vi } from "vitest";
+import { samplePromptSuggestionAtTurnEnd } from "../../src/services/threads/prompt-suggestions.js";
+import {
+  internalAuthHeaders,
+  testDaemonEventBatch,
+} from "../helpers/commands.js";
 import { registerHostRpcResponder } from "../helpers/host-rpc.js";
 import { readJson } from "../helpers/json.js";
 import {
@@ -20,6 +25,7 @@ import {
   seedQueuedMessage,
   seedThread,
   seedThreadFixture,
+  seedTurnStarted,
 } from "../helpers/seed.js";
 import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
 
@@ -33,6 +39,7 @@ interface OwnerTurn {
   systemMessageKind?: "child-completed";
   status?: "completed" | "failed";
   source?: "spawn" | "tell";
+  open?: boolean;
 }
 
 /** One request → accepted → completed turn, as the stored events record it. */
@@ -84,6 +91,7 @@ function seedTurn(
       clientRequestId: requestId,
     },
   });
+  if (args.open) return turnId;
   seedEvent(harness.deps, {
     threadId: args.threadId,
     environmentId: args.environmentId,
@@ -657,6 +665,134 @@ describe("experimental prompt suggestions: lead threads", () => {
         text: "ship it",
       });
       expect(responder.requests).toHaveLength(1);
+    });
+  });
+
+  async function markLead(harness: TestAppHarness, threadId: string) {
+    verifyTestPluginCaller(harness);
+    const marked = await harness.app.request(
+      `/api/v1/threads/${threadId}/plugin-metadata`,
+      {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          "x-bb-plugin-caller": PLUGIN_TOKEN,
+        },
+        body: JSON.stringify(follows),
+      },
+    );
+    expect(marked.status).toBe(200);
+  }
+
+  it("samples a lead thread as its turn ends, before the host reaps the session", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment, host, session } = seedOwnerThread(harness);
+      await markLead(harness, thread.id);
+      const notice = seedTurn(harness, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        index: 2,
+        text: "[bb notice from crew:card] w-1 finished",
+        initiator: "agent",
+        senderThreadId: "thr_card",
+        originPluginId: "crew",
+        open: true,
+      });
+      seedTurnStarted(harness.deps, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        turnId: notice,
+        providerThreadId: PROVIDER_THREAD_ID,
+      });
+      harness.db
+        .update(threads)
+        .set({ status: "active" })
+        .where(eq(threads.id, thread.id))
+        .run();
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({
+          ok: true,
+          result: sampleResult("ship it", "codex-turn-2"),
+        }),
+      });
+
+      const completed = await harness.app.request("/internal/session/events", {
+        method: "POST",
+        headers: internalAuthHeaders(harness, { hostId: host.id }),
+        body: JSON.stringify({
+          sessionId: session.id,
+          ...testDaemonEventBatch([
+            {
+              threadId: thread.id,
+              event: {
+                type: "turn/completed",
+                threadId: thread.id,
+                providerThreadId: PROVIDER_THREAD_ID,
+                scope: turnScope(notice),
+                status: "completed",
+                providerCheckpointId: "codex-turn-2",
+              },
+            },
+          ]),
+        }),
+      });
+      expect(completed.status).toBe(200);
+
+      await vi.waitFor(() => expect(responder.requests).toHaveLength(1));
+      await vi.waitFor(async () =>
+        expect(await readJson(await api(harness, thread.id))).toMatchObject({
+          sourceTurnId: notice,
+          status: "ready",
+          text: "ship it",
+        }),
+      );
+    });
+  });
+
+  it("leaves a thread that is not a lead, or not on Automatic, to the app", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, host, session } = seedOwnerThread(harness);
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({ ok: true, result: sampleResult("ship it") }),
+      });
+      await samplePromptSuggestionAtTurnEnd(harness.deps, thread.id);
+      await markLead(harness, thread.id);
+      await api(harness, thread.id, "/mode", { mode: "button" });
+      await samplePromptSuggestionAtTurnEnd(harness.deps, thread.id);
+      expect(responder.requests).toHaveLength(0);
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({ eligible: true, status: "none" });
+    });
+  });
+
+  it("logs which condition refused a sample", async () => {
+    await withTestHarness(async (harness) => {
+      const info = vi.spyOn(harness.deps.logger, "info");
+      const { thread, host, session } = seedOwnerThread(harness);
+      await markLead(harness, thread.id);
+      registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({
+          ok: false,
+          errorCode: "command_failed",
+          errorMessage: "usage: rate-limit-warning-at-93%",
+        }),
+      });
+      await samplePromptSuggestionAtTurnEnd(harness.deps, thread.id);
+      expect(metricLines(info)).toContainEqual(
+        expect.objectContaining({
+          event: "sample",
+          outcome: "failed",
+          reason: "usage",
+          detail: "rate-limit-warning-at-93%",
+        }),
+      );
     });
   });
 
