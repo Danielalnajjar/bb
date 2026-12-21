@@ -38,6 +38,11 @@ export function requireOwnerGesture(source: RequestSource): void {
   }
 }
 
+export function requireOwnerOrPluginGesture(source: RequestSource): void {
+  if (source.kind === "plugin") return;
+  requireOwnerGesture(source);
+}
+
 export function registerThreadPromptSuggestionRoutes(
   app: Hono,
   deps: AppDeps,

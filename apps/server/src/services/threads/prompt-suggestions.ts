@@ -39,6 +39,7 @@ type ThreadRow = NonNullable<ReturnType<typeof getThread>>;
 /** The composer plugin owns the per-thread mode in its metadata namespace. */
 export const PROMPT_SUGGESTION_PLUGIN_ID = "bb--composer";
 const MODE_KEY = "promptSuggestionMode";
+export const FOLLOWS_KEY = "promptSuggestionFollows";
 /**
  * Owner-facing Codex threads suggest automatically until the owner picks
  * Button or Off for that thread. Spend stays on the included plan: the Codex
@@ -210,14 +211,37 @@ export function promptSuggestionEligibility(
   }
   const source = latestCompletedSource(db, thread.id);
   if (source === null) return ineligible("no-completed-turn");
-  if (!isOwnerRequest(source.request)) return ineligible("not-owner-turn");
+  const ownerTurn = isOwnerRequest(source.request);
+  if (!ownerTurn && !followsAnyTurn(db, thread.id)) {
+    return ineligible("not-owner-turn");
+  }
   return {
     eligible: true,
     reason: null,
     sourceTurnId: source.sourceTurnId,
     expectedProviderTurnId: source.expectedProviderTurnId,
-    lastOwnerText: firstText(source.request),
+    lastOwnerText: ownerTurn ? firstText(source.request) : null,
   };
+}
+
+function followsAnyTurn(db: DbConnection, threadId: string): boolean {
+  return (
+    getThreadPluginMetadata(db, threadId, PROMPT_SUGGESTION_PLUGIN_ID).metadata[
+      FOLLOWS_KEY
+    ] === "any-turn"
+  );
+}
+
+export function patchesPromptSuggestionFollows(patch: {
+  pluginId: string;
+  set?: Record<string, unknown>;
+  remove?: readonly string[];
+}): boolean {
+  return (
+    patch.pluginId === PROMPT_SUGGESTION_PLUGIN_ID &&
+    (Object.hasOwn(patch.set ?? {}, FOLLOWS_KEY) ||
+      (patch.remove ?? []).includes(FOLLOWS_KEY))
+  );
 }
 
 /** A plugin-metadata patch that would set or clear a thread's suggestion mode. */

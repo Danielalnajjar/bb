@@ -30,8 +30,14 @@ import { COMMAND_TIMEOUT_MS } from "../../constants.js";
 import { ApiError } from "../../errors.js";
 import { requirePublicThread } from "../../services/lib/entity-lookup.js";
 import { getRequestSource } from "../../request-context.js";
-import { patchesPromptSuggestionMode } from "../../services/threads/prompt-suggestions.js";
-import { requireOwnerGesture } from "./prompt-suggestions.js";
+import {
+  patchesPromptSuggestionFollows,
+  patchesPromptSuggestionMode,
+} from "../../services/threads/prompt-suggestions.js";
+import {
+  requireOwnerGesture,
+  requireOwnerOrPluginGesture,
+} from "./prompt-suggestions.js";
 import { callHostRetryableOnlineRpc } from "../../services/hosts/online-rpc.js";
 import { requireThreadStorageTarget } from "../../services/threads/thread-storage.js";
 import { toThreadQueuedMessage } from "../../services/threads/thread-queued-messages.js";
@@ -209,6 +215,9 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     // as through its own route.
     if (patchesPromptSuggestionMode(payload)) {
       requireOwnerGesture(getRequestSource(context));
+    }
+    if (patchesPromptSuggestionFollows(payload)) {
+      requireOwnerOrPluginGesture(getRequestSource(context));
     }
     const result = patchThreadPluginMetadata(deps.db, {
       threadId: thread.id,

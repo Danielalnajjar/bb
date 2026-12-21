@@ -603,6 +603,98 @@ describe("experimental prompt suggestions", () => {
   });
 });
 
+describe("experimental prompt suggestions: lead threads", () => {
+  const follows = {
+    pluginId: "bb--composer",
+    set: { promptSuggestionFollows: "any-turn" },
+  };
+
+  it("suggests on a lead thread after a Crew notice turn", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment, host, session } = seedOwnerThread(harness);
+      verifyTestPluginCaller(harness);
+      const notice = seedTurn(harness, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        index: 2,
+        text: "[bb notice from crew:card] w-1 finished",
+        initiator: "agent",
+        senderThreadId: "thr_card",
+        originPluginId: "crew",
+      });
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({ eligible: false, reason: "not-owner-turn" });
+      const marked = await harness.app.request(
+        `/api/v1/threads/${thread.id}/plugin-metadata`,
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            "x-bb-plugin-caller": PLUGIN_TOKEN,
+          },
+          body: JSON.stringify(follows),
+        },
+      );
+      expect(marked.status).toBe(200);
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({ eligible: true, sourceTurnId: notice });
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({
+          ok: true,
+          result: sampleResult("ship it", "codex-turn-2"),
+        }),
+      });
+      const sampled = await api(harness, thread.id, "/sample", {
+        trigger: "automatic",
+        sourceTurnId: notice,
+      });
+      await expect(readJson(sampled)).resolves.toMatchObject({
+        status: "ready",
+        text: "ship it",
+      });
+      expect(responder.requests).toHaveLength(1);
+    });
+  });
+
+  it("lets only the owner or a verified plugin mark a lead", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, project } = seedOwnerThread(harness);
+      verifyTestPluginCaller(harness);
+      const agent = seedThread(harness.deps, { projectId: project.id });
+      const patch = (headers: Record<string, string>, body: unknown) =>
+        harness.app.request(`/api/v1/threads/${thread.id}/plugin-metadata`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      const agentHeaders = {
+        "x-bb-cli": "1",
+        "x-bb-caller-thread": agent.id,
+        "x-bb-caller-thread-token": harness.deps.threadTokens.issue(agent.id),
+      };
+      expect((await patch(agentHeaders, follows)).status).toBe(403);
+      expect(
+        (
+          await patch(agentHeaders, {
+            pluginId: "bb--composer",
+            remove: ["promptSuggestionFollows"],
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (await patch({ "x-bb-plugin-caller": PLUGIN_TOKEN }, follows)).status,
+      ).toBe(200);
+      expect((await patch({ "x-bb-app-surface": "web" }, follows)).status).toBe(
+        200,
+      );
+    });
+  });
+});
+
 describe("experimental prompt suggestions: observability", () => {
   it("logs what each reader was told once per change, never per poll", async () => {
     await withTestHarness(async (harness) => {
