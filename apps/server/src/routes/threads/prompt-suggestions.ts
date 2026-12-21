@@ -40,7 +40,15 @@ export function requireOwnerGesture(source: RequestSource): void {
 
 export function requireOwnerOrPluginGesture(source: RequestSource): void {
   if (source.kind === "plugin") return;
-  requireOwnerGesture(source);
+  try {
+    requireOwnerGesture(source);
+  } catch {
+    throw new ApiError(
+      403,
+      "forbidden",
+      "Only the owner or a verified plugin can mark which turns a thread's suggestions follow",
+    );
+  }
 }
 
 export function registerThreadPromptSuggestionRoutes(
