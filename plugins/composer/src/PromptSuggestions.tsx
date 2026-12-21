@@ -88,22 +88,36 @@ function usePromptSuggestion(args: { threadId: string | null }) {
 
 let reportedUnavailable = false;
 
+function windowSurface(): "desktop" | "mobile" | "web" {
+  if ("bbDesktop" in window) return "desktop";
+  const bridge = (window as unknown as { bb?: { native?: unknown } }).bb;
+  return typeof bridge?.native === "object" && bridge.native !== null
+    ? "mobile"
+    : "web";
+}
+
 function reportUnavailable(threadId: string): void {
   if (reportedUnavailable) return;
   reportedUnavailable = true;
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  };
-  if ("bbDesktop" in window) headers["x-bb-app-surface"] = "desktop";
   void fetch(
     `/api/v1/threads/${encodeURIComponent(threadId)}/experimental/prompt-suggestion/events`,
     {
       method: "POST",
       credentials: "same-origin",
-      headers,
+      headers: {
+        "content-type": "application/json",
+        "x-bb-app-surface": windowSurface(),
+      },
       body: JSON.stringify({ kind: "unavailable" }),
     },
-  ).catch(() => undefined);
+  ).then(
+    (response) => {
+      if (!response.ok) reportedUnavailable = false;
+    },
+    () => {
+      reportedUnavailable = false;
+    },
+  );
 }
 
 export function useComposerPromptSuggestion({

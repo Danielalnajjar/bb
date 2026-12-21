@@ -83,7 +83,52 @@ it("renders without suggestions when the host app predates them", () => {
   expect(url).toBe(
     "/api/v1/threads/thr_owner/experimental/prompt-suggestion/events",
   );
-  expect(init).toMatchObject({ method: "POST", credentials: "same-origin" });
+  expect(init).toMatchObject({
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "x-bb-app-surface": "web" },
+  });
   expect(JSON.parse(String(init?.body))).toEqual({ kind: "unavailable" });
+  fetchSpy.mockRestore();
+});
+
+it("reports again after a failed report", async () => {
+  vi.resetModules();
+  const fresh = await import("./PromptSuggestions");
+  function FreshFixture() {
+    const composer = useComposer();
+    fresh.useComposerPromptSuggestion({
+      composer,
+      blocked: false,
+      onInserted: () => undefined,
+    });
+    return null;
+  }
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValue(new Response(null, { status: 200 }));
+  const render = (threadId: string) =>
+    renderSlot(
+      { component: FreshFixture },
+      {},
+      {
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId,
+            projectId: "proj_1",
+            environmentId: "env_1",
+          },
+        },
+      },
+    );
+  render("thr_retry_a").unmount();
+  await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  render("thr_retry_b").unmount();
+  render("thr_retry_c");
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  expect(String(fetchSpy.mock.calls[1]![0])).toContain("thr_retry_b");
   fetchSpy.mockRestore();
 });
