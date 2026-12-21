@@ -7,6 +7,9 @@ export const HOST_DAEMON_ENVIRONMENT_CLEANUP_INSPECTION_PROTOCOL_VERSION =
 
 export const HOST_DAEMON_COMPATIBLE_PROTOCOL_VERSIONS: readonly number[] = [
   HOST_DAEMON_PROTOCOL_VERSION,
+  // Rollback from r17: its daemons speak 300 and refuse to downgrade. 300
+  // changes no wire message.
+  300,
 ];
 
 export function isCompatibleHostDaemonProtocolVersion(

@@ -1,5 +1,10 @@
 {
   "protocolVersion": 299,
-  "sha256": "ae4b208268d9e407f4d673f612c71c824ce9339ccdb41dfc1722facdd0bba49b",
-  "compatibleChanges": []
+  "sha256": "8b284f14131f7531cbb90c5c7145fc2c3839dc8cdca50e2ab9b6b01ee343ab39",
+  "compatibleChanges": [
+    {
+      "sha256": "8b284f14131f7531cbb90c5c7145fc2c3839dc8cdca50e2ab9b6b01ee343ab39",
+      "reason": "Rollback from r17 accepts its protocol-300 daemons; 300 changes no wire message (r17's 300 fingerprint covers the same schemas); contract.test.ts checks 299 and 300 are accepted"
+    }
+  ]
 }
