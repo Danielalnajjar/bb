@@ -102,14 +102,20 @@ export function promptSuggestionRefusal(
   if (rateLimit === null) return "rate-limit-unknown";
   if (rateLimit.status === "allowed_warning") {
     const utilization = rateLimit.utilization;
-    if (utilization === undefined || !Number.isFinite(utilization)) {
+    if (
+      utilization === undefined ||
+      !Number.isFinite(utilization) ||
+      utilization < 0
+    ) {
       return "rate-limit-warning-utilization-unknown";
     }
     if (utilization >= WARNING_UTILIZATION_CAP) {
       return `rate-limit-warning-at-${Math.round(utilization * 100)}%`;
     }
+  } else if (rateLimit.status === "rejected") {
+    return "rate-limit-rejected";
   } else if (rateLimit.status !== "allowed") {
-    return `rate-limit-${rateLimit.status}`;
+    return "rate-limit-status-unknown";
   }
   if (
     rateLimit.isUsingOverage === true ||

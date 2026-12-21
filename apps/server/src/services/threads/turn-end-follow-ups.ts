@@ -518,4 +518,10 @@ export async function runReleasedTurnFollowUps(
   if (followUp !== null) {
     await executeTurnEndFollowUpBestEffort(deps, followUp);
   }
+  if (args.status === "completed") {
+    await executeTurnEndFollowUpBestEffort(deps, {
+      kind: "prompt-suggestion",
+      threadId: args.threadId,
+    });
+  }
 }

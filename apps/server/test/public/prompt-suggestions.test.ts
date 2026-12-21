@@ -13,6 +13,7 @@ import {
 } from "@bb/domain";
 import { describe, expect, it, vi } from "vitest";
 import { samplePromptSuggestionAtTurnEnd } from "../../src/services/threads/prompt-suggestions.js";
+import { runReleasedTurnFollowUps } from "../../src/services/threads/turn-end-follow-ups.js";
 import {
   internalAuthHeaders,
   testDaemonEventBatch,
@@ -751,6 +752,38 @@ describe("experimental prompt suggestions: lead threads", () => {
     });
   });
 
+  it("samples when a held completion is released after an answer", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, environment, host, session } = seedOwnerThread(harness);
+      await markLead(harness, thread.id);
+      const notice = seedTurn(harness, {
+        threadId: thread.id,
+        environmentId: environment.id,
+        index: 2,
+        initiator: "agent",
+        senderThreadId: "thr_card",
+        originPluginId: "crew",
+      });
+      const responder = registerHostRpcResponder(harness, {
+        hostId: host.id,
+        sessionId: session.id,
+        handle: () => ({
+          ok: true,
+          result: sampleResult("ship it", "codex-turn-2"),
+        }),
+      });
+      await runReleasedTurnFollowUps(harness.deps, {
+        status: "completed",
+        threadId: thread.id,
+        turnId: notice,
+      });
+      expect(responder.requests).toHaveLength(1);
+      await expect(
+        readJson(await api(harness, thread.id)),
+      ).resolves.toMatchObject({ sourceTurnId: notice, status: "ready" });
+    });
+  });
+
   it("leaves a thread that is not a lead, or not on Automatic, to the app", async () => {
     await withTestHarness(async (harness) => {
       const { thread, host, session } = seedOwnerThread(harness);
@@ -770,31 +803,38 @@ describe("experimental prompt suggestions: lead threads", () => {
     });
   });
 
-  it("logs which condition refused a sample", async () => {
-    await withTestHarness(async (harness) => {
-      const info = vi.spyOn(harness.deps.logger, "info");
-      const { thread, host, session } = seedOwnerThread(harness);
-      await markLead(harness, thread.id);
-      registerHostRpcResponder(harness, {
-        hostId: host.id,
-        sessionId: session.id,
-        handle: () => ({
-          ok: false,
-          errorCode: "command_failed",
-          errorMessage: "usage: rate-limit-warning-at-93%",
-        }),
+  it.each([
+    "usage: rate-limit-warning-at-93%",
+    "usage: Your Weekly Limit Resets Soon, Upgrade Now",
+  ])(
+    "logs only a bridge-coded refusal condition (%s)",
+    async (errorMessage) => {
+      await withTestHarness(async (harness) => {
+        const info = vi.spyOn(harness.deps.logger, "info");
+        const { thread, host, session } = seedOwnerThread(harness);
+        await markLead(harness, thread.id);
+        registerHostRpcResponder(harness, {
+          hostId: host.id,
+          sessionId: session.id,
+          handle: () => ({
+            ok: false,
+            errorCode: "command_failed",
+            errorMessage,
+          }),
+        });
+        await samplePromptSuggestionAtTurnEnd(harness.deps, thread.id);
+        const failed = metricLines(info).find(
+          (line) => line.event === "sample" && line.outcome === "failed",
+        );
+        expect(failed?.reason).toBe("usage");
+        expect(failed?.detail).toBe(
+          errorMessage.startsWith("usage: rate")
+            ? "rate-limit-warning-at-93%"
+            : undefined,
+        );
       });
-      await samplePromptSuggestionAtTurnEnd(harness.deps, thread.id);
-      expect(metricLines(info)).toContainEqual(
-        expect.objectContaining({
-          event: "sample",
-          outcome: "failed",
-          reason: "usage",
-          detail: "rate-limit-warning-at-93%",
-        }),
-      );
-    });
-  });
+    },
+  );
 
   it("lets only the owner or a verified plugin mark a lead", async () => {
     await withTestHarness(async (harness) => {

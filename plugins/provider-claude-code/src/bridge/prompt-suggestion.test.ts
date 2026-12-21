@@ -94,6 +94,21 @@ describe("promptSuggestionRefusal", () => {
       reason: "rate-limit-warning-utilization-unknown",
     },
     {
+      label: "a warning with negative utilization",
+      observation: {
+        ...allowed,
+        rateLimit: { status: "allowed_warning", utilization: -1 },
+      },
+      model: "claude-opus-5-5",
+      reason: "rate-limit-warning-utilization-unknown",
+    },
+    {
+      label: "an unrecognized rate-limit status",
+      observation: { ...allowed, rateLimit: { status: "throttled now" } },
+      model: "claude-opus-5-5",
+      reason: "rate-limit-status-unknown",
+    },
+    {
       label: "a warning at 90% utilization",
       observation: {
         ...allowed,

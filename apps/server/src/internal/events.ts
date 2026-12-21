@@ -431,7 +431,13 @@ async function applyEventEffects(
         await finishLifecycleFromEvents(deps, completed.outcome, followUps);
         announceParentNoticeWrites(deps, completed.parentNoticeWrites);
         followUps.push(...completed.followUps);
-        if (event.status === "completed") {
+        if (
+          event.status === "completed" &&
+          completed.outcome.effects.some(
+            (effect) =>
+              effect.kind === "turn-ended" && effect.disposition === "applied",
+          )
+        ) {
           followUps.push({ kind: "prompt-suggestion", threadId: thread.id });
         }
         continue;

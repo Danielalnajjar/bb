@@ -450,18 +450,14 @@ const BRIDGE_ERROR_CODE_PATTERN =
 
 const NO_SESSION_PATTERN =
   /no live provider session|unknown_thread_runtime|No provider runtime/u;
-const MAX_FAILURE_DETAIL_LENGTH = 160;
+const FAILURE_DETAIL_PATTERN = /^[a-z0-9][a-z0-9 _%.-]{0,79}$/u;
 
 function failureDetail(error: unknown): string | null {
   const message = error instanceof Error ? error.message : String(error);
   const match = BRIDGE_ERROR_CODE_PATTERN.exec(message);
-  const detail =
-    match !== null
-      ? message.slice(match.index + match[0].length).trim()
-      : NO_SESSION_PATTERN.test(message)
-        ? message.trim()
-        : "";
-  return detail.length > 0 ? detail.slice(0, MAX_FAILURE_DETAIL_LENGTH) : null;
+  if (match === null) return null;
+  const detail = message.slice(match.index + match[0].length).trim();
+  return FAILURE_DETAIL_PATTERN.test(detail) ? detail : null;
 }
 
 function failureReason(error: unknown): string {
